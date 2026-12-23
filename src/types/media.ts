@@ -134,6 +134,19 @@ export interface ParsedPlatformUrl {
   playlistId: string | null;
 }
 
+export type PlatformDetectionErrorCode =
+  | "empty_input"
+  | "invalid_url"
+  | "unsupported_platform"
+  | "unsupported_path";
+
+export interface PlatformDetectionResponse {
+  supported: boolean;
+  parsed: ParsedPlatformUrl | null;
+  errorCode: PlatformDetectionErrorCode | null;
+  message: string | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;

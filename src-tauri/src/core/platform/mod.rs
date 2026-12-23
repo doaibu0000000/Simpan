@@ -1,5 +1,6 @@
 pub mod facebook;
 pub mod instagram;
+pub mod pinterest;
 pub mod threads;
 pub mod tiktok;
 pub mod x;
@@ -22,6 +23,104 @@ pub struct ParsedPlatformUrl {
     pub is_short_link: bool,
     pub has_playlist: bool,
     pub playlist_id: Option<String>,
+}
+
+/// Kategori error terstruktur ketika input URL gagal dideteksi oleh router 7 platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlatformDetectionError {
+    EmptyInput,
+    InvalidUrl,
+    UnsupportedPlatform { host: String },
+    UnsupportedPath { platform: Platform },
+}
+
+impl PlatformDetectionError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            PlatformDetectionError::EmptyInput => "empty_input",
+            PlatformDetectionError::InvalidUrl => "invalid_url",
+            PlatformDetectionError::UnsupportedPlatform { .. } => "unsupported_platform",
+            PlatformDetectionError::UnsupportedPath { .. } => "unsupported_path",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            PlatformDetectionError::EmptyInput => {
+                "Masukkan tautan video terlebih dahulu.".to_string()
+            }
+            PlatformDetectionError::InvalidUrl => {
+                "Format tautan tidak valid. Pastikan Anda menempel URL HTTP/HTTPS yang benar."
+                    .to_string()
+            }
+            PlatformDetectionError::UnsupportedPlatform { host } => format!(
+                "Domain '{host}' belum didukung. Simpan mendukung TikTok, YouTube, Instagram, Facebook, X, Pinterest, dan Threads."
+            ),
+            PlatformDetectionError::UnsupportedPath { platform } => format!(
+                "Tautan {} ini tidak mengarah ke video/postingan publik yang dapat diunduh (misalnya halaman profil, pencarian, atau login).",
+                platform.display_name()
+            ),
+        }
+    }
+}
+
+/// Router terpadu yang mencoba mem-parsing URL ke seluruh 7 platform Simpan.
+pub fn parse_supported_url(raw: &str) -> Option<ParsedPlatformUrl> {
+    youtube::parse_youtube_url(raw)
+        .or_else(|| tiktok::parse_tiktok_url(raw))
+        .or_else(|| instagram::parse_instagram_url(raw))
+        .or_else(|| threads::parse_threads_url(raw))
+        .or_else(|| facebook::parse_facebook_url(raw))
+        .or_else(|| x::parse_x_url(raw))
+        .or_else(|| pinterest::parse_pinterest_url(raw))
+}
+
+/// Mendeteksi platform dari URL dan mengembalikan error terstruktur jika belum valid/didukung.
+pub fn detect_platform_url(raw: &str) -> Result<ParsedPlatformUrl, PlatformDetectionError> {
+    if raw.trim().is_empty() {
+        return Err(PlatformDetectionError::EmptyInput);
+    }
+
+    let url = parse_http_url(raw).ok_or(PlatformDetectionError::InvalidUrl)?;
+    if let Some(parsed) = parse_supported_url(raw) {
+        return Ok(parsed);
+    }
+
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    if let Some(platform) = identify_known_platform_host(&host) {
+        return Err(PlatformDetectionError::UnsupportedPath { platform });
+    }
+
+    Err(PlatformDetectionError::UnsupportedPlatform { host })
+}
+
+/// Mengenali apakah host termasuk salah satu dari 7 platform target meskipun path-nya bukan konten.
+pub fn identify_known_platform_host(host: &str) -> Option<Platform> {
+    if host_matches(host, "youtube.com")
+        || host_matches(host, "youtu.be")
+        || host_matches(host, "youtube-nocookie.com")
+    {
+        return Some(Platform::YouTube);
+    }
+    if host_matches(host, "tiktok.com") {
+        return Some(Platform::TikTok);
+    }
+    if host_matches(host, "instagram.com") || host_matches(host, "instagr.am") {
+        return Some(Platform::Instagram);
+    }
+    if host_matches(host, "threads.net") || host_matches(host, "threads.com") {
+        return Some(Platform::Threads);
+    }
+    if host_matches(host, "facebook.com") || host_matches(host, "fb.watch") {
+        return Some(Platform::Facebook);
+    }
+    if host_matches(host, "x.com") || host_matches(host, "twitter.com") {
+        return Some(Platform::X);
+    }
+    if pinterest::is_pinterest_main_host(host) || pinterest::is_pinterest_short_host(host) {
+        return Some(Platform::Pinterest);
+    }
+    None
 }
 
 /// Mem-parsing input URL HTTP/HTTPS (termasuk URL tanpa skema seperti `youtu.be/...`).
@@ -114,5 +213,48 @@ mod tests {
         assert!(host_matches("m.youtube.com", "youtube.com"));
         assert!(!host_matches("notyoutube.com", "youtube.com"));
         assert!(!host_matches("youtube.com.evil.example", "youtube.com"));
+    }
+
+    #[test]
+    fn unified_router_detects_all_seven_supported_platforms() {
+        let cases = [
+            ("https://youtu.be/dQw4w9WgXcQ", Platform::YouTube),
+            ("https://www.tiktok.com/@creator/video/7345678901234567890", Platform::TikTok),
+            ("https://www.instagram.com/reel/C8xYz12AbCd/", Platform::Instagram),
+            ("https://www.threads.com/@zuck/post/CuX_uyAB012", Platform::Threads),
+            ("https://fb.watch/abcDEF1234/", Platform::Facebook),
+            ("https://x.com/rustlang/status/1800000000000000000", Platform::X),
+            ("https://pin.it/6AbCdEf99", Platform::Pinterest),
+        ];
+
+        for (url, expected_platform) in cases {
+            let parsed = detect_platform_url(url)
+                .unwrap_or_else(|err| panic!("expected {url} to succeed, got {err:?}"));
+            assert_eq!(parsed.platform, expected_platform);
+        }
+    }
+
+    #[test]
+    fn unified_router_returns_structured_errors_for_invalid_and_unsupported_inputs() {
+        assert_eq!(
+            detect_platform_url("   "),
+            Err(PlatformDetectionError::EmptyInput)
+        );
+        assert_eq!(
+            detect_platform_url("bukan url sama sekali"),
+            Err(PlatformDetectionError::InvalidUrl)
+        );
+        assert_eq!(
+            detect_platform_url("https://vimeo.com/123456789"),
+            Err(PlatformDetectionError::UnsupportedPlatform {
+                host: "vimeo.com".to_string()
+            })
+        );
+        assert_eq!(
+            detect_platform_url("https://www.instagram.com/explore/"),
+            Err(PlatformDetectionError::UnsupportedPath {
+                platform: Platform::Instagram
+            })
+        );
     }
 }
