@@ -447,4 +447,37 @@ mod tests {
             Some("https://www.tiktok.com/@creator/video/7345678901234567890")
         );
     }
+
+    #[test]
+    fn validate_subtitle_lang_rejects_unsafe_inputs_and_accepts_valid_codes() {
+        assert_eq!(validate_subtitle_lang("id").unwrap(), "id");
+        assert_eq!(validate_subtitle_lang("zh-Hans,en_US").unwrap(), "zh-Hans,en_US");
+
+        for unsafe_lang in ["", "   ", "--exec=calc", "-id", "id en", "id;whoami"] {
+            assert!(
+                validate_subtitle_lang(unsafe_lang).is_err(),
+                "expected '{unsafe_lang}' to be rejected"
+            );
+        }
+
+        let mut opts = base_options(DownloadQualityPreset::Best);
+        opts.embed_subtitles = true;
+        opts.subtitle_lang = Some("--exec=calc".to_string());
+        assert!(matches!(
+            build_download_args(&opts),
+            Err(EngineError::InvalidOrUnsupportedUrl { .. })
+        ));
+    }
+
+    #[test]
+    fn build_download_args_supports_p480_preset_and_allow_playlist() {
+        let mut opts = base_options(DownloadQualityPreset::P480);
+        opts.allow_playlist = true;
+
+        let args = build_download_args(&opts).expect("build P480 playlist args");
+        assert!(args.contains(&"bv*[height<=480]+ba/b[height<=480]/b".to_string()));
+        assert!(args.contains(&"--merge-output-format".to_string()));
+        assert!(args.contains(&"mp4".to_string()));
+        assert!(!args.contains(&"--no-playlist".to_string()));
+    }
 }
