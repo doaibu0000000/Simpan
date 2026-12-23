@@ -230,4 +230,18 @@ mod tests {
         let parsed: AudioQuality = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, AudioQuality::Kbps320);
     }
+
+    #[test]
+    fn missing_ffmpeg_error_explains_requirement_and_thumbnail_conversion_can_be_disabled() {
+        let err = ensure_ffmpeg_for_audio(false)
+            .expect_err("missing FFmpeg must fail audio extraction guard");
+        assert_eq!(err, EngineError::FfmpegNotFound);
+        assert!(err.user_message().to_ascii_lowercase().contains("ffmpeg"));
+
+        let mut opts = AudioExtractionOptions::new(AudioFormat::Mp3);
+        opts.convert_thumbnails_to_jpg = false;
+        let args = build_audio_extraction_args(&opts);
+        assert!(args.contains(&"--embed-thumbnail".to_string()));
+        assert!(!args.contains(&"--convert-thumbnails".to_string()));
+    }
 }

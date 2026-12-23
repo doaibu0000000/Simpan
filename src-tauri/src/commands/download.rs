@@ -244,4 +244,31 @@ mod tests {
         assert!(args.contains(&"--embed-metadata".to_string()));
         assert!(args.contains(&"--embed-thumbnail".to_string()));
     }
+
+    #[test]
+    fn build_options_respects_explicit_false_embedding_overrides_for_audio_presets() {
+        let payload = StartDownloadPayload {
+            url: "https://youtu.be/dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Music".to_string(),
+            preset: DownloadQualityPreset::AudioMp3,
+            audio_quality: Some(AudioQuality::Kbps320),
+            custom_filename_stem: None,
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: Some(false),
+            embed_thumbnail: Some(false),
+        };
+
+        let opts = build_options_from_payload(&payload, None);
+        assert!(!opts.embed_metadata);
+        assert!(!opts.embed_thumbnail);
+
+        let args = build_download_args(&opts).expect("build MP3 opt-out args");
+        assert!(args.contains(&"--audio-format".to_string()));
+        assert!(args.contains(&"mp3".to_string()));
+        assert!(args.contains(&"320K".to_string()));
+        assert!(!args.contains(&"--embed-metadata".to_string()));
+        assert!(!args.contains(&"--embed-thumbnail".to_string()));
+        assert!(!args.contains(&"--convert-thumbnails".to_string()));
+    }
 }
