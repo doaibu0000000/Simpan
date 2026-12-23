@@ -1,4 +1,12 @@
 export { AppShell, type AppShellProps } from "./AppShell";
+export {
+  DependencyDoctorBanner,
+  type DependencyDoctorBannerProps,
+} from "./DependencyDoctorBanner";
+export {
+  DependencyInstallModal,
+  type DependencyInstallModalProps,
+} from "./DependencyInstallModal";
 export { Sidebar, type SidebarProps } from "./Sidebar";
 export {
   APP_NAV_TABS,

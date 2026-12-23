@@ -25,6 +25,9 @@
   --success-soft: rgba(52, 211, 153, 0.14);
   --warning: #fbbf24;
   --warning-soft: rgba(251, 191, 36, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --backdrop: rgba(4, 8, 16, 0.72);
 
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -625,5 +628,392 @@ code {
 
   .shell-content {
     padding: 18px 18px 28px;
+  }
+}
+
+/* ==========================================================================
+   Dependency Doctor Banner & Install Guide Modal (PR #05)
+   ========================================================================== */
+
+.inline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.btn-icon {
+  width: 17px;
+  height: 17px;
+}
+
+.btn-icon-sm {
+  width: 14px;
+  height: 14px;
+}
+
+.is-spinning {
+  animation: simpan-spin 900ms linear infinite;
+}
+
+@keyframes simpan-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dep-banner {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.dep-banner.is-ready {
+  border-color: rgba(52, 211, 153, 0.34);
+  background: linear-gradient(90deg, var(--success-soft) 0%, var(--surface) 45%);
+}
+
+.dep-banner.is-warning {
+  border-color: rgba(251, 191, 36, 0.38);
+  background: linear-gradient(90deg, var(--warning-soft) 0%, var(--surface) 50%);
+}
+
+.dep-banner.is-info {
+  border-color: rgba(56, 189, 248, 0.28);
+  background: linear-gradient(90deg, var(--accent-soft) 0%, var(--surface) 50%);
+}
+
+.dep-banner-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dep-banner-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.dep-banner.is-ready .dep-banner-icon {
+  color: var(--success);
+}
+
+.dep-banner.is-warning .dep-banner-icon {
+  color: var(--warning);
+}
+
+.dep-banner.is-info .dep-banner-icon {
+  color: var(--accent);
+}
+
+.dep-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.dep-banner-copy strong {
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.dep-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.dep-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.dep-pill.is-ready {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.dep-pill.is-missing {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.dep-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dep-action-btn {
+  padding: 7px 12px;
+  font-size: 0.82rem;
+}
+
+/* Install Guide Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--backdrop);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.modal-dialog {
+  width: min(640px, 100%);
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.modal-header {
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.modal-icon-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.modal-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.modal-title {
+  margin: 0 0 4px;
+  font-size: 1.08rem;
+}
+
+.modal-body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.dep-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.dep-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dep-status-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dep-status-text {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.dep-path-text {
+  font-size: 0.75rem;
+  color: var(--muted);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.os-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.os-tab-btn {
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.os-tab-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.os-tab-btn.is-active {
+  background: var(--accent-soft);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: var(--accent);
+}
+
+.install-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.install-step-card {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.install-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.88rem;
+}
+
+.copy-cmd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.copy-cmd-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.install-cmd-block {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+}
+
+.install-cmd-block code {
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+}
+
+.install-step-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.modal-tip {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.modal-footer {
+  padding: 14px 20px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .dep-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dep-banner-actions {
+    justify-content: flex-end;
   }
 }

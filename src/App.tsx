@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   AppShell,
+  DependencyDoctorBanner,
   DownloadView,
   TabPlaceholderView,
   type AppTabId,
@@ -70,8 +71,7 @@ export default function App() {
       isDesktopRuntime={isDesktopRuntime}
       // Slot disiapkan untuk Theme Toggle (PR #06)
       headerActions={undefined}
-      // Slot disiapkan untuk Dependency Doctor Banner (PR #05)
-      bannerSlot={undefined}
+      bannerSlot={<DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />}
     >
       {renderActiveView()}
     </AppShell>
