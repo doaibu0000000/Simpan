@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useDownloadEvents } from "../../hooks";
+import { useDownloadEvents, useToast } from "../../hooks";
 import {
   cancelDownloadTask,
   clearFinishedTasks,
@@ -242,6 +242,7 @@ function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
 
 export function DownloadView() {
   const isDesktopRuntime = isTauriRuntime();
+  const { pushToast } = useToast();
 
   const [ipcStatus, setIpcStatus] = useState<string>("Belum diuji");
   const [ipcTone, setIpcTone] = useState<IpcTone>("idle");
@@ -621,11 +622,41 @@ export function DownloadView() {
               : item,
           ),
         );
+
+        pushToast({
+          tone: "success",
+          title: "Unduhan Selesai (Preview)",
+          message: media.title,
+          dedupeKey: `dl-status:${taskId}:completed`,
+          durationMs: 6000,
+          actions: [
+            {
+              label: "Buka File",
+              onClick: () => {
+                pushToast({
+                  tone: "info",
+                  title: "Mode Preview Browser",
+                  message: `Buka File aktif di aplikasi desktop Tauri. Target simulasi: ${simulatedOutputPath}`,
+                });
+              },
+            },
+            {
+              label: "Lihat Folder",
+              onClick: () => {
+                pushToast({
+                  tone: "info",
+                  title: "Mode Preview Browser",
+                  message: `Tampilkan di Folder aktif di aplikasi desktop Tauri. Target simulasi: ${targetDir}`,
+                });
+              },
+            },
+          ],
+        });
       }, 320);
 
       simTimersRef.current.set(taskId, timerId);
     },
-    [],
+    [pushToast],
   );
 
   const startBrowserPreviewDownload = useCallback(
@@ -752,6 +783,9 @@ export function DownloadView() {
               targetDir: resolvedDir,
             });
           }
+          const failedMessage =
+            response.errorMessage ??
+            "Gagal memulai proses unduhan dari backend.";
           const failedItem: ActiveDownloadItem = {
             taskId: failedId,
             title: media.title,
@@ -763,15 +797,26 @@ export function DownloadView() {
             status: "failed",
             progress: null,
             postprocessor: null,
-            errorMessage:
-              response.errorMessage ??
-              "Gagal memulai proses unduhan dari backend.",
+            errorMessage: failedMessage,
             isSimulatedPreview: false,
           };
           setActiveDownloads((prev) => [failedItem, ...prev]);
+
+          if (!response.taskId) {
+            pushToast({
+              tone: "error",
+              title: "Gagal Memulai Unduhan",
+              message: `${media.title} — ${failedMessage}`,
+              dedupeKey: `dl-status:${failedId}:failed`,
+            });
+          }
         }
       } catch (err) {
         const failedId = `failed-${Date.now()}-${++simSeqRef.current}`;
+        const errMessage =
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan tak terduga saat memulai unduhan.";
         localRetrySpecsRef.current.set(failedId, {
           media,
           selection,
@@ -788,18 +833,21 @@ export function DownloadView() {
           status: "failed",
           progress: null,
           postprocessor: null,
-          errorMessage:
-            err instanceof Error
-              ? err.message
-              : "Terjadi kesalahan tak terduga saat memulai unduhan.",
+          errorMessage: errMessage,
           isSimulatedPreview: false,
         };
         setActiveDownloads((prev) => [failedItem, ...prev]);
+        pushToast({
+          tone: "error",
+          title: "Gagal Memulai Unduhan",
+          message: `${media.title} — ${errMessage}`,
+          dedupeKey: `dl-status:${failedId}:failed`,
+        });
       } finally {
         setIsStartingDownload(false);
       }
     },
-    [outputDir],
+    [outputDir, pushToast],
   );
 
   const handleStartDownload = useCallback(
@@ -876,9 +924,14 @@ export function DownloadView() {
           extraNotes.push(`${submission.invalidItems.length} baris tidak valid dilewati`);
         }
         const suffix = extraNotes.length > 0 ? ` (${extraNotes.join(", ")})` : "";
-        setBatchNotice(
-          `${submission.validItems.length} tautan dimasukkan ke simulasi antrean${suffix}.`,
-        );
+        const summary = `${submission.validItems.length} tautan dimasukkan ke simulasi antrean${suffix}.`;
+        setBatchNotice(summary);
+        pushToast({
+          tone: "success",
+          title: "Antrean Batch Ditambahkan",
+          message: summary,
+          dedupeKey: "batch-enqueued",
+        });
         setBatchRawText("");
         setBatchDetectedPlatforms([]);
         return;
@@ -964,28 +1017,43 @@ export function DownloadView() {
             extraNotes.push(`${totalFailed} baris dilewati`);
           }
           const suffix = extraNotes.length > 0 ? ` (${extraNotes.join(", ")})` : "";
-          setBatchNotice(
-            `${response.enqueued.length} tautan dimasukkan ke antrean unduhan${suffix}.`,
-          );
+          const summary = `${response.enqueued.length} tautan dimasukkan ke antrean unduhan${suffix}.`;
+          setBatchNotice(summary);
+          pushToast({
+            tone: "success",
+            title: "Antrean Batch Ditambahkan",
+            message: summary,
+            dedupeKey: "batch-enqueued",
+          });
           setBatchRawText("");
           setBatchDetectedPlatforms([]);
         } else {
-          setQueueActionError(
+          const errMessage =
             response.errorMessage ??
-              "Gagal memasukkan daftar tautan batch ke antrean.",
-          );
+            "Gagal memasukkan daftar tautan batch ke antrean.";
+          setQueueActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Batch Gagal Diantrekan",
+            message: errMessage,
+          });
         }
       } catch (err) {
-        setQueueActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan tak terduga saat memproses unduhan batch.",
-        );
+            : "Terjadi kesalahan tak terduga saat memproses unduhan batch.";
+        setQueueActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Batch Gagal Diantrekan",
+          message: errMessage,
+        });
       } finally {
         setIsSubmittingBatch(false);
       }
     },
-    [outputDir, startBrowserPreviewDownload],
+    [outputDir, pushToast, startBrowserPreviewDownload],
   );
 
   const setTaskActionPending = useCallback(
@@ -1011,6 +1079,7 @@ export function DownloadView() {
           window.clearInterval(timerId);
           simTimersRef.current.delete(taskId);
         }
+        const previewSpec = simSpecsRef.current.get(taskId);
         setActiveDownloads((prev) =>
           prev.map((item) =>
             item.taskId === taskId
@@ -1029,6 +1098,12 @@ export function DownloadView() {
               : item,
           ),
         );
+        pushToast({
+          tone: "warning",
+          title: "Unduhan Dibatalkan",
+          message: previewSpec?.media.title ?? "Simulasi unduhan dihentikan.",
+          dedupeKey: `dl-status:${taskId}:cancelled`,
+        });
         return;
       }
 
@@ -1055,21 +1130,31 @@ export function DownloadView() {
             ),
           );
         } else {
-          setQueueActionError(
-            response.errorMessage ?? "Gagal membatalkan tugas unduhan.",
-          );
+          const errMessage =
+            response.errorMessage ?? "Gagal membatalkan tugas unduhan.";
+          setQueueActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Gagal Membatalkan",
+            message: errMessage,
+          });
         }
       } catch (err) {
-        setQueueActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan saat membatalkan unduhan.",
-        );
+            : "Terjadi kesalahan saat membatalkan unduhan.";
+        setQueueActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Membatalkan",
+          message: errMessage,
+        });
       } finally {
         setTaskActionPending(taskId, false);
       }
     },
-    [isDesktopRuntime, setTaskActionPending],
+    [isDesktopRuntime, pushToast, setTaskActionPending],
   );
 
   const handleRetryDownload = useCallback(
@@ -1179,36 +1264,63 @@ export function DownloadView() {
       setQueueActionInfo(null);
 
       if (!item.outputPath) {
-        setQueueActionError("Path file hasil belum tersedia untuk dibuka.");
+        const errMessage = "Path file hasil belum tersedia untuk dibuka.";
+        setQueueActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "File Tidak Tersedia",
+          message: errMessage,
+        });
         return;
       }
 
       if (!isDesktopRuntime || item.isSimulatedPreview) {
-        setQueueActionInfo(
-          `Aksi Buka File aktif di aplikasi desktop Tauri (\`npm run tauri dev\`). Target simulasi: ${item.outputPath}`,
-        );
+        const previewMsg = `Aksi Buka File aktif di aplikasi desktop Tauri (\`npm run tauri dev\`). Target simulasi: ${item.outputPath}`;
+        setQueueActionInfo(previewMsg);
+        pushToast({
+          tone: "info",
+          title: "Mode Preview Browser",
+          message: `Buka File aktif di desktop Tauri. Target: ${item.outputPath}`,
+        });
         return;
       }
 
       setTaskActionPending(item.taskId, true);
       try {
         const response = await openDownloadedFile(item.outputPath);
-        if (!response.ok) {
-          setQueueActionError(
-            response.message ?? "Gagal membuka file hasil unduhan.",
-          );
+        if (response.ok) {
+          pushToast({
+            tone: "info",
+            title: "Membuka File",
+            message: item.title,
+            durationMs: 2800,
+          });
+        } else {
+          const errMessage =
+            response.message ?? "Gagal membuka file hasil unduhan.";
+          setQueueActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Gagal Membuka File",
+            message: errMessage,
+          });
         }
       } catch (err) {
-        setQueueActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan saat membuka file hasil unduhan.",
-        );
+            : "Terjadi kesalahan saat membuka file hasil unduhan.";
+        setQueueActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Membuka File",
+          message: errMessage,
+        });
       } finally {
         setTaskActionPending(item.taskId, false);
       }
     },
-    [isDesktopRuntime, setTaskActionPending],
+    [isDesktopRuntime, pushToast, setTaskActionPending],
   );
 
   const handleRevealInFolder = useCallback(
@@ -1221,28 +1333,50 @@ export function DownloadView() {
         setQueueActionInfo(
           `Aksi Tampilkan di Folder aktif di aplikasi desktop Tauri (\`npm run tauri dev\`). Target simulasi: ${targetLabel}`,
         );
+        pushToast({
+          tone: "info",
+          title: "Mode Preview Browser",
+          message: `Tampilkan di Folder aktif di desktop Tauri. Target: ${targetLabel}`,
+        });
         return;
       }
 
       setTaskActionPending(item.taskId, true);
       try {
         const response = await revealInFolder(item.outputPath, item.outputDir);
-        if (!response.ok) {
-          setQueueActionError(
-            response.message ?? "Gagal menampilkan file di folder sistem.",
-          );
+        if (response.ok) {
+          pushToast({
+            tone: "info",
+            title: "Menampilkan di Folder",
+            message: response.targetPath ?? targetLabel,
+            durationMs: 2800,
+          });
+        } else {
+          const errMessage =
+            response.message ?? "Gagal menampilkan file di folder sistem.";
+          setQueueActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Gagal Membuka Folder",
+            message: errMessage,
+          });
         }
       } catch (err) {
-        setQueueActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan saat membuka folder tujuan.",
-        );
+            : "Terjadi kesalahan saat membuka folder tujuan.";
+        setQueueActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Membuka Folder",
+          message: errMessage,
+        });
       } finally {
         setTaskActionPending(item.taskId, false);
       }
     },
-    [isDesktopRuntime, setTaskActionPending],
+    [isDesktopRuntime, pushToast, setTaskActionPending],
   );
 
   const handleDismissDownload = useCallback(
@@ -1293,16 +1427,26 @@ export function DownloadView() {
 
   const handleClearFinished = useCallback(async () => {
     setQueueActionError(null);
+    const localFinishedCount = activeDownloads.filter((item) =>
+      isTerminalStatus(item.status),
+    ).length;
 
+    let clearedCount = localFinishedCount;
     if (isDesktopRuntime) {
       try {
-        await clearFinishedTasks();
+        const resp = await clearFinishedTasks();
+        clearedCount = Math.max(resp.removedCount, localFinishedCount);
       } catch (err) {
-        setQueueActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Gagal membersihkan tugas selesai dari antrean.",
-        );
+            : "Gagal membersihkan tugas selesai dari antrean.";
+        setQueueActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Membersihkan Antrean",
+          message: errMessage,
+        });
         return;
       }
     }
@@ -1325,7 +1469,16 @@ export function DownloadView() {
       }
       return remaining;
     });
-  }, [isDesktopRuntime]);
+
+    if (clearedCount > 0) {
+      pushToast({
+        tone: "info",
+        title: "Antrean Dibersihkan",
+        message: `${clearedCount} tugas selesai dihapus dari daftar.`,
+        dedupeKey: "queue-cleared",
+      });
+    }
+  }, [activeDownloads, isDesktopRuntime, pushToast]);
 
   async function handlePing() {
     setLoading(true);

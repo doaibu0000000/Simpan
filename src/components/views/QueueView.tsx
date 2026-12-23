@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useDownloadEvents } from "../../hooks";
+import { useDownloadEvents, useToast } from "../../hooks";
 import {
   cancelDownloadTask,
   clearFinishedTasks,
@@ -319,6 +319,7 @@ function matchesFilter(task: DownloadTask, filter: QueueFilterId): boolean {
 
 export function QueueView({ onNavigateToDownload }: QueueViewProps) {
   const isDesktopRuntime = isTauriRuntime();
+  const { pushToast } = useToast();
 
   const initialPreview = useMemo(
     () => (isDesktopRuntime ? null : buildBrowserPreviewSnapshot()),
@@ -650,10 +651,40 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
         );
         return recalculateSnapshot(nextTasks, prev.maxConcurrency);
       });
+
+      pushToast({
+        tone: "success",
+        title: "Unduhan Selesai (Preview)",
+        message: task.title?.trim() || task.request.url,
+        dedupeKey: `dl-status:${task.id}:completed`,
+        durationMs: 6000,
+        actions: [
+          {
+            label: "Buka File",
+            onClick: () => {
+              pushToast({
+                tone: "info",
+                title: "Mode Preview Browser",
+                message: `Buka File aktif di aplikasi desktop Tauri. Target simulasi: ${simulatedOutputPath}`,
+              });
+            },
+          },
+          {
+            label: "Lihat Folder",
+            onClick: () => {
+              pushToast({
+                tone: "info",
+                title: "Mode Preview Browser",
+                message: `Tampilkan di Folder aktif di aplikasi desktop Tauri. Target simulasi: ${task.request.outputDir}`,
+              });
+            },
+          },
+        ],
+      });
     }, 340);
 
     simTimersRef.current.set(task.id, timerId);
-  }, []);
+  }, [pushToast]);
 
   const handleChangeConcurrency = useCallback(
     async (nextLimit: number) => {
@@ -665,6 +696,13 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
           ...prev,
           maxConcurrency: nextLimit,
         }));
+        pushToast({
+          tone: "info",
+          title: "Batas Paralel Diperbarui",
+          message: `Maksimum ${nextLimit} unduhan berjalan bersamaan.`,
+          dedupeKey: "queue-concurrency",
+          durationMs: 3000,
+        });
         return;
       }
 
@@ -672,17 +710,29 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
       try {
         const updated = await setQueueConcurrency(nextLimit);
         setSnapshot(updated);
+        pushToast({
+          tone: "info",
+          title: "Batas Paralel Diperbarui",
+          message: `Maksimum ${updated.maxConcurrency} unduhan berjalan bersamaan.`,
+          dedupeKey: "queue-concurrency",
+          durationMs: 3000,
+        });
       } catch (err) {
-        setActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Gagal memperbarui batas paralelisme antrean.",
-        );
+            : "Gagal memperbarui batas paralelisme antrean.";
+        setActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Mengubah Paralelisme",
+          message: errMessage,
+        });
       } finally {
         setIsUpdatingConcurrency(false);
       }
     },
-    [isDesktopRuntime, snapshot.maxConcurrency],
+    [isDesktopRuntime, pushToast, snapshot.maxConcurrency],
   );
 
   const handleCancelTask = useCallback(
@@ -690,6 +740,7 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
       setActionError(null);
 
       if (!isDesktopRuntime) {
+        const target = snapshot.tasks.find((task) => task.id === taskId);
         const timerId = simTimersRef.current.get(taskId);
         if (timerId != null) {
           window.clearInterval(timerId);
@@ -715,6 +766,12 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
           );
           return recalculateSnapshot(nextTasks, prev.maxConcurrency);
         });
+        pushToast({
+          tone: "warning",
+          title: "Unduhan Dibatalkan",
+          message: target?.title?.trim() || target?.request.url || "Tugas dihentikan.",
+          dedupeKey: `dl-status:${taskId}:cancelled`,
+        });
         return;
       }
 
@@ -723,21 +780,31 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
         const response = await cancelDownloadTask(taskId);
         setSnapshot(response.queue);
         if (!response.ok) {
-          setActionError(
-            response.errorMessage ?? "Gagal membatalkan tugas unduhan.",
-          );
+          const errMessage =
+            response.errorMessage ?? "Gagal membatalkan tugas unduhan.";
+          setActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Gagal Membatalkan",
+            message: errMessage,
+          });
         }
       } catch (err) {
-        setActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan saat membatalkan tugas.",
-        );
+            : "Terjadi kesalahan saat membatalkan tugas.";
+        setActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Membatalkan",
+          message: errMessage,
+        });
       } finally {
         setTaskPending(taskId, false);
       }
     },
-    [isDesktopRuntime, setTaskPending],
+    [isDesktopRuntime, pushToast, setTaskPending, snapshot.tasks],
   );
 
   const handleRetryTask = useCallback(
@@ -814,7 +881,13 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
       setActionInfo(null);
 
       if (!item.outputPath) {
-        setActionError("Path file hasil belum tersedia untuk dibuka.");
+        const errMessage = "Path file hasil belum tersedia untuk dibuka.";
+        setActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "File Tidak Tersedia",
+          message: errMessage,
+        });
         return;
       }
 
@@ -822,28 +895,50 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
         setActionInfo(
           `Aksi Buka File aktif di aplikasi desktop Tauri (\`npm run tauri dev\`). Target simulasi: ${item.outputPath}`,
         );
+        pushToast({
+          tone: "info",
+          title: "Mode Preview Browser",
+          message: `Buka File aktif di desktop Tauri. Target: ${item.outputPath}`,
+        });
         return;
       }
 
       setTaskPending(item.taskId, true);
       try {
         const response = await openDownloadedFile(item.outputPath);
-        if (!response.ok) {
-          setActionError(
-            response.message ?? "Gagal membuka file hasil unduhan.",
-          );
+        if (response.ok) {
+          pushToast({
+            tone: "info",
+            title: "Membuka File",
+            message: item.title,
+            durationMs: 2800,
+          });
+        } else {
+          const errMessage =
+            response.message ?? "Gagal membuka file hasil unduhan.";
+          setActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Gagal Membuka File",
+            message: errMessage,
+          });
         }
       } catch (err) {
-        setActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan saat membuka file hasil unduhan.",
-        );
+            : "Terjadi kesalahan saat membuka file hasil unduhan.";
+        setActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Membuka File",
+          message: errMessage,
+        });
       } finally {
         setTaskPending(item.taskId, false);
       }
     },
-    [isDesktopRuntime, setTaskPending],
+    [isDesktopRuntime, pushToast, setTaskPending],
   );
 
   const handleRevealInFolder = useCallback(
@@ -856,28 +951,50 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
         setActionInfo(
           `Aksi Tampilkan di Folder aktif di aplikasi desktop Tauri (\`npm run tauri dev\`). Target simulasi: ${targetLabel}`,
         );
+        pushToast({
+          tone: "info",
+          title: "Mode Preview Browser",
+          message: `Tampilkan di Folder aktif di desktop Tauri. Target: ${targetLabel}`,
+        });
         return;
       }
 
       setTaskPending(item.taskId, true);
       try {
         const response = await revealInFolder(item.outputPath, item.outputDir);
-        if (!response.ok) {
-          setActionError(
-            response.message ?? "Gagal menampilkan file di folder sistem.",
-          );
+        if (response.ok) {
+          pushToast({
+            tone: "info",
+            title: "Menampilkan di Folder",
+            message: response.targetPath ?? targetLabel,
+            durationMs: 2800,
+          });
+        } else {
+          const errMessage =
+            response.message ?? "Gagal menampilkan file di folder sistem.";
+          setActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Gagal Membuka Folder",
+            message: errMessage,
+          });
         }
       } catch (err) {
-        setActionError(
+        const errMessage =
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan saat membuka folder tujuan.",
-        );
+            : "Terjadi kesalahan saat membuka folder tujuan.";
+        setActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Gagal Membuka Folder",
+          message: errMessage,
+        });
       } finally {
         setTaskPending(item.taskId, false);
       }
     },
-    [isDesktopRuntime, setTaskPending],
+    [isDesktopRuntime, pushToast, setTaskPending],
   );
 
   const handleRemoveTask = useCallback(
@@ -935,11 +1052,15 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
 
     if (!isDesktopRuntime) {
       const removedIds = new Set<string>();
+      for (const task of snapshot.tasks) {
+        if (isTerminalStatus(task.status)) {
+          removedIds.add(task.id);
+        }
+      }
       setSnapshot((prev) => {
         const remaining: DownloadTask[] = [];
         for (const task of prev.tasks) {
           if (isTerminalStatus(task.status)) {
-            removedIds.add(task.id);
             const timerId = simTimersRef.current.get(task.id);
             if (timerId != null) {
               window.clearInterval(timerId);
@@ -959,6 +1080,12 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
           }
           return next;
         });
+        pushToast({
+          tone: "info",
+          title: "Antrean Dibersihkan",
+          message: `${removedIds.size} tugas selesai dihapus dari antrean.`,
+          dedupeKey: "queue-cleared",
+        });
       }
       return;
     }
@@ -975,16 +1102,29 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
         }
         return next;
       });
+      if (response.removedCount > 0) {
+        pushToast({
+          tone: "info",
+          title: "Antrean Dibersihkan",
+          message: `${response.removedCount} tugas selesai dihapus dari antrean.`,
+          dedupeKey: "queue-cleared",
+        });
+      }
     } catch (err) {
-      setActionError(
+      const errMessage =
         err instanceof Error
           ? err.message
-          : "Gagal membersihkan tugas selesai dari antrean.",
-      );
+          : "Gagal membersihkan tugas selesai dari antrean.";
+      setActionError(errMessage);
+      pushToast({
+        tone: "error",
+        title: "Gagal Membersihkan Antrean",
+        message: errMessage,
+      });
     } finally {
       setIsClearingFinished(false);
     }
-  }, [isDesktopRuntime]);
+  }, [isDesktopRuntime, pushToast, snapshot.tasks]);
 
   const handleConcurrencyKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
