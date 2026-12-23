@@ -71,4 +71,26 @@ mod tests {
             .unwrap_or_default()
             .contains("example.com"));
     }
+
+    #[test]
+    fn detect_platform_command_handles_empty_invalid_and_unsupported_path_errors() {
+        let empty = detect_platform("   ".to_string());
+        assert!(!empty.supported);
+        assert_eq!(empty.error_code.as_deref(), Some("empty_input"));
+        assert!(empty.message.is_some());
+
+        let invalid = detect_platform("bukan-tautan".to_string());
+        assert!(!invalid.supported);
+        assert_eq!(invalid.error_code.as_deref(), Some("invalid_url"));
+        assert!(invalid.message.is_some());
+
+        let unsupported_path =
+            detect_platform("https://www.pinterest.com/ideas/".to_string());
+        assert!(!unsupported_path.supported);
+        assert_eq!(
+            unsupported_path.error_code.as_deref(),
+            Some("unsupported_path")
+        );
+        assert!(unsupported_path.message.is_some());
+    }
 }

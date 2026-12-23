@@ -183,6 +183,32 @@ mod tests {
     }
 
     #[test]
+    fn parses_mobile_pinterest_and_www_pin_it_with_query_and_fragment() {
+        let mobile = parse_pinterest_url(
+            "https://m.pinterest.com/pin/12345678901234567/?utm_source=copy&sfo=1#comments",
+        )
+        .expect("should parse m.pinterest.com pin URL with query and fragment");
+        assert_eq!(mobile.platform, Platform::Pinterest);
+        assert!(!mobile.is_short_link);
+        assert_eq!(mobile.content_id.as_deref(), Some("12345678901234567"));
+        assert_eq!(
+            mobile.normalized_url,
+            "https://www.pinterest.com/pin/12345678901234567/"
+        );
+
+        let www_short = parse_pinterest_url(
+            "https://www.pin.it/9XyZ_Ab-12/?invite_code=abc#share",
+        )
+        .expect("should parse www.pin.it short link with query and fragment");
+        assert!(www_short.is_short_link);
+        assert_eq!(www_short.content_id.as_deref(), Some("9XyZ_Ab-12"));
+        assert_eq!(www_short.normalized_url, "https://pin.it/9XyZ_Ab-12");
+
+        assert!(parse_pinterest_url("https://notpin.it/9XyZ_Ab-12").is_none());
+        assert!(parse_pinterest_url("https://pin.it.evil.test/9XyZ_Ab-12").is_none());
+    }
+
+    #[test]
     fn rejects_non_pin_pages_malformed_ids_and_lookalike_domains() {
         assert!(parse_pinterest_url("https://www.pinterest.com/ideas/").is_none());
         assert!(parse_pinterest_url("https://www.pinterest.com/search/pins/?q=video").is_none());
