@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { PLATFORM_LIST, type PingResponse } from "./types";
+import { pingBackend } from "./lib/tauri";
+import { PLATFORM_LIST } from "./types";
 
 export default function App() {
   const [ipcStatus, setIpcStatus] = useState<string>("Belum diuji");
@@ -9,7 +9,7 @@ export default function App() {
   async function handlePing() {
     setLoading(true);
     try {
-      const response = await invoke<PingResponse>("ping");
+      const response = await pingBackend();
       setIpcStatus(
         `${response.message} (${response.app} v${response.version} — ${response.supported_platforms.length} platform siap)`,
       );

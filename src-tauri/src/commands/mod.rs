@@ -1,3 +1,7 @@
+pub mod dependencies;
+
+pub use dependencies::{check_dependencies, DependencyHealthReport};
+
 use serde::Serialize;
 
 use crate::core::SUPPORTED_PLATFORMS;
