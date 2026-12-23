@@ -147,6 +147,51 @@ export interface PlatformDetectionResponse {
   message: string | null;
 }
 
+export interface BatchParsedItem {
+  lineNumber: number;
+  parsed: ParsedPlatformUrl;
+}
+
+export interface BatchInvalidItem {
+  lineNumber: number;
+  rawUrl: string;
+  errorCode: string;
+  message: string;
+}
+
+export interface BatchUrlParseReport {
+  valid: BatchParsedItem[];
+  invalid: BatchInvalidItem[];
+  duplicateCount: number;
+  totalNonEmptyLines: number;
+}
+
+export interface EnqueueBatchPayload {
+  urls: string[];
+  outputDir: string;
+  preset: DownloadQualityPreset;
+  audioQuality?: AudioQuality | null;
+  embedSubtitles?: boolean;
+  subtitleLang?: string | null;
+  embedMetadata?: boolean | null;
+  embedThumbnail?: boolean | null;
+}
+
+export interface BatchEnqueueFailure {
+  lineNumber: number;
+  url: string;
+  message: string;
+}
+
+export interface EnqueueBatchResponse {
+  ok: boolean;
+  enqueued: DownloadTask[];
+  skippedDuplicates: number;
+  failures: BatchEnqueueFailure[];
+  queue: QueueSnapshot;
+  errorMessage: string | null;
+}
+
 export interface QualityPresetOption {
   preset: DownloadQualityPreset;
   label: string;

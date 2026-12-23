@@ -5,6 +5,11 @@ export {
 } from "./ActiveDownloadCard";
 export { AppShell, type AppShellProps } from "./AppShell";
 export {
+  BatchUrlInput,
+  type BatchEnqueueSubmission,
+  type BatchUrlInputProps,
+} from "./BatchUrlInput";
+export {
   DependencyDoctorBanner,
   type DependencyDoctorBannerProps,
 } from "./DependencyDoctorBanner";

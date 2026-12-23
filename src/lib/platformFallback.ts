@@ -1,5 +1,8 @@
 import {
   PLATFORM_LIST,
+  type BatchInvalidItem,
+  type BatchParsedItem,
+  type BatchUrlParseReport,
   type MediaKind,
   type ParsedPlatformUrl,
   type Platform,
@@ -602,5 +605,59 @@ export function detectPlatformInBrowser(raw: string): PlatformDetectionResponse 
     parsed: null,
     errorCode: "unsupported_path",
     message: `Tautan ${displayName} ini tidak mengarah ke video/postingan publik yang dapat diunduh (misalnya halaman profil, pencarian, atau login).`,
+  };
+}
+
+/**
+ * Fallback parsing batch multi-baris di mode browser preview Vite agar selaras 1:1
+ * dengan `parse_batch_urls` di backend Rust (skip baris kosong & komentar `#`, dedup URL ternormalisasi).
+ */
+export function detectBatchPlatformsInBrowser(
+  rawText: string,
+): BatchUrlParseReport {
+  const valid: BatchParsedItem[] = [];
+  const invalid: BatchInvalidItem[] = [];
+  const seenNormalized = new Set<string>();
+  let duplicateCount = 0;
+  let totalNonEmptyLines = 0;
+
+  const lines = rawText.split(/\r?\n/);
+  lines.forEach((rawLine, index) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      return;
+    }
+
+    totalNonEmptyLines += 1;
+    const lineNumber = index + 1;
+    const result = detectPlatformInBrowser(trimmed);
+
+    if (result.supported && result.parsed) {
+      if (seenNormalized.has(result.parsed.normalizedUrl)) {
+        duplicateCount += 1;
+      } else {
+        seenNormalized.add(result.parsed.normalizedUrl);
+        valid.push({
+          lineNumber,
+          parsed: result.parsed,
+        });
+      }
+    } else {
+      invalid.push({
+        lineNumber,
+        rawUrl: trimmed,
+        errorCode: result.errorCode ?? "invalid_url",
+        message:
+          result.message ??
+          "Format tautan tidak valid atau belum didukung oleh Simpan.",
+      });
+    }
+  });
+
+  return {
+    valid,
+    invalid,
+    duplicateCount,
+    totalNonEmptyLines,
   };
 }
