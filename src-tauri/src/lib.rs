@@ -20,7 +20,11 @@ pub fn run() {
             commands::queue::enqueue_download,
             commands::queue::get_download_queue,
             commands::queue::get_download_task,
-            commands::queue::set_queue_concurrency
+            commands::queue::set_queue_concurrency,
+            commands::queue::cancel_download_task,
+            commands::queue::retry_download_task,
+            commands::queue::remove_download_task,
+            commands::queue::clear_finished_tasks
         ])
         .run(tauri::generate_context!())
         .expect("error while running Simpan Tauri application");

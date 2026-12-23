@@ -18,6 +18,7 @@ import {
   CloseIcon,
   FolderIcon,
   GaugeIcon,
+  RefreshIcon,
 } from "./Icons";
 
 const PLATFORM_META_MAP = new Map<Platform, PlatformMeta>(
@@ -41,6 +42,9 @@ export interface ActiveDownloadItem {
 
 export interface ActiveDownloadCardProps {
   item: ActiveDownloadItem;
+  isActionPending?: boolean;
+  onCancel?: (taskId: string) => void;
+  onRetry?: (taskId: string) => void;
   onDismiss?: (taskId: string) => void;
 }
 
@@ -99,6 +103,19 @@ function getStatusPresentation(status: DownloadStatus): StatusPresentation {
 
 function isTerminalStatus(status: DownloadStatus): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+function isCancellableStatus(status: DownloadStatus): boolean {
+  return (
+    status === "queued" ||
+    status === "inspecting" ||
+    status === "downloading" ||
+    status === "muxing"
+  );
+}
+
+function isRetryableStatus(status: DownloadStatus): boolean {
+  return status === "failed" || status === "cancelled";
 }
 
 function formatTransferredText(
@@ -169,7 +186,13 @@ function formatEtaText(
   return status === "queued" ? "Menunggu" : "Menghitung...";
 }
 
-export function ActiveDownloadCard({ item, onDismiss }: ActiveDownloadCardProps) {
+export function ActiveDownloadCard({
+  item,
+  isActionPending = false,
+  onCancel,
+  onRetry,
+  onDismiss,
+}: ActiveDownloadCardProps) {
   const platformMeta = PLATFORM_META_MAP.get(item.platform);
   const platformName = platformMeta?.name ?? item.platform;
   const platformColor = platformMeta?.color ?? "var(--accent)";
@@ -203,7 +226,10 @@ export function ActiveDownloadCard({ item, onDismiss }: ActiveDownloadCardProps)
       ? item.outputPath
       : item.outputDir;
 
+  const canCancel = Boolean(onCancel && isCancellableStatus(item.status));
+  const canRetry = Boolean(onRetry && isRetryableStatus(item.status));
   const canDismiss = Boolean(onDismiss && isTerminalStatus(item.status));
+  const hasActionFooter = canCancel || canRetry;
 
   return (
     <article
@@ -253,8 +279,9 @@ export function ActiveDownloadCard({ item, onDismiss }: ActiveDownloadCardProps)
               type="button"
               className="icon-btn active-dl-dismiss-btn"
               onClick={() => onDismiss?.(item.taskId)}
-              aria-label={`Tutup kartu unduhan ${item.title}`}
-              title="Tutup kartu"
+              disabled={isActionPending}
+              aria-label={`Hapus kartu unduhan ${item.title}`}
+              title="Hapus kartu"
             >
               <CloseIcon className="btn-icon-sm" />
             </button>
@@ -288,7 +315,9 @@ export function ActiveDownloadCard({ item, onDismiss }: ActiveDownloadCardProps)
                   : item.status === "failed"
                     ? "Unduhan terhenti sebelum selesai."
                     : item.status === "cancelled"
-                      ? "Unduhan dibatalkan."
+                      ? canRetry
+                        ? "Unduhan dibatalkan. Klik Coba Lagi bila ingin mengulang."
+                        : "Unduhan dibatalkan."
                       : "Mengunduh aliran media publik..."}
           </span>
           <strong className="active-dl-percent">{percentText}</strong>
@@ -345,6 +374,38 @@ export function ActiveDownloadCard({ item, onDismiss }: ActiveDownloadCardProps)
                 "Terjadi kendala saat mengunduh media. Pastikan tautan bersifat publik non-DRM, folder tujuan dapat ditulisi, dan yt-dlp/FFmpeg terpasang."}
             </p>
           </div>
+        </div>
+      ) : null}
+
+      {hasActionFooter ? (
+        <div className="active-dl-actions">
+          {canCancel ? (
+            <button
+              type="button"
+              className="secondary-btn inline-btn active-dl-action-btn is-cancel"
+              onClick={() => onCancel?.(item.taskId)}
+              disabled={isActionPending}
+              aria-label={`Batalkan unduhan ${item.title}`}
+            >
+              <CloseIcon className="btn-icon-sm" />
+              <span>{isActionPending ? "Membatalkan..." : "Batalkan"}</span>
+            </button>
+          ) : null}
+
+          {canRetry ? (
+            <button
+              type="button"
+              className="primary-btn inline-btn active-dl-action-btn is-retry"
+              onClick={() => onRetry?.(item.taskId)}
+              disabled={isActionPending}
+              aria-label={`Coba lagi unduhan ${item.title}`}
+            >
+              <RefreshIcon
+                className={`btn-icon-sm${isActionPending ? " is-spinning" : ""}`}
+              />
+              <span>{isActionPending ? "Mengulang..." : "Coba Lagi"}</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </article>

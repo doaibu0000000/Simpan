@@ -26,6 +26,26 @@ pub struct EnqueueDownloadResponse {
     pub error_message: Option<String>,
 }
 
+/// Respons terstruktur dari command IPC kontrol tugas antrean
+/// (`cancel_download_task`, `retry_download_task`, `remove_download_task`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueActionResponse {
+    pub ok: bool,
+    pub task: Option<DownloadTask>,
+    pub queue: QueueSnapshot,
+    pub error_message: Option<String>,
+}
+
+/// Respons terstruktur dari command IPC `clear_finished_tasks`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearFinishedTasksResponse {
+    pub ok: bool,
+    pub removed_count: usize,
+    pub queue: QueueSnapshot,
+}
+
 /// Sink Tauri yang menyiarkan event progress, status, dan snapshot antrean ke frontend React.
 pub struct TauriQueueSink {
     app: AppHandle,
@@ -163,6 +183,87 @@ pub fn set_queue_concurrency(
     snapshot
 }
 
+/// Membatalkan satu tugas unduhan yang sedang menunggu (`Queued`) atau aktif (`Downloading`/`Muxing`).
+#[tauri::command]
+pub async fn cancel_download_task(app: AppHandle, task_id: String) -> QueueActionResponse {
+    let queue = app.state::<DownloadQueueManager>();
+    let sink = Arc::new(TauriQueueSink::new(app.clone()));
+
+    match queue.cancel_task(&task_id, sink) {
+        Ok(task) => QueueActionResponse {
+            ok: true,
+            task: Some(task),
+            queue: queue.snapshot(),
+            error_message: None,
+        },
+        Err(err) => QueueActionResponse {
+            ok: false,
+            task: queue.get_task(&task_id),
+            queue: queue.snapshot(),
+            error_message: Some(err.user_message()),
+        },
+    }
+}
+
+/// Mengulang satu tugas unduhan berstatus `Failed` atau `Cancelled` memakai konfigurasi aslinya.
+#[tauri::command]
+pub async fn retry_download_task(app: AppHandle, task_id: String) -> QueueActionResponse {
+    let queue = app.state::<DownloadQueueManager>();
+    let sink = Arc::new(TauriQueueSink::new(app.clone()));
+
+    match queue.retry_task(&task_id, sink) {
+        Ok(task) => QueueActionResponse {
+            ok: true,
+            task: Some(task),
+            queue: queue.snapshot(),
+            error_message: None,
+        },
+        Err(err) => QueueActionResponse {
+            ok: false,
+            task: queue.get_task(&task_id),
+            queue: queue.snapshot(),
+            error_message: Some(err.user_message()),
+        },
+    }
+}
+
+/// Menghapus satu tugas berstatus terminal (`Completed`/`Failed`/`Cancelled`) dari antrean.
+#[tauri::command]
+pub fn remove_download_task(app: AppHandle, task_id: String) -> QueueActionResponse {
+    let queue = app.state::<DownloadQueueManager>();
+    let sink = Arc::new(TauriQueueSink::new(app.clone()));
+
+    match queue.remove_task(&task_id, sink) {
+        Ok(task) => QueueActionResponse {
+            ok: true,
+            task: Some(task),
+            queue: queue.snapshot(),
+            error_message: None,
+        },
+        Err(err) => QueueActionResponse {
+            ok: false,
+            task: queue.get_task(&task_id),
+            queue: queue.snapshot(),
+            error_message: Some(err.user_message()),
+        },
+    }
+}
+
+/// Menghapus seluruh tugas berstatus terminal (`Completed`/`Failed`/`Cancelled`)
+/// dan memancarkan `download://queue-updated`.
+#[tauri::command]
+pub fn clear_finished_tasks(app: AppHandle) -> ClearFinishedTasksResponse {
+    let queue = app.state::<DownloadQueueManager>();
+    let sink = Arc::new(TauriQueueSink::new(app.clone()));
+    let (removed_count, snapshot) = queue.clear_finished_tasks(sink);
+
+    ClearFinishedTasksResponse {
+        ok: true,
+        removed_count,
+        queue: snapshot,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,5 +376,44 @@ mod tests {
             spec.options.custom_filename_stem.as_deref(),
             Some("Reel Liburan Publik")
         );
+    }
+
+    #[test]
+    fn queue_action_and_clear_responses_serialize_as_camel_case() {
+        let snapshot = QueueSnapshot {
+            tasks: Vec::new(),
+            max_concurrency: 2,
+            active_count: 0,
+            queued_count: 0,
+            completed_count: 0,
+            failed_count: 0,
+            cancelled_count: 1,
+        };
+
+        let action_resp = QueueActionResponse {
+            ok: false,
+            task: None,
+            queue: snapshot.clone(),
+            error_message: Some("Tugas tidak ditemukan.".to_string()),
+        };
+        let action_json =
+            serde_json::to_string(&action_resp).expect("serialize QueueActionResponse");
+        assert!(action_json.contains("\"errorMessage\":\"Tugas tidak ditemukan.\""));
+        assert!(action_json.contains("\"cancelledCount\":1"));
+        let parsed_action: QueueActionResponse =
+            serde_json::from_str(&action_json).expect("deserialize QueueActionResponse");
+        assert_eq!(parsed_action, action_resp);
+
+        let clear_resp = ClearFinishedTasksResponse {
+            ok: true,
+            removed_count: 3,
+            queue: snapshot,
+        };
+        let clear_json =
+            serde_json::to_string(&clear_resp).expect("serialize ClearFinishedTasksResponse");
+        assert!(clear_json.contains("\"removedCount\":3"));
+        let parsed_clear: ClearFinishedTasksResponse =
+            serde_json::from_str(&clear_json).expect("deserialize ClearFinishedTasksResponse");
+        assert_eq!(parsed_clear, clear_resp);
     }
 }
