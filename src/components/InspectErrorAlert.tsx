@@ -1,9 +1,10 @@
+import { useId } from "react";
 import type { MediaFetchErrorCode, MediaFetchErrorPayload } from "../types";
 import { AlertTriangleIcon, CloseIcon, RefreshIcon } from "./Icons";
 
 type ErrorTone = "danger" | "warning";
 
-interface ErrorPresentation {
+export interface ErrorPresentation {
   tone: ErrorTone;
   badge: string;
   title: string;
@@ -94,6 +95,10 @@ export interface InspectErrorAlertProps {
   disabled?: boolean;
 }
 
+export function getErrorPresentation(code: MediaFetchErrorCode): ErrorPresentation {
+  return ERROR_PRESENTATIONS[code] ?? ERROR_PRESENTATIONS.process_failed;
+}
+
 export function InspectErrorAlert({
   error,
   url,
@@ -101,8 +106,8 @@ export function InspectErrorAlert({
   onDismiss,
   disabled = false,
 }: InspectErrorAlertProps) {
-  const presentation =
-    ERROR_PRESENTATIONS[error.code] ?? ERROR_PRESENTATIONS.process_failed;
+  const titleId = useId();
+  const presentation = getErrorPresentation(error.code);
   const showRetry = Boolean(error.isRetryable && onRetry);
 
   return (
@@ -110,6 +115,8 @@ export function InspectErrorAlert({
       className={`card inspect-error-alert is-${presentation.tone}`}
       role="alert"
       aria-live="assertive"
+      aria-labelledby={titleId}
+      data-error-code={error.code}
     >
       <div className="inspect-error-main">
         <div className="inspect-error-icon-wrap" aria-hidden="true">
@@ -118,7 +125,9 @@ export function InspectErrorAlert({
 
         <div className="inspect-error-body">
           <div className="inspect-error-header-row">
-            <h3 className="inspect-error-title">{presentation.title}</h3>
+            <h3 id={titleId} className="inspect-error-title">
+              {presentation.title}
+            </h3>
             <span className={`inspect-error-badge is-${presentation.tone}`}>
               {presentation.badge}
             </span>
