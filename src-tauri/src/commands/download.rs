@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -9,6 +9,7 @@ use crate::core::engine::runner::{
     generate_task_id, run_download_with_binary, DownloadEventSink, DownloadStatusEvent,
     EVENT_DOWNLOAD_PROGRESS, EVENT_DOWNLOAD_STATUS,
 };
+use crate::core::filesystem::{expected_extension_for_preset, resolve_unique_filename_stem};
 use crate::core::models::{DownloadProgress, DownloadQualityPreset, DownloadStatus};
 
 /// Payload IPC untuk memulai satu unduhan dengan streaming progress via Tauri Emitter.
@@ -55,15 +56,32 @@ impl DownloadEventSink for TauriDownloadSink {
 }
 
 /// Membangun `DownloadCommandOptions` dari payload IPC beserta path `ffmpeg` bila terdeteksi.
+/// Jika `custom_filename_stem` disediakan, otomatis menangani kolisi nama file di `output_dir`
+/// agar file lama tidak tertimpa.
 pub fn build_options_from_payload(
     payload: &StartDownloadPayload,
     ffmpeg_location: Option<PathBuf>,
 ) -> DownloadCommandOptions {
+    let output_dir_trimmed = payload.output_dir.trim();
+    let resolved_stem = payload
+        .custom_filename_stem
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|stem| {
+            if output_dir_trimmed.is_empty() {
+                stem.to_string()
+            } else {
+                let ext = expected_extension_for_preset(&payload.preset);
+                resolve_unique_filename_stem(Path::new(output_dir_trimmed), stem, ext)
+            }
+        });
+
     DownloadCommandOptions {
         url: payload.url.clone(),
         output_dir: payload.output_dir.clone(),
         preset: payload.preset.clone(),
-        custom_filename_stem: payload.custom_filename_stem.clone(),
+        custom_filename_stem: resolved_stem,
         ffmpeg_location,
         embed_subtitles: payload.embed_subtitles,
         subtitle_lang: payload.subtitle_lang.clone(),
@@ -149,5 +167,34 @@ mod tests {
         };
         let resp_json = serde_json::to_string(&resp).expect("serialize StartDownloadResponse");
         assert!(resp_json.contains("\"taskId\""));
+    }
+
+    #[test]
+    fn build_options_from_payload_resolves_colliding_custom_filename_stem() {
+        let dir = std::env::temp_dir().join(format!(
+            "simpan_cmd_dl_collision_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(dir.join("Simpan Clip.mp4"), b"existing").expect("write existing file");
+
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: dir.to_string_lossy().into_owned(),
+            preset: DownloadQualityPreset::P1080,
+            custom_filename_stem: Some("Simpan Clip".to_string()),
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: false,
+            embed_thumbnail: false,
+        };
+
+        let opts = build_options_from_payload(&payload, None);
+        assert_eq!(
+            opts.custom_filename_stem.as_deref(),
+            Some("Simpan Clip (1)")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,6 @@
 pub mod dependencies;
 pub mod engine;
+pub mod filesystem;
 pub mod models;
 pub mod platform;
 

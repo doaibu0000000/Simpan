@@ -210,6 +210,13 @@ export interface StartDownloadResponse {
   errorMessage: string | null;
 }
 
+export interface DownloadDirValidation {
+  valid: boolean;
+  normalizedPath: string | null;
+  writable: boolean;
+  message: string | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;
