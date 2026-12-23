@@ -234,6 +234,19 @@ export interface EnqueueDownloadResponse {
   errorMessage: string | null;
 }
 
+export interface QueueActionResponse {
+  ok: boolean;
+  task: DownloadTask | null;
+  queue: QueueSnapshot;
+  errorMessage: string | null;
+}
+
+export interface ClearFinishedTasksResponse {
+  ok: boolean;
+  removedCount: number;
+  queue: QueueSnapshot;
+}
+
 export interface DownloadDirValidation {
   valid: boolean;
   normalizedPath: string | null;

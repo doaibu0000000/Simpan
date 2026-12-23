@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDownloadEvents } from "../../hooks";
 import {
+  cancelDownloadTask,
+  clearFinishedTasks,
   fetchMediaInfo,
   getDefaultDownloadDir,
   isTauriRuntime,
   pickDownloadDirectory,
   pingBackend,
+  removeDownloadTask,
+  retryDownloadTask,
   startDownload,
   validateDownloadDir,
 } from "../../lib/tauri";
@@ -25,7 +29,7 @@ import {
   type ActiveDownloadItem,
 } from "../ActiveDownloadCard";
 import { FormatSelector, type FormatSelection } from "../FormatSelector";
-import { AlertTriangleIcon, FolderIcon } from "../Icons";
+import { AlertTriangleIcon, CloseIcon, FolderIcon } from "../Icons";
 import { InspectErrorAlert } from "../InspectErrorAlert";
 import { MediaPreviewCard } from "../MediaPreviewCard";
 import { MediaPreviewSkeleton } from "../MediaPreviewSkeleton";
@@ -38,6 +42,12 @@ const BROWSER_PREVIEW_DIR = "~/Downloads/Simpan";
 interface BufferedDownloadEvents {
   progress?: DownloadProgress;
   statusEvent?: DownloadStatusEvent;
+}
+
+interface DownloadRetrySpec {
+  media: MediaInfo;
+  selection: FormatSelection;
+  targetDir: string;
 }
 
 function isTerminalStatus(status: DownloadStatus): boolean {
@@ -57,6 +67,17 @@ function applyStatusEventToItem(
   item: ActiveDownloadItem,
   event: DownloadStatusEvent,
 ): ActiveDownloadItem {
+  if (event.status === "queued") {
+    return {
+      ...item,
+      status: "queued",
+      progress: null,
+      outputPath: null,
+      postprocessor: null,
+      errorMessage: null,
+    };
+  }
+
   const nextProgress: DownloadProgress | null =
     event.status === "completed"
       ? {
@@ -76,7 +97,13 @@ function applyStatusEventToItem(
             speedBytesPerSec: null,
             etaSeconds: 0,
           }
-        : item.progress;
+        : event.status === "cancelled" && item.progress
+          ? {
+              ...item.progress,
+              speedBytesPerSec: null,
+              etaSeconds: null,
+            }
+          : item.progress;
 
   return {
     ...item,
@@ -86,7 +113,9 @@ function applyStatusEventToItem(
     errorMessage:
       event.status === "failed"
         ? (event.errorMessage ?? item.errorMessage)
-        : event.errorMessage,
+        : event.status === "cancelled" || event.status === "completed"
+          ? null
+          : event.errorMessage,
     progress: nextProgress,
   };
 }
@@ -229,10 +258,16 @@ export function DownloadView() {
   const [activeDownloads, setActiveDownloads] = useState<ActiveDownloadItem[]>(
     [],
   );
+  const [pendingActionMap, setPendingActionMap] = useState<
+    Record<string, boolean>
+  >({});
+  const [queueActionError, setQueueActionError] = useState<string | null>(null);
 
   const inspectSeqRef = useRef(0);
   const simSeqRef = useRef(0);
   const simTimersRef = useRef<Map<string, number>>(new Map());
+  const simSpecsRef = useRef<Map<string, DownloadRetrySpec>>(new Map());
+  const localRetrySpecsRef = useRef<Map<string, DownloadRetrySpec>>(new Map());
   const earlyEventsRef = useRef<Map<string, BufferedDownloadEvents>>(new Map());
 
   useEffect(() => {
@@ -453,9 +488,19 @@ export function DownloadView() {
     }
   }, [outputDir]);
 
-  const startBrowserPreviewDownload = useCallback(
-    (media: MediaInfo, selection: FormatSelection, targetDir: string) => {
-      const taskId = `preview-${Date.now()}-${++simSeqRef.current}`;
+  const runBrowserPreviewSimulation = useCallback(
+    (
+      taskId: string,
+      media: MediaInfo,
+      selection: FormatSelection,
+      targetDir: string,
+    ) => {
+      const existingTimer = simTimersRef.current.get(taskId);
+      if (existingTimer != null) {
+        window.clearInterval(existingTimer);
+        simTimersRef.current.delete(taskId);
+      }
+
       const totalBytes =
         selection.estimatedFilesizeBytes ??
         (selection.mode === "audio" ? 3_400_000 : 18_600_000);
@@ -464,30 +509,6 @@ export function DownloadView() {
       const safeName = sanitizePreviewFilename(media.title, media.id);
       const normalizedDir = targetDir.replace(/[\\/]+$/, "");
       const simulatedOutputPath = `${normalizedDir}/${safeName}.${selection.extension}`;
-
-      const initialItem: ActiveDownloadItem = {
-        taskId,
-        title: media.title,
-        platform: media.platform,
-        presetLabel: selection.label,
-        extension: selection.extension,
-        outputDir: targetDir,
-        outputPath: null,
-        status: "queued",
-        progress: {
-          taskId,
-          percent: 0,
-          downloadedBytes: 0,
-          totalBytes,
-          speedBytesPerSec: null,
-          etaSeconds: null,
-        },
-        postprocessor: null,
-        errorMessage: null,
-        isSimulatedPreview: true,
-      };
-
-      setActiveDownloads((prev) => [initialItem, ...prev]);
 
       let step = 0;
       const downloadSteps = 10;
@@ -511,7 +532,7 @@ export function DownloadView() {
 
           setActiveDownloads((prev) =>
             prev.map((item) =>
-              item.taskId === taskId
+              item.taskId === taskId && !isTerminalStatus(item.status)
                 ? {
                     ...item,
                     status: "downloading",
@@ -533,7 +554,7 @@ export function DownloadView() {
         if (step <= downloadSteps + muxSteps) {
           setActiveDownloads((prev) =>
             prev.map((item) =>
-              item.taskId === taskId
+              item.taskId === taskId && !isTerminalStatus(item.status)
                 ? {
                     ...item,
                     status: "muxing",
@@ -558,7 +579,7 @@ export function DownloadView() {
 
         setActiveDownloads((prev) =>
           prev.map((item) =>
-            item.taskId === taskId
+            item.taskId === taskId && !isTerminalStatus(item.status)
               ? {
                   ...item,
                   status: "completed",
@@ -583,25 +604,52 @@ export function DownloadView() {
     [],
   );
 
-  const handleStartDownload = useCallback(
-    async (selection: FormatSelection) => {
-      if (!inspectedMedia) return;
+  const startBrowserPreviewDownload = useCallback(
+    (media: MediaInfo, selection: FormatSelection, targetDir: string) => {
+      const taskId = `preview-${Date.now()}-${++simSeqRef.current}`;
+      const totalBytes =
+        selection.estimatedFilesizeBytes ??
+        (selection.mode === "audio" ? 3_400_000 : 18_600_000);
 
-      setDirError(null);
-      setDirHint(null);
+      simSpecsRef.current.set(taskId, { media, selection, targetDir });
 
-      if (!isTauriRuntime()) {
-        startBrowserPreviewDownload(
-          inspectedMedia,
-          selection,
-          outputDir || BROWSER_PREVIEW_DIR,
-        );
-        return;
-      }
+      const initialItem: ActiveDownloadItem = {
+        taskId,
+        title: media.title,
+        platform: media.platform,
+        presetLabel: selection.label,
+        extension: selection.extension,
+        outputDir: targetDir,
+        outputPath: null,
+        status: "queued",
+        progress: {
+          taskId,
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes,
+          speedBytesPerSec: null,
+          etaSeconds: null,
+        },
+        postprocessor: null,
+        errorMessage: null,
+        isSimulatedPreview: true,
+      };
 
+      setActiveDownloads((prev) => [initialItem, ...prev]);
+      runBrowserPreviewSimulation(taskId, media, selection, targetDir);
+    },
+    [runBrowserPreviewSimulation],
+  );
+
+  const launchDesktopDownload = useCallback(
+    async (
+      media: MediaInfo,
+      selection: FormatSelection,
+      requestedDir: string,
+    ) => {
       setIsStartingDownload(true);
       try {
-        let targetDir = outputDir.trim();
+        let targetDir = requestedDir.trim();
         if (!targetDir) {
           targetDir = (await getDefaultDownloadDir()).trim();
           setOutputDir(targetDir);
@@ -627,13 +675,13 @@ export function DownloadView() {
         }
 
         const response = await startDownload({
-          url: inspectedMedia.url,
+          url: media.url,
           outputDir: resolvedDir,
           preset: selection.preset,
-          platform: inspectedMedia.platform,
-          title: inspectedMedia.title,
-          thumbnailUrl: inspectedMedia.thumbnailUrl,
-          customFilenameStem: inspectedMedia.title,
+          platform: media.platform,
+          title: media.title,
+          thumbnailUrl: media.thumbnailUrl,
+          customFilenameStem: media.title,
         });
 
         if (response.ok && response.taskId) {
@@ -643,8 +691,8 @@ export function DownloadView() {
 
           let createdItem: ActiveDownloadItem = {
             taskId,
-            title: inspectedMedia.title,
-            platform: inspectedMedia.platform,
+            title: media.title,
+            platform: media.platform,
             presetLabel: selection.label,
             extension: selection.extension,
             outputDir: resolvedDir,
@@ -673,10 +721,17 @@ export function DownloadView() {
         } else {
           const failedId =
             response.taskId ?? `failed-${Date.now()}-${++simSeqRef.current}`;
+          if (!response.taskId) {
+            localRetrySpecsRef.current.set(failedId, {
+              media,
+              selection,
+              targetDir: resolvedDir,
+            });
+          }
           const failedItem: ActiveDownloadItem = {
             taskId: failedId,
-            title: inspectedMedia.title,
-            platform: inspectedMedia.platform,
+            title: media.title,
+            platform: media.platform,
             presetLabel: selection.label,
             extension: selection.extension,
             outputDir: resolvedDir,
@@ -692,13 +747,19 @@ export function DownloadView() {
           setActiveDownloads((prev) => [failedItem, ...prev]);
         }
       } catch (err) {
+        const failedId = `failed-${Date.now()}-${++simSeqRef.current}`;
+        localRetrySpecsRef.current.set(failedId, {
+          media,
+          selection,
+          targetDir: requestedDir,
+        });
         const failedItem: ActiveDownloadItem = {
-          taskId: `failed-${Date.now()}-${++simSeqRef.current}`,
-          title: inspectedMedia.title,
-          platform: inspectedMedia.platform,
+          taskId: failedId,
+          title: media.title,
+          platform: media.platform,
           presetLabel: selection.label,
           extension: selection.extension,
-          outputDir: outputDir || "-",
+          outputDir: requestedDir || "-",
           outputPath: null,
           status: "failed",
           progress: null,
@@ -714,24 +775,294 @@ export function DownloadView() {
         setIsStartingDownload(false);
       }
     },
-    [inspectedMedia, outputDir, startBrowserPreviewDownload],
+    [outputDir],
   );
 
-  const handleDismissDownload = useCallback((taskId: string) => {
-    const timerId = simTimersRef.current.get(taskId);
-    if (timerId != null) {
-      window.clearInterval(timerId);
-      simTimersRef.current.delete(taskId);
-    }
-    earlyEventsRef.current.delete(taskId);
-    setActiveDownloads((prev) => prev.filter((item) => item.taskId !== taskId));
-  }, []);
+  const handleStartDownload = useCallback(
+    async (selection: FormatSelection) => {
+      if (!inspectedMedia) return;
 
-  const handleClearFinished = useCallback(() => {
+      setDirError(null);
+      setDirHint(null);
+      setQueueActionError(null);
+
+      if (!isTauriRuntime()) {
+        startBrowserPreviewDownload(
+          inspectedMedia,
+          selection,
+          outputDir || BROWSER_PREVIEW_DIR,
+        );
+        return;
+      }
+
+      await launchDesktopDownload(inspectedMedia, selection, outputDir);
+    },
+    [
+      inspectedMedia,
+      launchDesktopDownload,
+      outputDir,
+      startBrowserPreviewDownload,
+    ],
+  );
+
+  const setTaskActionPending = useCallback(
+    (taskId: string, pending: boolean) => {
+      setPendingActionMap((prev) => {
+        if (pending) {
+          return { ...prev, [taskId]: true };
+        }
+        const { [taskId]: _removed, ...rest } = prev;
+        return rest;
+      });
+    },
+    [],
+  );
+
+  const handleCancelDownload = useCallback(
+    async (taskId: string) => {
+      setQueueActionError(null);
+
+      if (!isDesktopRuntime || taskId.startsWith("preview-")) {
+        const timerId = simTimersRef.current.get(taskId);
+        if (timerId != null) {
+          window.clearInterval(timerId);
+          simTimersRef.current.delete(taskId);
+        }
+        setActiveDownloads((prev) =>
+          prev.map((item) =>
+            item.taskId === taskId
+              ? {
+                  ...item,
+                  status: "cancelled",
+                  errorMessage: null,
+                  progress: item.progress
+                    ? {
+                        ...item.progress,
+                        speedBytesPerSec: null,
+                        etaSeconds: null,
+                      }
+                    : null,
+                }
+              : item,
+          ),
+        );
+        return;
+      }
+
+      setTaskActionPending(taskId, true);
+      try {
+        const response = await cancelDownloadTask(taskId);
+        if (response.ok) {
+          setActiveDownloads((prev) =>
+            prev.map((item) =>
+              item.taskId === taskId
+                ? {
+                    ...item,
+                    status: "cancelled",
+                    errorMessage: null,
+                    progress: item.progress
+                      ? {
+                          ...item.progress,
+                          speedBytesPerSec: null,
+                          etaSeconds: null,
+                        }
+                      : null,
+                  }
+                : item,
+            ),
+          );
+        } else {
+          setQueueActionError(
+            response.errorMessage ?? "Gagal membatalkan tugas unduhan.",
+          );
+        }
+      } catch (err) {
+        setQueueActionError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat membatalkan unduhan.",
+        );
+      } finally {
+        setTaskActionPending(taskId, false);
+      }
+    },
+    [isDesktopRuntime, setTaskActionPending],
+  );
+
+  const handleRetryDownload = useCallback(
+    async (taskId: string) => {
+      setQueueActionError(null);
+
+      if (!isDesktopRuntime || taskId.startsWith("preview-")) {
+        const spec = simSpecsRef.current.get(taskId);
+        if (!spec) {
+          setQueueActionError(
+            "Konfigurasi simulasi tidak ditemukan untuk mengulang unduhan ini.",
+          );
+          return;
+        }
+        const totalBytes =
+          spec.selection.estimatedFilesizeBytes ??
+          (spec.selection.mode === "audio" ? 3_400_000 : 18_600_000);
+
+        setActiveDownloads((prev) =>
+          prev.map((item) =>
+            item.taskId === taskId
+              ? {
+                  ...item,
+                  status: "queued",
+                  outputPath: null,
+                  postprocessor: null,
+                  errorMessage: null,
+                  progress: {
+                    taskId,
+                    percent: 0,
+                    downloadedBytes: 0,
+                    totalBytes,
+                    speedBytesPerSec: null,
+                    etaSeconds: null,
+                  },
+                }
+              : item,
+          ),
+        );
+        runBrowserPreviewSimulation(
+          taskId,
+          spec.media,
+          spec.selection,
+          spec.targetDir,
+        );
+        return;
+      }
+
+      const localSpec = localRetrySpecsRef.current.get(taskId);
+      if (localSpec) {
+        localRetrySpecsRef.current.delete(taskId);
+        setActiveDownloads((prev) =>
+          prev.filter((item) => item.taskId !== taskId),
+        );
+        await launchDesktopDownload(
+          localSpec.media,
+          localSpec.selection,
+          localSpec.targetDir,
+        );
+        return;
+      }
+
+      setTaskActionPending(taskId, true);
+      try {
+        const response = await retryDownloadTask(taskId);
+        if (response.ok) {
+          setActiveDownloads((prev) =>
+            prev.map((item) =>
+              item.taskId === taskId && isTerminalStatus(item.status)
+                ? {
+                    ...item,
+                    status: response.task?.status ?? "queued",
+                    progress: null,
+                    outputPath: null,
+                    postprocessor: null,
+                    errorMessage: null,
+                  }
+                : item,
+            ),
+          );
+        } else {
+          setQueueActionError(
+            response.errorMessage ?? "Gagal mengulang tugas unduhan.",
+          );
+        }
+      } catch (err) {
+        setQueueActionError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat mengulang unduhan.",
+        );
+      } finally {
+        setTaskActionPending(taskId, false);
+      }
+    },
+    [
+      isDesktopRuntime,
+      launchDesktopDownload,
+      runBrowserPreviewSimulation,
+      setTaskActionPending,
+    ],
+  );
+
+  const handleDismissDownload = useCallback(
+    async (taskId: string) => {
+      setQueueActionError(null);
+      const timerId = simTimersRef.current.get(taskId);
+      if (timerId != null) {
+        window.clearInterval(timerId);
+        simTimersRef.current.delete(taskId);
+      }
+      simSpecsRef.current.delete(taskId);
+      localRetrySpecsRef.current.delete(taskId);
+      earlyEventsRef.current.delete(taskId);
+
+      if (
+        isDesktopRuntime &&
+        !taskId.startsWith("preview-") &&
+        !taskId.startsWith("failed-")
+      ) {
+        setTaskActionPending(taskId, true);
+        try {
+          const response = await removeDownloadTask(taskId);
+          if (!response.ok && response.task) {
+            setQueueActionError(
+              response.errorMessage ??
+                "Tugas tidak dapat dihapus saat masih aktif.",
+            );
+            return;
+          }
+        } catch (err) {
+          setQueueActionError(
+            err instanceof Error
+              ? err.message
+              : "Gagal menghapus tugas dari antrean.",
+          );
+          return;
+        } finally {
+          setTaskActionPending(taskId, false);
+        }
+      }
+
+      setActiveDownloads((prev) =>
+        prev.filter((item) => item.taskId !== taskId),
+      );
+    },
+    [isDesktopRuntime, setTaskActionPending],
+  );
+
+  const handleClearFinished = useCallback(async () => {
+    setQueueActionError(null);
+
+    if (isDesktopRuntime) {
+      try {
+        await clearFinishedTasks();
+      } catch (err) {
+        setQueueActionError(
+          err instanceof Error
+            ? err.message
+            : "Gagal membersihkan tugas selesai dari antrean.",
+        );
+        return;
+      }
+    }
+
     setActiveDownloads((prev) => {
       const remaining: ActiveDownloadItem[] = [];
       for (const item of prev) {
         if (isTerminalStatus(item.status)) {
+          const timerId = simTimersRef.current.get(item.taskId);
+          if (timerId != null) {
+            window.clearInterval(timerId);
+            simTimersRef.current.delete(item.taskId);
+          }
+          simSpecsRef.current.delete(item.taskId);
+          localRetrySpecsRef.current.delete(item.taskId);
           earlyEventsRef.current.delete(item.taskId);
         } else {
           remaining.push(item);
@@ -739,7 +1070,7 @@ export function DownloadView() {
       }
       return remaining;
     });
-  }, []);
+  }, [isDesktopRuntime]);
 
   async function handlePing() {
     setLoading(true);
@@ -884,19 +1215,45 @@ export function DownloadView() {
               <button
                 type="button"
                 className="secondary-btn active-downloads-clear-btn"
-                onClick={handleClearFinished}
+                onClick={() => void handleClearFinished()}
               >
                 Bersihkan Selesai ({finishedCount})
               </button>
             ) : null}
           </div>
 
+          {queueActionError ? (
+            <div className="active-downloads-error" role="alert">
+              <div className="active-downloads-error-copy">
+                <AlertTriangleIcon className="btn-icon-sm" />
+                <span>{queueActionError}</span>
+              </div>
+              <button
+                type="button"
+                className="icon-btn active-dl-dismiss-btn"
+                onClick={() => setQueueActionError(null)}
+                aria-label="Tutup pesan kesalahan antrean"
+              >
+                <CloseIcon className="btn-icon-sm" />
+              </button>
+            </div>
+          ) : null}
+
           <div className="active-downloads-list">
             {activeDownloads.map((item) => (
               <ActiveDownloadCard
                 key={item.taskId}
                 item={item}
-                onDismiss={handleDismissDownload}
+                isActionPending={Boolean(pendingActionMap[item.taskId])}
+                onCancel={(id) => {
+                  void handleCancelDownload(id);
+                }}
+                onRetry={(id) => {
+                  void handleRetryDownload(id);
+                }}
+                onDismiss={(id) => {
+                  void handleDismissDownload(id);
+                }}
               />
             ))}
           </div>

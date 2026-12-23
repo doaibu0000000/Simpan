@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
+  ClearFinishedTasksResponse,
   DependencyHealthReport,
   DownloadDirValidation,
   DownloadProgress,
@@ -11,6 +12,7 @@ import type {
   FetchMediaInfoResponse,
   PingResponse,
   PlatformDetectionResponse,
+  QueueActionResponse,
   QueueSnapshot,
   StartDownloadPayload,
   StartDownloadResponse,
@@ -125,6 +127,40 @@ export async function setQueueConcurrency(
   maxConcurrency: number,
 ): Promise<QueueSnapshot> {
   return invoke<QueueSnapshot>("set_queue_concurrency", { maxConcurrency });
+}
+
+/**
+ * Membatalkan tugas unduhan yang masih menunggu atau sedang berjalan di backend Rust.
+ */
+export async function cancelDownloadTask(
+  taskId: string,
+): Promise<QueueActionResponse> {
+  return invoke<QueueActionResponse>("cancel_download_task", { taskId });
+}
+
+/**
+ * Mengulang tugas unduhan berstatus gagal atau dibatalkan memakai konfigurasi aslinya.
+ */
+export async function retryDownloadTask(
+  taskId: string,
+): Promise<QueueActionResponse> {
+  return invoke<QueueActionResponse>("retry_download_task", { taskId });
+}
+
+/**
+ * Menghapus satu tugas berstatus terminal (selesai/gagal/dibatalkan) dari antrean Rust.
+ */
+export async function removeDownloadTask(
+  taskId: string,
+): Promise<QueueActionResponse> {
+  return invoke<QueueActionResponse>("remove_download_task", { taskId });
+}
+
+/**
+ * Menghapus seluruh tugas berstatus terminal (selesai/gagal/dibatalkan) di antrean Rust.
+ */
+export async function clearFinishedTasks(): Promise<ClearFinishedTasksResponse> {
+  return invoke<ClearFinishedTasksResponse>("clear_finished_tasks");
 }
 
 /**

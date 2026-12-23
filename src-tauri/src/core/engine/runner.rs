@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::watch;
 
 use crate::core::engine::download::{build_download_args, DownloadCommandOptions};
 use crate::core::engine::metadata::classify_ytdlp_stderr;
@@ -23,6 +24,59 @@ pub const EVENT_DOWNLOAD_STATUS: &str = "download://status";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static TASK_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Handle pengirim sinyal pembatalan berbasis `tokio::sync::watch`.
+/// Aman dipicu dari thread mana saja, baik sebelum maupun saat proses berjalan.
+#[derive(Debug, Clone)]
+pub struct CancelHandle {
+    tx: watch::Sender<bool>,
+}
+
+impl CancelHandle {
+    /// Memicu pembatalan tugas unduhan yang terhubung.
+    pub fn cancel(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    /// Mengecek apakah sinyal pembatalan sudah dipicu.
+    pub fn is_cancelled(&self) -> bool {
+        *self.tx.borrow()
+    }
+}
+
+/// Token penerima sinyal pembatalan untuk runner unduhan & antrean async.
+#[derive(Debug, Clone)]
+pub struct CancelToken {
+    rx: watch::Receiver<bool>,
+}
+
+impl CancelToken {
+    /// Membuat pasangan `(CancelHandle, CancelToken)` baru yang belum dibatalkan.
+    pub fn new_pair() -> (CancelHandle, Self) {
+        let (tx, rx) = watch::channel(false);
+        (CancelHandle { tx }, Self { rx })
+    }
+
+    /// Mengecek secara sinkron apakah pembatalan sudah diminta.
+    pub fn is_cancelled(&self) -> bool {
+        *self.rx.borrow()
+    }
+
+    /// Menunggu secara async sampai `CancelHandle::cancel()` dipanggil.
+    /// Jika handle pengirim di-drop tanpa membatalkan, future ini tetap pending
+    /// agar unduhan aktif tidak ikut dibatalkan secara tidak sengaja.
+    pub async fn cancelled(&mut self) {
+        if *self.rx.borrow() {
+            return;
+        }
+        while self.rx.changed().await.is_ok() {
+            if *self.rx.borrow() {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    }
+}
 
 /// Payload event `download://status` yang dikirim dari Rust ke frontend React.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +116,46 @@ pub fn generate_task_id() -> String {
     format!("dl-{millis}-{seq}")
 }
 
+fn cancelled_outcome(task_id: &str, sink: &dyn DownloadEventSink) -> DownloadExecutionOutcome {
+    sink.on_status(DownloadStatusEvent {
+        task_id: task_id.to_string(),
+        status: DownloadStatus::Cancelled,
+        output_path: None,
+        error_message: None,
+        postprocessor: None,
+    });
+
+    DownloadExecutionOutcome {
+        task_id: task_id.to_string(),
+        status: DownloadStatus::Cancelled,
+        output_path: None,
+        error_message: None,
+    }
+}
+
+async fn terminate_child_process(
+    child: &mut tokio::process::Child,
+    stderr_handle: tokio::task::JoinHandle<String>,
+) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        // Di Windows, `child.kill()` hanya menghentikan proses induk (`yt-dlp.exe`)
+        // tanpa proses cucu (mis. `ffmpeg.exe`). `taskkill /T /F` membersihkan seluruh tree.
+        let mut kill_tree = Command::new("taskkill");
+        kill_tree
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = kill_tree.status().await;
+    }
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    stderr_handle.abort();
+}
+
 /// Menjalankan proses unduhan `yt-dlp` secara async sambil memancarkan event
 /// progress & status real-time ke `sink`.
 pub async fn run_download_with_binary(
@@ -70,7 +164,28 @@ pub async fn run_download_with_binary(
     options: &DownloadCommandOptions,
     sink: &dyn DownloadEventSink,
 ) -> Result<DownloadExecutionOutcome, EngineError> {
+    run_download_with_binary_cancellable(task_id, binary, options, sink, None).await
+}
+
+/// Menjalankan proses unduhan `yt-dlp` secara async dengan dukungan pembatalan bersih
+/// melalui `CancelToken` (menghentikan child process `yt-dlp` dan memancarkan
+/// `DownloadStatus::Cancelled`).
+pub async fn run_download_with_binary_cancellable(
+    task_id: &str,
+    binary: &Path,
+    options: &DownloadCommandOptions,
+    sink: &dyn DownloadEventSink,
+    mut cancel_token: Option<CancelToken>,
+) -> Result<DownloadExecutionOutcome, EngineError> {
+    if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+        return Ok(cancelled_outcome(task_id, sink));
+    }
+
     let args = build_download_args(options)?;
+
+    if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+        return Ok(cancelled_outcome(task_id, sink));
+    }
 
     sink.on_status(DownloadStatusEvent {
         task_id: task_id.to_string(),
@@ -83,6 +198,9 @@ pub async fn run_download_with_binary(
     let mut child = match spawn_download_process(binary, &args).await {
         Ok(child) => child,
         Err(err) => {
+            if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+                return Ok(cancelled_outcome(task_id, sink));
+            }
             sink.on_status(DownloadStatusEvent {
                 task_id: task_id.to_string(),
                 status: DownloadStatus::Failed,
@@ -111,8 +229,27 @@ pub async fn run_download_with_binary(
     let mut lines = BufReader::new(stdout).lines();
     let mut final_output_path: Option<String> = None;
     let mut last_emitted_status = DownloadStatus::Downloading;
+    let mut cancelled = false;
 
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let next_line = match cancel_token.as_mut() {
+            Some(token) => {
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => {
+                        cancelled = true;
+                        break;
+                    }
+                    line_res = lines.next_line() => line_res,
+                }
+            }
+            None => lines.next_line().await,
+        };
+
+        let Ok(Some(line)) = next_line else {
+            break;
+        };
+
         let Some(parsed) = parse_engine_output_line(task_id, &line) else {
             continue;
         };
@@ -160,9 +297,36 @@ pub async fn run_download_with_binary(
         }
     }
 
-    let exit_status = child.wait().await.map_err(|err| EngineError::ProcessFailed {
-        stderr: err.to_string(),
-    })?;
+    drop(lines);
+
+    if cancelled || cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+        terminate_child_process(&mut child, stderr_handle).await;
+        return Ok(cancelled_outcome(task_id, sink));
+    }
+
+    let exit_status = match cancel_token.as_mut() {
+        Some(token) => {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => {
+                    terminate_child_process(&mut child, stderr_handle).await;
+                    return Ok(cancelled_outcome(task_id, sink));
+                }
+                status_res = child.wait() => status_res.map_err(|err| EngineError::ProcessFailed {
+                    stderr: err.to_string(),
+                })?,
+            }
+        }
+        None => child.wait().await.map_err(|err| EngineError::ProcessFailed {
+            stderr: err.to_string(),
+        })?,
+    };
+
+    if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+        stderr_handle.abort();
+        return Ok(cancelled_outcome(task_id, sink));
+    }
+
     let stderr_text = stderr_handle.await.unwrap_or_default();
 
     if exit_status.success() {
@@ -242,7 +406,8 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Notify;
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -273,11 +438,15 @@ mod tests {
     struct RecordingSink {
         progress_events: Mutex<Vec<DownloadProgress>>,
         status_events: Mutex<Vec<DownloadStatusEvent>>,
+        on_progress_notify: Option<Arc<Notify>>,
     }
 
     impl DownloadEventSink for RecordingSink {
         fn on_progress(&self, progress: DownloadProgress) {
             self.progress_events.lock().unwrap().push(progress);
+            if let Some(notify) = &self.on_progress_notify {
+                notify.notify_waiters();
+            }
         }
 
         fn on_status(&self, event: DownloadStatusEvent) {
@@ -443,6 +612,100 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("yt-dlp"));
+    }
+
+    #[tokio::test]
+    async fn run_download_cancellable_kills_running_child_and_emits_cancelled() {
+        let dir = TempDirGuard::new("cancel_running");
+        let mock_bin = write_mock_script(
+            &dir.path,
+            "mock-ytdlp-slow",
+            "echo 'SIMPAN_PROGRESS|downloading|250|1000|NA|100|7'\nexec sleep 30",
+            "echo SIMPAN_PROGRESS^|downloading^|250^|1000^|NA^|100^|7\r\nping -n 30 127.0.0.1 >nul",
+        );
+
+        let (cancel_handle, cancel_token) = CancelToken::new_pair();
+        let progress_notify = Arc::new(Notify::new());
+        let sink = Arc::new(RecordingSink {
+            progress_events: Mutex::new(Vec::new()),
+            status_events: Mutex::new(Vec::new()),
+            on_progress_notify: Some(Arc::clone(&progress_notify)),
+        });
+
+        let sink_for_task = Arc::clone(&sink);
+        let bin_for_task = mock_bin.clone();
+        let run_handle = tokio::spawn(async move {
+            run_download_with_binary_cancellable(
+                "dl-test-cancel",
+                &bin_for_task,
+                &sample_options(),
+                sink_for_task.as_ref(),
+                Some(cancel_token),
+            )
+            .await
+        });
+
+        // Tunggu sampai proses benar-benar berjalan dan mengirim progress pertama.
+        tokio::time::timeout(Duration::from_secs(3), progress_notify.notified())
+            .await
+            .expect("child process should emit initial progress before cancellation");
+
+        let started_cancel = tokio::time::Instant::now();
+        cancel_handle.cancel();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(3), run_handle)
+            .await
+            .expect("cancellation must terminate child promptly without waiting 30s")
+            .expect("task join ok")
+            .expect("cancelled execution returns Ok outcome");
+
+        assert!(
+            started_cancel.elapsed() < Duration::from_secs(3),
+            "child process must be killed swiftly"
+        );
+        assert_eq!(outcome.task_id, "dl-test-cancel");
+        assert_eq!(outcome.status, DownloadStatus::Cancelled);
+        assert!(outcome.output_path.is_none());
+        assert!(outcome.error_message.is_none());
+
+        let statuses: Vec<DownloadStatus> = sink
+            .status_events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.status)
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![DownloadStatus::Downloading, DownloadStatus::Cancelled]
+        );
+    }
+
+    #[tokio::test]
+    async fn run_download_cancellable_skips_spawning_when_already_cancelled() {
+        let (cancel_handle, cancel_token) = CancelToken::new_pair();
+        cancel_handle.cancel();
+
+        let sink = RecordingSink::default();
+        let outcome = run_download_with_binary_cancellable(
+            "dl-pre-cancelled",
+            Path::new("simpan-nonexistent-binary-should-not-spawn"),
+            &sample_options(),
+            &sink,
+            Some(cancel_token),
+        )
+        .await
+        .expect("pre-cancelled token should exit cleanly without spawning");
+
+        assert_eq!(outcome.status, DownloadStatus::Cancelled);
+        let statuses: Vec<DownloadStatus> = sink
+            .status_events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.status)
+            .collect();
+        assert_eq!(statuses, vec![DownloadStatus::Cancelled]);
     }
 
     #[test]

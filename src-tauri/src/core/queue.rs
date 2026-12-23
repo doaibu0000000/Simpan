@@ -10,8 +10,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
 use crate::core::engine::download::{build_download_args, DownloadCommandOptions};
 use crate::core::engine::runner::{
-    generate_task_id, run_download_with_binary, DownloadEventSink, DownloadExecutionOutcome,
-    DownloadStatusEvent,
+    generate_task_id, run_download_with_binary_cancellable, CancelHandle, CancelToken,
+    DownloadEventSink, DownloadExecutionOutcome, DownloadStatusEvent,
 };
 use crate::core::engine::EngineError;
 use crate::core::models::{DownloadProgress, DownloadRequest, DownloadStatus, DownloadTask};
@@ -54,6 +54,54 @@ fn is_active_status(status: DownloadStatus) -> bool {
     )
 }
 
+fn is_cancellable_status(status: DownloadStatus) -> bool {
+    status == DownloadStatus::Queued || is_active_status(status)
+}
+
+fn is_retryable_status(status: DownloadStatus) -> bool {
+    matches!(status, DownloadStatus::Failed | DownloadStatus::Cancelled)
+}
+
+/// Error terstruktur untuk operasi kontrol tugas pada `DownloadQueueManager`
+/// (cancel, retry, remove).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueActionError {
+    TaskNotFound {
+        task_id: String,
+    },
+    InvalidTaskState {
+        task_id: String,
+        status: DownloadStatus,
+        action: &'static str,
+    },
+}
+
+impl QueueActionError {
+    /// Pesan ramah berbahasa Indonesia untuk ditampilkan pada UI frontend.
+    pub fn user_message(&self) -> String {
+        match self {
+            QueueActionError::TaskNotFound { task_id } => {
+                format!("Tugas unduhan '{task_id}' tidak ditemukan di antrean.")
+            }
+            QueueActionError::InvalidTaskState { action, .. } => match *action {
+                "cancel" => {
+                    "Tugas yang sudah selesai, gagal, atau dibatalkan tidak dapat dibatalkan lagi."
+                        .to_string()
+                }
+                "retry" => {
+                    "Hanya tugas berstatus Gagal atau Dibatalkan yang dapat dicoba ulang."
+                        .to_string()
+                }
+                "remove" => {
+                    "Tugas yang masih menunggu atau berjalan tidak dapat dihapus. Batalkan terlebih dahulu."
+                        .to_string()
+                }
+                _ => "Status tugas saat ini tidak mengizinkan tindakan tersebut.".to_string(),
+            },
+        }
+    }
+}
+
 /// Spesifikasi lengkap satu tugas yang akan dimasukkan ke dalam `DownloadQueueManager`.
 #[derive(Debug, Clone)]
 pub struct EnqueueTaskSpec {
@@ -93,10 +141,11 @@ pub trait QueueTaskExecutor: Send + Sync + 'static {
         task_id: &'a str,
         options: &'a DownloadCommandOptions,
         sink: &'a dyn DownloadEventSink,
+        cancel_token: CancelToken,
     ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>>;
 }
 
-/// Eksekutor bawaan yang menjalankan binary `yt-dlp` melalui `run_download_with_binary`.
+/// Eksekutor bawaan yang menjalankan binary `yt-dlp` melalui `run_download_with_binary_cancellable`.
 #[derive(Debug, Default)]
 pub struct YtDlpQueueExecutor;
 
@@ -106,11 +155,13 @@ impl QueueTaskExecutor for YtDlpQueueExecutor {
         task_id: &'a str,
         options: &'a DownloadCommandOptions,
         sink: &'a dyn DownloadEventSink,
+        cancel_token: CancelToken,
     ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
         Box::pin(async move {
             let binary =
                 find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-            run_download_with_binary(task_id, &binary, options, sink).await
+            run_download_with_binary_cancellable(task_id, &binary, options, sink, Some(cancel_token))
+                .await
         })
     }
 }
@@ -118,10 +169,12 @@ impl QueueTaskExecutor for YtDlpQueueExecutor {
 #[derive(Debug, Clone)]
 struct QueueTaskRecord {
     task: DownloadTask,
-    // Disimpan bersama record agar PR #26 (retry/kontrol tugas) dapat mengulang
-    // tugas gagal dengan opsi unduhan asli tanpa kehilangan konfigurasi.
-    #[allow(dead_code)]
     options: DownloadCommandOptions,
+    /// Nomor generasi percobaan eksekusi (naik tiap kali `retry_task` dipanggil)
+    /// agar event terlambat dari percobaan lama tidak menimpa percobaan terbaru.
+    generation: u64,
+    /// Handle pembatalan aktif untuk percobaan yang sedang menunggu/berjalan.
+    cancel_handle: Option<CancelHandle>,
 }
 
 struct QueueInner {
@@ -175,17 +228,16 @@ impl QueueInner {
         }
     }
 
-    fn find_task_mut(&mut self, task_id: &str) -> Option<&mut DownloadTask> {
+    fn find_record_mut(&mut self, task_id: &str) -> Option<&mut QueueTaskRecord> {
         self.tasks
             .iter_mut()
             .find(|record| record.task.id == task_id)
-            .map(|record| &mut record.task)
     }
 }
 
 /// Guard RAII atas `OwnedSemaphorePermit` agar penurunan `max_concurrency` saat runtime
 /// tetap menjaga invarian `available + active - permits_to_retire == max_concurrency`
-/// termasuk bila terjadi error atau panic.
+/// termasuk bila terjadi error, pembatalan, atau panic.
 struct ManagedQueuePermit {
     permit: Option<OwnedSemaphorePermit>,
     state: Arc<Mutex<QueueInner>>,
@@ -229,59 +281,87 @@ impl Drop for ManagedQueuePermit {
 struct QueueBridgeSink {
     state: Arc<Mutex<QueueInner>>,
     downstream: Arc<dyn QueueEventSink>,
+    generation: u64,
 }
 
 impl DownloadEventSink for QueueBridgeSink {
     fn on_progress(&self, progress: DownloadProgress) {
-        {
+        let should_forward = {
             let mut inner = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(task) = inner.find_task_mut(&progress.task_id) {
-                if !is_terminal_status(task.status) {
-                    if task.status == DownloadStatus::Queued {
-                        task.status = DownloadStatus::Downloading;
+            if let Some(record) = inner.find_record_mut(&progress.task_id) {
+                if record.generation == self.generation && !is_terminal_status(record.task.status) {
+                    if record.task.status == DownloadStatus::Queued {
+                        record.task.status = DownloadStatus::Downloading;
                     }
-                    task.progress = Some(progress.clone());
-                    task.updated_at_epoch_ms = now_epoch_ms();
+                    record.task.progress = Some(progress.clone());
+                    record.task.updated_at_epoch_ms = now_epoch_ms();
+                    true
+                } else {
+                    false
                 }
+            } else {
+                false
             }
-        }
+        };
 
-        self.downstream.on_progress(progress);
+        if should_forward {
+            self.downstream.on_progress(progress);
+        }
     }
 
     fn on_status(&self, event: DownloadStatusEvent) {
-        let snapshot = {
+        let snapshot_to_emit = {
             let mut inner = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(task) = inner.find_task_mut(&event.task_id) {
-                task.status = event.status;
-                if let Some(path) = event.output_path.as_ref() {
-                    task.output_path = Some(path.clone());
-                }
-                if event.status == DownloadStatus::Failed {
-                    task.error_message = event.error_message.clone();
-                } else if event.error_message.is_some() {
-                    task.error_message = event.error_message.clone();
-                } else if event.status == DownloadStatus::Completed {
-                    task.error_message = None;
-                    if let Some(progress) = task.progress.as_mut() {
-                        progress.percent = 100.0;
-                        progress.speed_bytes_per_sec = None;
-                        progress.eta_seconds = Some(0);
+            let mut updated = false;
+            if let Some(record) = inner.find_record_mut(&event.task_id) {
+                if record.generation == self.generation && !is_terminal_status(record.task.status) {
+                    record.task.status = event.status;
+                    if let Some(path) = event.output_path.as_ref() {
+                        record.task.output_path = Some(path.clone());
                     }
+                    if event.status == DownloadStatus::Failed {
+                        record.task.error_message = event.error_message.clone();
+                    } else if event.error_message.is_some() {
+                        record.task.error_message = event.error_message.clone();
+                    } else if event.status == DownloadStatus::Completed {
+                        record.task.error_message = None;
+                        if let Some(progress) = record.task.progress.as_mut() {
+                            progress.percent = 100.0;
+                            progress.speed_bytes_per_sec = None;
+                            progress.eta_seconds = Some(0);
+                        }
+                    } else if event.status == DownloadStatus::Cancelled {
+                        record.task.error_message = None;
+                        if let Some(progress) = record.task.progress.as_mut() {
+                            progress.speed_bytes_per_sec = None;
+                            progress.eta_seconds = None;
+                        }
+                    }
+                    if is_terminal_status(event.status) {
+                        record.cancel_handle = None;
+                    }
+                    record.task.updated_at_epoch_ms = now_epoch_ms();
+                    updated = true;
                 }
-                task.updated_at_epoch_ms = now_epoch_ms();
             }
-            inner.build_snapshot()
+
+            if updated {
+                Some(inner.build_snapshot())
+            } else {
+                None
+            }
         };
 
-        self.downstream.on_status(event);
-        self.downstream.on_queue_updated(snapshot);
+        if let Some(snapshot) = snapshot_to_emit {
+            self.downstream.on_status(event);
+            self.downstream.on_queue_updated(snapshot);
+        }
     }
 }
 
@@ -400,6 +480,9 @@ impl DownloadQueueManager {
 
         let task_id = generate_task_id();
         let now = now_epoch_ms();
+        let (cancel_handle, cancel_token) = CancelToken::new_pair();
+        let generation = 1u64;
+
         let task = DownloadTask {
             id: task_id.clone(),
             request: spec.request,
@@ -421,31 +504,253 @@ impl DownloadQueueManager {
             inner.tasks.push(QueueTaskRecord {
                 task: task.clone(),
                 options: spec.options.clone(),
+                generation,
+                cancel_handle: Some(cancel_handle),
             });
             inner.build_snapshot()
         };
 
         sink.on_queue_updated(snapshot);
+        self.spawn_task_runner(task_id, spec.options, generation, cancel_token, sink);
 
+        Ok(task)
+    }
+
+    /// Membatalkan tugas yang masih menunggu (`Queued`) atau sedang aktif (`Downloading`/`Muxing`).
+    /// Jika masih `Queued`, tugas langsung ditandai `Cancelled` sehingga tidak pernah dijalankan.
+    /// Jika sedang aktif, sinyal pembatalan dikirim ke eksekutor agar child process `yt-dlp`
+    /// berhenti bersih dan permit `Semaphore` segera dibebaskan.
+    pub fn cancel_task(
+        &self,
+        task_id: &str,
+        sink: Arc<dyn QueueEventSink>,
+    ) -> Result<DownloadTask, QueueActionError> {
+        let (cancelled_task, cancel_handle, snapshot) = {
+            let mut inner = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let record = inner.find_record_mut(task_id).ok_or_else(|| {
+                QueueActionError::TaskNotFound {
+                    task_id: task_id.to_string(),
+                }
+            })?;
+
+            if !is_cancellable_status(record.task.status) {
+                return Err(QueueActionError::InvalidTaskState {
+                    task_id: task_id.to_string(),
+                    status: record.task.status,
+                    action: "cancel",
+                });
+            }
+
+            let handle = record.cancel_handle.take();
+            record.task.status = DownloadStatus::Cancelled;
+            record.task.error_message = None;
+            if let Some(progress) = record.task.progress.as_mut() {
+                progress.speed_bytes_per_sec = None;
+                progress.eta_seconds = None;
+            }
+            record.task.updated_at_epoch_ms = now_epoch_ms();
+
+            let task = record.task.clone();
+            let snapshot = inner.build_snapshot();
+            (task, handle, snapshot)
+        };
+
+        if let Some(handle) = cancel_handle {
+            handle.cancel();
+        }
+
+        sink.on_status(DownloadStatusEvent {
+            task_id: cancelled_task.id.clone(),
+            status: DownloadStatus::Cancelled,
+            output_path: None,
+            error_message: None,
+            postprocessor: None,
+        });
+        sink.on_queue_updated(snapshot);
+
+        Ok(cancelled_task)
+    }
+
+    /// Mengulang tugas berstatus `Failed` atau `Cancelled` menggunakan konfigurasi `options`
+    /// yang tersimpan pada `QueueTaskRecord`: mereset progress/error, mengembalikan status
+    /// ke `Queued`, lalu menjadwalkannya kembali pada `Semaphore`.
+    pub fn retry_task(
+        &self,
+        task_id: &str,
+        sink: Arc<dyn QueueEventSink>,
+    ) -> Result<DownloadTask, QueueActionError> {
+        let (retried_task, options, generation, cancel_token, snapshot) = {
+            let mut inner = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let record = inner.find_record_mut(task_id).ok_or_else(|| {
+                QueueActionError::TaskNotFound {
+                    task_id: task_id.to_string(),
+                }
+            })?;
+
+            if !is_retryable_status(record.task.status) {
+                return Err(QueueActionError::InvalidTaskState {
+                    task_id: task_id.to_string(),
+                    status: record.task.status,
+                    action: "retry",
+                });
+            }
+
+            let (cancel_handle, cancel_token) = CancelToken::new_pair();
+            record.generation = record.generation.saturating_add(1);
+            record.cancel_handle = Some(cancel_handle);
+            record.task.status = DownloadStatus::Queued;
+            record.task.progress = None;
+            record.task.output_path = None;
+            record.task.error_message = None;
+            record.task.updated_at_epoch_ms = now_epoch_ms();
+
+            let task = record.task.clone();
+            let options = record.options.clone();
+            let generation = record.generation;
+            let snapshot = inner.build_snapshot();
+            (task, options, generation, cancel_token, snapshot)
+        };
+
+        sink.on_status(DownloadStatusEvent {
+            task_id: retried_task.id.clone(),
+            status: DownloadStatus::Queued,
+            output_path: None,
+            error_message: None,
+            postprocessor: None,
+        });
+        sink.on_queue_updated(snapshot);
+        self.spawn_task_runner(
+            retried_task.id.clone(),
+            options,
+            generation,
+            cancel_token,
+            sink,
+        );
+
+        Ok(retried_task)
+    }
+
+    /// Menghapus satu tugas berstatus terminal (`Completed`/`Failed`/`Cancelled`) dari antrean
+    /// tanpa mengganggu tugas lain yang masih menunggu atau berjalan.
+    pub fn remove_task(
+        &self,
+        task_id: &str,
+        sink: Arc<dyn QueueEventSink>,
+    ) -> Result<DownloadTask, QueueActionError> {
+        let (removed_task, snapshot) = {
+            let mut inner = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let idx = inner
+                .tasks
+                .iter()
+                .position(|record| record.task.id == task_id)
+                .ok_or_else(|| QueueActionError::TaskNotFound {
+                    task_id: task_id.to_string(),
+                })?;
+
+            let status = inner.tasks[idx].task.status;
+            if !is_terminal_status(status) {
+                return Err(QueueActionError::InvalidTaskState {
+                    task_id: task_id.to_string(),
+                    status,
+                    action: "remove",
+                });
+            }
+
+            let removed = inner.tasks.remove(idx).task;
+            let snapshot = inner.build_snapshot();
+            (removed, snapshot)
+        };
+
+        sink.on_queue_updated(snapshot);
+        Ok(removed_task)
+    }
+
+    /// Menghapus seluruh tugas berstatus terminal (`Completed`/`Failed`/`Cancelled`)
+    /// sekaligus mempertahankan tugas yang sedang aktif atau menunggu.
+    pub fn clear_finished_tasks(&self, sink: Arc<dyn QueueEventSink>) -> (usize, QueueSnapshot) {
+        let (removed_count, snapshot) = {
+            let mut inner = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let before = inner.tasks.len();
+            inner
+                .tasks
+                .retain(|record| !is_terminal_status(record.task.status));
+            let removed_count = before.saturating_sub(inner.tasks.len());
+            let snapshot = inner.build_snapshot();
+            (removed_count, snapshot)
+        };
+
+        sink.on_queue_updated(snapshot.clone());
+        (removed_count, snapshot)
+    }
+
+    fn spawn_task_runner(
+        &self,
+        task_id: String,
+        options: DownloadCommandOptions,
+        generation: u64,
+        cancel_token: CancelToken,
+        sink: Arc<dyn QueueEventSink>,
+    ) {
         let state = Arc::clone(&self.state);
         let semaphore = Arc::clone(&self.semaphore);
         let executor = Arc::clone(&self.executor);
-        let options = spec.options;
-        let spawned_task_id = task_id.clone();
 
         let future = async move {
-            let Ok(permit) = semaphore.acquire_owned().await else {
-                return;
+            let mut wait_cancel = cancel_token.clone();
+            let permit = tokio::select! {
+                biased;
+                _ = wait_cancel.cancelled() => {
+                    return;
+                }
+                acquired = semaphore.acquire_owned() => match acquired {
+                    Ok(permit) => permit,
+                    Err(_) => return,
+                }
             };
+
             let _managed_permit = ManagedQueuePermit::new(permit, Arc::clone(&state));
+
+            // Pastikan tugas belum dibatalkan saat bersamaan dengan diperolehnya permit.
+            let should_execute = {
+                let inner = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner
+                    .tasks
+                    .iter()
+                    .find(|record| record.task.id == task_id)
+                    .map(|record| {
+                        record.generation == generation
+                            && !is_terminal_status(record.task.status)
+                            && !cancel_token.is_cancelled()
+                    })
+                    .unwrap_or(false)
+            };
+
+            if !should_execute {
+                return;
+            }
 
             let bridge_sink = QueueBridgeSink {
                 state: Arc::clone(&state),
                 downstream: Arc::clone(&sink),
+                generation,
             };
 
             let outcome = executor
-                .execute(&spawned_task_id, &options, &bridge_sink)
+                .execute(&task_id, &options, &bridge_sink, cancel_token.clone())
                 .await;
 
             // Pengaman: pastikan tugas selalu berakhir di status terminal walau eksekutor
@@ -457,30 +762,42 @@ impl DownloadQueueManager {
                 inner
                     .tasks
                     .iter()
-                    .find(|record| record.task.id == spawned_task_id)
-                    .map(|record| !is_terminal_status(record.task.status))
+                    .find(|record| record.task.id == task_id)
+                    .map(|record| {
+                        record.generation == generation && !is_terminal_status(record.task.status)
+                    })
                     .unwrap_or(false)
             };
 
             if needs_final_event {
-                match outcome {
-                    Ok(done) => {
-                        bridge_sink.on_status(DownloadStatusEvent {
-                            task_id: spawned_task_id,
-                            status: done.status,
-                            output_path: done.output_path,
-                            error_message: done.error_message,
-                            postprocessor: None,
-                        });
-                    }
-                    Err(err) => {
-                        bridge_sink.on_status(DownloadStatusEvent {
-                            task_id: spawned_task_id,
-                            status: DownloadStatus::Failed,
-                            output_path: None,
-                            error_message: Some(err.user_message()),
-                            postprocessor: None,
-                        });
+                if cancel_token.is_cancelled() {
+                    bridge_sink.on_status(DownloadStatusEvent {
+                        task_id,
+                        status: DownloadStatus::Cancelled,
+                        output_path: None,
+                        error_message: None,
+                        postprocessor: None,
+                    });
+                } else {
+                    match outcome {
+                        Ok(done) => {
+                            bridge_sink.on_status(DownloadStatusEvent {
+                                task_id,
+                                status: done.status,
+                                output_path: done.output_path,
+                                error_message: done.error_message,
+                                postprocessor: None,
+                            });
+                        }
+                        Err(err) => {
+                            bridge_sink.on_status(DownloadStatusEvent {
+                                task_id,
+                                status: DownloadStatus::Failed,
+                                output_path: None,
+                                error_message: Some(err.user_message()),
+                                postprocessor: None,
+                            });
+                        }
                     }
                 }
             }
@@ -491,8 +808,6 @@ impl DownloadQueueManager {
         } else {
             tauri::async_runtime::spawn(future);
         }
-
-        Ok(task)
     }
 }
 
@@ -500,9 +815,70 @@ impl DownloadQueueManager {
 mod tests {
     use super::*;
     use crate::core::models::{DownloadQualityPreset, Platform};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::fs;
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::sync::Notify;
+
+    static QUEUE_TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let id = QUEUE_TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "simpan_queue_test_{prefix}_{}_{}",
+                std::process::id(),
+                id
+            ));
+            fs::create_dir_all(&dir).expect("create temp queue test dir");
+            Self { path: dir }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn write_mock_script(dir: &Path, name: &str, unix_body: &str, win_body: &str) -> PathBuf {
+        #[cfg(unix)]
+        {
+            let _ = win_body;
+            use std::os::unix::fs::PermissionsExt;
+
+            let file_path = dir.join(name);
+            {
+                let mut file = fs::File::create(&file_path).expect("create unix mock");
+                writeln!(file, "#!/bin/sh").expect("write shebang");
+                writeln!(file, "{unix_body}").expect("write unix body");
+                file.sync_all().expect("sync unix mock");
+            }
+            let mut perms = fs::metadata(&file_path).expect("metadata").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&file_path, perms).expect("chmod +x");
+            file_path
+        }
+
+        #[cfg(windows)]
+        {
+            let _ = unix_body;
+            let file_path = dir.join(format!("{name}.cmd"));
+            {
+                let mut file = fs::File::create(&file_path).expect("create win mock");
+                writeln!(file, "@echo off").expect("write header");
+                writeln!(file, "{win_body}").expect("write body");
+                file.sync_all().expect("sync win mock");
+            }
+            file_path
+        }
+    }
 
     #[derive(Default)]
     struct TestQueueSink {
@@ -564,6 +940,7 @@ mod tests {
             task_id: &'a str,
             options: &'a DownloadCommandOptions,
             sink: &'a dyn DownloadEventSink,
+            _cancel_token: CancelToken,
         ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
             Box::pin(async move {
                 let active_now = self.current_active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -640,6 +1017,7 @@ mod tests {
             task_id: &'a str,
             options: &'a DownloadCommandOptions,
             sink: &'a dyn DownloadEventSink,
+            mut cancel_token: CancelToken,
         ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
             Box::pin(async move {
                 self.started.fetch_add(1, Ordering::SeqCst);
@@ -654,8 +1032,28 @@ mod tests {
                     postprocessor: None,
                 });
 
-                self.gate.notified().await;
+                let cancelled = tokio::select! {
+                    biased;
+                    _ = cancel_token.cancelled() => true,
+                    _ = self.gate.notified() => false,
+                };
                 self.current_active.fetch_sub(1, Ordering::SeqCst);
+
+                if cancelled {
+                    sink.on_status(DownloadStatusEvent {
+                        task_id: task_id.to_string(),
+                        status: DownloadStatus::Cancelled,
+                        output_path: None,
+                        error_message: None,
+                        postprocessor: None,
+                    });
+                    return Ok(DownloadExecutionOutcome {
+                        task_id: task_id.to_string(),
+                        status: DownloadStatus::Cancelled,
+                        output_path: None,
+                        error_message: None,
+                    });
+                }
 
                 let output_path = format!("{}/{task_id}.mp4", options.output_dir);
                 sink.on_status(DownloadStatusEvent {
@@ -672,6 +1070,95 @@ mod tests {
                     output_path: Some(output_path),
                     error_message: None,
                 })
+            })
+        }
+    }
+
+    struct FailOnceThenSucceedExecutor {
+        attempts: AtomicUsize,
+        last_seen_options: Mutex<Option<DownloadCommandOptions>>,
+    }
+
+    impl QueueTaskExecutor for FailOnceThenSucceedExecutor {
+        fn execute<'a>(
+            &'a self,
+            task_id: &'a str,
+            options: &'a DownloadCommandOptions,
+            sink: &'a dyn DownloadEventSink,
+            _cancel_token: CancelToken,
+        ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
+            Box::pin(async move {
+                *self.last_seen_options.lock().unwrap() = Some(options.clone());
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+
+                sink.on_status(DownloadStatusEvent {
+                    task_id: task_id.to_string(),
+                    status: DownloadStatus::Downloading,
+                    output_path: None,
+                    error_message: None,
+                    postprocessor: None,
+                });
+
+                if attempt == 1 {
+                    let err = EngineError::TimedOut {
+                        timeout_seconds: 15,
+                    };
+                    sink.on_status(DownloadStatusEvent {
+                        task_id: task_id.to_string(),
+                        status: DownloadStatus::Failed,
+                        output_path: None,
+                        error_message: Some(err.user_message()),
+                        postprocessor: None,
+                    });
+                    return Err(err);
+                }
+
+                let output_path = format!("{}/{task_id}-retried.mp4", options.output_dir);
+                sink.on_status(DownloadStatusEvent {
+                    task_id: task_id.to_string(),
+                    status: DownloadStatus::Completed,
+                    output_path: Some(output_path.clone()),
+                    error_message: None,
+                    postprocessor: None,
+                });
+
+                Ok(DownloadExecutionOutcome {
+                    task_id: task_id.to_string(),
+                    status: DownloadStatus::Completed,
+                    output_path: Some(output_path),
+                    error_message: None,
+                })
+            })
+        }
+    }
+
+    struct MockBinaryDispatchExecutor {
+        slow_binary: PathBuf,
+        fast_binary: PathBuf,
+    }
+
+    impl QueueTaskExecutor for MockBinaryDispatchExecutor {
+        fn execute<'a>(
+            &'a self,
+            task_id: &'a str,
+            options: &'a DownloadCommandOptions,
+            sink: &'a dyn DownloadEventSink,
+            cancel_token: CancelToken,
+        ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
+            let binary = if options.url.contains("slowChild") {
+                self.slow_binary.clone()
+            } else {
+                self.fast_binary.clone()
+            };
+            Box::pin(async move {
+                run_download_with_binary_cancellable(
+                    task_id,
+                    &binary,
+                    options,
+                    sink,
+                    Some(cancel_token),
+                )
+                .await
             })
         }
     }
@@ -896,6 +1383,7 @@ mod tests {
             task_id: &'a str,
             options: &'a DownloadCommandOptions,
             _sink: &'a dyn DownloadEventSink,
+            _cancel_token: CancelToken,
         ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
             Box::pin(async move {
                 if options.url.contains("silentErr") {
@@ -949,5 +1437,390 @@ mod tests {
 
         let emitted_statuses = sink.status_events.lock().unwrap();
         assert_eq!(emitted_statuses.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cancel_task_while_queued_prevents_execution_when_permit_frees() {
+        let gate = Arc::new(Notify::new());
+        let executor = Arc::new(GatedMockExecutor {
+            started: AtomicUsize::new(0),
+            current_active: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
+            gate: Arc::clone(&gate),
+        });
+        let manager = DownloadQueueManager::with_executor(1, executor.clone());
+        let sink = Arc::new(TestQueueSink::default());
+
+        let first = manager
+            .enqueue(make_spec(1, "https://youtu.be/qCancel0001"), sink.clone())
+            .expect("enqueue first");
+        let second = manager
+            .enqueue(make_spec(2, "https://youtu.be/qCancel0002"), sink.clone())
+            .expect("enqueue second");
+
+        // Tunggu tugas pertama mulai dan menahan satu-satunya permit.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while executor.started.load(Ordering::SeqCst) < 1 {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            manager.get_task(&second.id).unwrap().status,
+            DownloadStatus::Queued
+        );
+
+        // Batalkan tugas kedua saat masih Queued.
+        let cancelled = manager
+            .cancel_task(&second.id, sink.clone())
+            .expect("cancel queued task");
+        assert_eq!(cancelled.status, DownloadStatus::Cancelled);
+
+        // Membatalkan lagi harus ditolak karena sudah terminal.
+        let second_cancel = manager.cancel_task(&second.id, sink.clone());
+        assert!(matches!(
+            second_cancel,
+            Err(QueueActionError::InvalidTaskState {
+                action: "cancel",
+                ..
+            })
+        ));
+
+        // Lepaskan tugas pertama agar permit bebas; tugas kedua tidak boleh pernah dijalankan.
+        gate.notify_waiters();
+        wait_for_all_terminal(&manager, 2).await;
+
+        assert_eq!(
+            executor.started.load(Ordering::SeqCst),
+            1,
+            "cancelled queued task must never invoke executor"
+        );
+        assert_eq!(
+            manager.get_task(&first.id).unwrap().status,
+            DownloadStatus::Completed
+        );
+        assert_eq!(
+            manager.get_task(&second.id).unwrap().status,
+            DownloadStatus::Cancelled
+        );
+
+        let snap = manager.snapshot();
+        assert_eq!(snap.completed_count, 1);
+        assert_eq!(snap.cancelled_count, 1);
+        assert_eq!(snap.active_count, 0);
+        assert_eq!(snap.queued_count, 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_running_child_process_kills_process_and_releases_semaphore_permit() {
+        let dir = TempDirGuard::new("cancel_child_permit");
+        let slow_bin = write_mock_script(
+            &dir.path,
+            "mock-slow-ytdlp",
+            "echo 'SIMPAN_PROGRESS|downloading|100|1000|NA|50|18'\nexec sleep 30",
+            "echo SIMPAN_PROGRESS^|downloading^|100^|1000^|NA^|50^|18\r\nping -n 30 127.0.0.1 >nul",
+        );
+        let fast_bin = write_mock_script(
+            &dir.path,
+            "mock-fast-ytdlp",
+            "echo 'SIMPAN_PROGRESS|finished|1000|1000|NA|1000|0'\necho 'SIMPAN_FILEPATH|/tmp/next-task.mp4'",
+            "echo SIMPAN_PROGRESS^|finished^|1000^|1000^|NA^|1000^|0\r\necho SIMPAN_FILEPATH^|C:\\Downloads\\next-task.mp4",
+        );
+
+        let executor = Arc::new(MockBinaryDispatchExecutor {
+            slow_binary: slow_bin,
+            fast_binary: fast_bin,
+        });
+        let manager = DownloadQueueManager::with_executor(1, executor);
+        let sink = Arc::new(TestQueueSink::default());
+
+        let slow_task = manager
+            .enqueue(make_spec(1, "https://youtu.be/slowChild01"), sink.clone())
+            .expect("enqueue slow child");
+        let next_task = manager
+            .enqueue(make_spec(2, "https://youtu.be/fastChild02"), sink.clone())
+            .expect("enqueue fast follower");
+
+        // Tunggu sampai proses child lambat benar-benar berjalan & mengirim progress.
+        let start_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(task) = manager.get_task(&slow_task.id) {
+                if task.status == DownloadStatus::Downloading && task.progress.is_some() {
+                    break;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < start_deadline,
+                "slow child did not start downloading in time"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            manager.get_task(&next_task.id).unwrap().status,
+            DownloadStatus::Queued
+        );
+
+        // Batalkan proses child yang sedang berjalan; permit Semaphore harus segera bebas
+        // sehingga `next_task` langsung berjalan dan selesai jauh sebelum 30 detik.
+        let cancelled = manager
+            .cancel_task(&slow_task.id, sink.clone())
+            .expect("cancel active child task");
+        assert_eq!(cancelled.status, DownloadStatus::Cancelled);
+
+        wait_for_all_terminal(&manager, 2).await;
+
+        assert_eq!(
+            manager.get_task(&slow_task.id).unwrap().status,
+            DownloadStatus::Cancelled
+        );
+        let stored_next = manager.get_task(&next_task.id).unwrap();
+        assert_eq!(stored_next.status, DownloadStatus::Completed);
+        assert!(stored_next.output_path.is_some());
+    }
+
+    #[tokio::test]
+    async fn retry_task_resets_failed_task_and_reuses_stored_options() {
+        let executor = Arc::new(FailOnceThenSucceedExecutor {
+            attempts: AtomicUsize::new(0),
+            last_seen_options: Mutex::new(None),
+        });
+        let manager = DownloadQueueManager::with_executor(1, executor.clone());
+        let sink = Arc::new(TestQueueSink::default());
+
+        let mut spec = make_spec(1, "https://youtu.be/retryDemo01");
+        spec.options.custom_filename_stem = Some("Custom Stem Retry".to_string());
+
+        let task = manager
+            .enqueue(spec, sink.clone())
+            .expect("enqueue retryable task");
+
+        wait_for_all_terminal(&manager, 1).await;
+        let failed = manager.get_task(&task.id).unwrap();
+        assert_eq!(failed.status, DownloadStatus::Failed);
+        assert!(failed.error_message.is_some());
+
+        // Coba ulang tugas gagal; harus kembali Queued lalu Completed.
+        let retried = manager
+            .retry_task(&task.id, sink.clone())
+            .expect("retry failed task");
+        assert_eq!(retried.status, DownloadStatus::Queued);
+        assert!(retried.error_message.is_none());
+        assert!(retried.progress.is_none());
+
+        wait_for_all_terminal(&manager, 1).await;
+
+        let completed = manager.get_task(&task.id).unwrap();
+        assert_eq!(completed.status, DownloadStatus::Completed);
+        assert!(completed.error_message.is_none());
+        assert!(completed
+            .output_path
+            .as_deref()
+            .unwrap_or_default()
+            .ends_with("-retried.mp4"));
+        assert_eq!(executor.attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            executor
+                .last_seen_options
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|o| o.custom_filename_stem.as_deref()),
+            Some("Custom Stem Retry")
+        );
+
+        // Tugas yang sudah Completed tidak boleh bisa di-retry.
+        let retry_completed = manager.retry_task(&task.id, sink.clone());
+        assert!(matches!(
+            retry_completed,
+            Err(QueueActionError::InvalidTaskState {
+                action: "retry",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn remove_and_clear_finished_only_delete_terminal_tasks_safely() {
+        let gate = Arc::new(Notify::new());
+        let executor = Arc::new(GatedMockExecutor {
+            started: AtomicUsize::new(0),
+            current_active: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
+            gate: Arc::clone(&gate),
+        });
+        let manager = DownloadQueueManager::with_executor(1, executor.clone());
+        let sink = Arc::new(TestQueueSink::default());
+
+        let active_task = manager
+            .enqueue(make_spec(1, "https://youtu.be/keepActv001"), sink.clone())
+            .expect("enqueue active");
+        let queued_to_cancel = manager
+            .enqueue(make_spec(2, "https://youtu.be/rmCancel002"), sink.clone())
+            .expect("enqueue cancelable");
+        let queued_to_keep = manager
+            .enqueue(make_spec(3, "https://youtu.be/keepQue0003"), sink.clone())
+            .expect("enqueue queued");
+
+        // Tunggu tugas pertama aktif memegang permit.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while executor.started.load(Ordering::SeqCst) < 1 {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Tidak boleh menghapus tugas yang masih aktif atau Queued.
+        assert!(matches!(
+            manager.remove_task(&active_task.id, sink.clone()),
+            Err(QueueActionError::InvalidTaskState {
+                action: "remove",
+                ..
+            })
+        ));
+        assert!(matches!(
+            manager.remove_task(&queued_to_keep.id, sink.clone()),
+            Err(QueueActionError::InvalidTaskState {
+                action: "remove",
+                ..
+            })
+        ));
+
+        // Batalkan tugas ke-2 -> kini berstatus Cancelled sehingga aman dihapus.
+        manager
+            .cancel_task(&queued_to_cancel.id, sink.clone())
+            .expect("cancel task 2");
+        let removed = manager
+            .remove_task(&queued_to_cancel.id, sink.clone())
+            .expect("remove cancelled task");
+        assert_eq!(removed.id, queued_to_cancel.id);
+        assert!(manager.get_task(&queued_to_cancel.id).is_none());
+
+        // Tugas tidak dikenal harus mengembalikan TaskNotFound.
+        assert!(matches!(
+            manager.remove_task("dl-missing", sink.clone()),
+            Err(QueueActionError::TaskNotFound { .. })
+        ));
+
+        // Lepaskan 1 tugas agar `active_task` selesai (Completed), sementara `queued_to_keep`
+        // mulai berjalan lalu ditahan gate.
+        gate.notify_one();
+        let wait_second = tokio::time::Instant::now() + Duration::from_secs(2);
+        while executor.started.load(Ordering::SeqCst) < 2 {
+            assert!(tokio::time::Instant::now() < wait_second);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Tunggu sampai `active_task` benar-benar Completed.
+        let wait_completed = tokio::time::Instant::now() + Duration::from_secs(2);
+        while manager.get_task(&active_task.id).unwrap().status != DownloadStatus::Completed {
+            assert!(tokio::time::Instant::now() < wait_completed);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // `clear_finished_tasks` hanya menghapus `active_task` (Completed) dan
+        // tetap mempertahankan `queued_to_keep` yang masih aktif.
+        let (cleared_count, snap_after_clear) = manager.clear_finished_tasks(sink.clone());
+        assert_eq!(cleared_count, 1);
+        assert_eq!(snap_after_clear.tasks.len(), 1);
+        assert_eq!(snap_after_clear.tasks[0].id, queued_to_keep.id);
+
+        // Selesaikan tugas terakhir agar bersih.
+        gate.notify_waiters();
+        wait_for_all_terminal(&manager, 1).await;
+        assert_eq!(
+            manager.get_task(&queued_to_keep.id).unwrap().status,
+            DownloadStatus::Completed
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_cancelled_task_runs_on_new_generation_and_action_errors_have_clear_messages() {
+        let gate = Arc::new(Notify::new());
+        let executor = Arc::new(GatedMockExecutor {
+            started: AtomicUsize::new(0),
+            current_active: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
+            gate: Arc::clone(&gate),
+        });
+        let manager = DownloadQueueManager::with_executor(1, executor.clone());
+        let sink = Arc::new(TestQueueSink::default());
+
+        let first = manager
+            .enqueue(make_spec(1, "https://youtu.be/genFirst001"), sink.clone())
+            .expect("enqueue first");
+        let second = manager
+            .enqueue(make_spec(2, "https://youtu.be/genSecnd002"), sink.clone())
+            .expect("enqueue second");
+
+        let start_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while executor.started.load(Ordering::SeqCst) < 1 {
+            assert!(tokio::time::Instant::now() < start_deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Batalkan tugas kedua saat masih Queued, lalu selesaikan tugas pertama.
+        let cancelled = manager
+            .cancel_task(&second.id, sink.clone())
+            .expect("cancel queued task");
+        assert_eq!(cancelled.status, DownloadStatus::Cancelled);
+
+        gate.notify_one();
+        wait_for_all_terminal(&manager, 2).await;
+        assert_eq!(
+            manager.get_task(&first.id).unwrap().status,
+            DownloadStatus::Completed
+        );
+
+        // Retry tugas berstatus Cancelled harus berjalan pada generasi baru dengan CancelToken baru.
+        let retried = manager
+            .retry_task(&second.id, sink.clone())
+            .expect("retry cancelled task");
+        assert_eq!(retried.status, DownloadStatus::Queued);
+
+        let retry_start_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while executor.started.load(Ordering::SeqCst) < 2 {
+            assert!(tokio::time::Instant::now() < retry_start_deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        gate.notify_waiters();
+        wait_for_all_terminal(&manager, 2).await;
+        assert_eq!(
+            manager.get_task(&second.id).unwrap().status,
+            DownloadStatus::Completed
+        );
+
+        // Pastikan seluruh pesan error QueueActionError ramah dalam bahasa Indonesia.
+        assert!(QueueActionError::TaskNotFound {
+            task_id: "dl-404".to_string()
+        }
+        .user_message()
+        .contains("dl-404"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-1".to_string(),
+            status: DownloadStatus::Completed,
+            action: "cancel",
+        }
+        .user_message()
+        .contains("dibatalkan"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-2".to_string(),
+            status: DownloadStatus::Completed,
+            action: "retry",
+        }
+        .user_message()
+        .contains("dicoba ulang"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-3".to_string(),
+            status: DownloadStatus::Downloading,
+            action: "remove",
+        }
+        .user_message()
+        .contains("berjalan"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-4".to_string(),
+            status: DownloadStatus::Queued,
+            action: "unknown",
+        }
+        .user_message()
+        .contains("tidak mengizinkan"));
     }
 }
