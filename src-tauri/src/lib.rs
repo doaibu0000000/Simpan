@@ -7,7 +7,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::ping,
-            commands::dependencies::check_dependencies
+            commands::dependencies::check_dependencies,
+            commands::platform::detect_platform
         ])
         .run(tauri::generate_context!())
         .expect("error while running Simpan Tauri application");

@@ -1,6 +1,8 @@
 pub mod dependencies;
+pub mod platform;
 
 pub use dependencies::{check_dependencies, DependencyHealthReport};
+pub use platform::{detect_platform, PlatformDetectionResponse};
 
 use serde::Serialize;
 

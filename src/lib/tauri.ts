@@ -1,5 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DependencyHealthReport, PingResponse } from "../types";
+import type {
+  DependencyHealthReport,
+  PingResponse,
+  PlatformDetectionResponse,
+} from "../types";
 
 /**
  * Mengecek apakah kode sedang berjalan di dalam runtime desktop Tauri
@@ -21,4 +25,13 @@ export async function pingBackend(): Promise<PingResponse> {
  */
 export async function checkDependencies(): Promise<DependencyHealthReport> {
   return invoke<DependencyHealthReport>("check_dependencies");
+}
+
+/**
+ * Mendeteksi dan menormalisasi URL publik dari 7 platform yang didukung Simpan.
+ */
+export async function detectPlatform(
+  url: string,
+): Promise<PlatformDetectionResponse> {
+  return invoke<PlatformDetectionResponse>("detect_platform", { url });
 }
