@@ -656,4 +656,36 @@ mod tests {
             serde_json::from_str(&json).expect("deserialize EnqueueBatchResponse");
         assert_eq!(parsed, batch_resp);
     }
+
+    #[test]
+    fn default_batch_task_title_falls_back_when_content_id_is_missing_or_blank() {
+        use crate::core::models::MediaKind;
+
+        let base = ParsedPlatformUrl {
+            platform: Platform::Pinterest,
+            original_url: "https://pin.it/6AbCdEf99".to_string(),
+            normalized_url: "https://pin.it/6AbCdEf99".to_string(),
+            content_id: None,
+            kind_hint: MediaKind::Video,
+            is_short_link: true,
+            has_playlist: false,
+            playlist_id: None,
+        };
+        assert_eq!(default_batch_task_title(&base), "Media Publik Pinterest");
+
+        let blank_id = ParsedPlatformUrl {
+            content_id: Some("   \t  ".to_string()),
+            ..base.clone()
+        };
+        assert_eq!(default_batch_task_title(&blank_id), "Media Publik Pinterest");
+
+        let trimmed_id = ParsedPlatformUrl {
+            content_id: Some("  6AbCdEf99  ".to_string()),
+            ..base
+        };
+        assert_eq!(
+            default_batch_task_title(&trimmed_id),
+            "Pinterest • 6AbCdEf99"
+        );
+    }
 }

@@ -367,4 +367,31 @@ mod tests {
         assert_eq!(report.invalid[1].line_number, 8);
         assert_eq!(report.invalid[1].error_code, "invalid_url");
     }
+
+    #[test]
+    fn parse_batch_urls_handles_comments_blank_only_and_crlf_line_endings() {
+        let comments_only = "   \r\n# catatan batch\r\n\t# komentar berindentasi\r\n   \n";
+        let empty_report = parse_batch_urls(comments_only);
+        assert!(empty_report.valid.is_empty());
+        assert!(empty_report.invalid.is_empty());
+        assert_eq!(empty_report.duplicate_count, 0);
+        assert_eq!(empty_report.total_non_empty_lines, 0);
+
+        let crlf_input = concat!(
+            "# daftar Windows CRLF\r\n",
+            "  https://youtu.be/dQw4w9WgXcQ  \r\n",
+            "\r\n",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ\r\n",
+            "https://pin.it/6AbCdEf99\r\n",
+        );
+        let report = parse_batch_urls(crlf_input);
+        assert_eq!(report.total_non_empty_lines, 3);
+        assert_eq!(report.valid.len(), 2);
+        assert_eq!(report.duplicate_count, 1);
+        assert!(report.invalid.is_empty());
+        assert_eq!(report.valid[0].line_number, 2);
+        assert_eq!(report.valid[0].parsed.platform, Platform::YouTube);
+        assert_eq!(report.valid[1].line_number, 5);
+        assert_eq!(report.valid[1].parsed.platform, Platform::Pinterest);
+    }
 }
