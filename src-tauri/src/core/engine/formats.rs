@@ -926,4 +926,22 @@ mod tests {
         raw.duration = Some(f64::INFINITY);
         assert_eq!(normalize_media_info(&raw, &parsed_url).duration_seconds, None);
     }
+
+    #[test]
+    fn build_quality_presets_handles_empty_formats_and_serializes_camel_case() {
+        let fallback_presets = build_quality_presets(&[]);
+        assert!(!fallback_presets.is_empty());
+        assert_eq!(fallback_presets[0].preset, DownloadQualityPreset::Best);
+        assert!(fallback_presets.iter().any(|p| p.preset == DownloadQualityPreset::AudioMp3));
+
+        let json = serde_json::to_string(&fallback_presets)
+            .expect("serialize QualityPresetOption list");
+        assert!(json.contains("\"isAudioOnly\""));
+        assert!(json.contains("\"estimatedFilesizeBytes\""));
+        assert!(json.contains("\"matchedFormatId\""));
+
+        let parsed: Vec<QualityPresetOption> =
+            serde_json::from_str(&json).expect("deserialize QualityPresetOption list");
+        assert_eq!(parsed, fallback_presets);
+    }
 }
