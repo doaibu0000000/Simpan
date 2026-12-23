@@ -380,4 +380,23 @@ mod tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn resolve_reveal_target_supports_direct_directory_and_blank_output_with_fallback() {
+        let dir = TempDirGuard::new("reveal_dir_direct");
+        let dir_str = dir.path.to_string_lossy().into_owned();
+        let padded_dir = format!("  {dir_str}  ");
+
+        // output_path langsung menunjuk ke direktori yang ada
+        assert_eq!(
+            resolve_reveal_target(Some(&padded_dir), None),
+            Ok(RevealTarget::Directory(dir.path.clone()))
+        );
+
+        // output_path kosong spasi dengan fallback_dir valid
+        assert_eq!(
+            resolve_reveal_target(Some("   \t  "), Some(&padded_dir)),
+            Ok(RevealTarget::Directory(dir.path.clone()))
+        );
+    }
 }

@@ -237,4 +237,22 @@ mod tests {
             serde_json::from_str(&json).expect("deserialize OpenActionResponse");
         assert_eq!(roundtrip, resp);
     }
+
+    #[test]
+    fn open_action_response_serializes_error_payload_as_camel_case() {
+        let err_resp = OpenActionResponse {
+            ok: false,
+            target_path: None,
+            message: Some("File tidak ditemukan di disk.".to_string()),
+        };
+
+        let json = serde_json::to_string(&err_resp).expect("serialize error OpenActionResponse");
+        assert!(json.contains("\"ok\":false"));
+        assert!(json.contains("\"targetPath\":null"));
+        assert!(json.contains("\"message\":\"File tidak ditemukan di disk.\""));
+
+        let roundtrip: OpenActionResponse =
+            serde_json::from_str(&json).expect("deserialize error OpenActionResponse");
+        assert_eq!(roundtrip, err_resp);
+    }
 }
