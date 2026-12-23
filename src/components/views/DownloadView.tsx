@@ -1,6 +1,11 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { pingBackend } from "../../lib/tauri";
-import { PLATFORM_LIST } from "../../types";
+import {
+  PLATFORM_LIST,
+  type ParsedPlatformUrl,
+  type Platform,
+} from "../../types";
+import { SmartUrlInput } from "../SmartUrlInput";
 
 type IpcTone = "idle" | "success" | "warning";
 
@@ -8,6 +13,19 @@ export function DownloadView() {
   const [ipcStatus, setIpcStatus] = useState<string>("Belum diuji");
   const [ipcTone, setIpcTone] = useState<IpcTone>("idle");
   const [loading, setLoading] = useState(false);
+  const [detectedPlatform, setDetectedPlatform] = useState<Platform | null>(null);
+  const [pendingInspect, setPendingInspect] = useState<ParsedPlatformUrl | null>(null);
+
+  const handleDetectedPlatformChange = useCallback((platform: Platform | null) => {
+    setDetectedPlatform(platform);
+    if (!platform) {
+      setPendingInspect(null);
+    }
+  }, []);
+
+  const handleInspectMedia = useCallback((parsed: ParsedPlatformUrl) => {
+    setPendingInspect(parsed);
+  }, []);
 
   async function handlePing() {
     setLoading(true);
@@ -27,6 +45,11 @@ export function DownloadView() {
     }
   }
 
+  const pendingPlatformName = pendingInspect
+    ? PLATFORM_LIST.find((item) => item.id === pendingInspect.platform)?.name ??
+      pendingInspect.platform
+    : null;
+
   return (
     <div className="view-stack">
       <section className="card hero-card">
@@ -34,17 +57,24 @@ export function DownloadView() {
           <span className="eyebrow">Tauri v2 • Rust + React • yt-dlp + FFmpeg</span>
           <h2>Mulai Unduhan Baru</h2>
           <p className="muted">
-            Tempel tautan video atau audio publik (non-DRM) dari platform favoritmu.
-            Kolom input pintar dengan deteksi platform otomatis akan hadir pada Fase 2
-            (PR #12).
+            Tempel tautan video atau audio publik (non-DRM) dari salah satu dari 7
+            platform yang didukung. Simpan otomatis mengenali platform dan
+            menormalisasi tautan secara real-time.
           </p>
         </div>
-        <div className="input-preview-shell" aria-label="Pratinjau area input tautan">
-          <span className="input-preview-placeholder">
-            https://youtube.com/watch?v=... • tiktok.com • instagram.com • x.com
-          </span>
-          <span className="input-preview-tag">Segera di PR #12</span>
-        </div>
+
+        <SmartUrlInput
+          onDetectedPlatformChange={handleDetectedPlatformChange}
+          onInspectMedia={handleInspectMedia}
+        />
+
+        {pendingInspect && pendingPlatformName ? (
+          <div className="inspect-ready-note" role="status">
+            <strong>Siap memeriksa metadata {pendingPlatformName}:</strong>{" "}
+            <code>{pendingInspect.normalizedUrl}</code> — inspeksi metadata via{" "}
+            <code>yt-dlp --dump-json</code> akan terhubung pada Fase 3 (PR #13–#15).
+          </div>
+        ) : null}
       </section>
 
       <section className="card">
@@ -60,16 +90,22 @@ export function DownloadView() {
         </div>
 
         <div className="platform-grid">
-          {PLATFORM_LIST.map((platform) => (
-            <span key={platform.id} className="platform-pill">
+          {PLATFORM_LIST.map((platform) => {
+            const isHighlighted = detectedPlatform === platform.id;
+            return (
               <span
-                className="dot"
-                style={{ backgroundColor: platform.color }}
-                aria-hidden="true"
-              />
-              {platform.name}
-            </span>
-          ))}
+                key={platform.id}
+                className={`platform-pill${isHighlighted ? " is-highlighted" : ""}`}
+              >
+                <span
+                  className="dot"
+                  style={{ backgroundColor: platform.color }}
+                  aria-hidden="true"
+                />
+                {platform.name}
+              </span>
+            );
+          })}
         </div>
       </section>
 
