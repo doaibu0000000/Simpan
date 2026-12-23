@@ -1,0 +1,483 @@
+use std::path::PathBuf;
+
+use crate::core::engine::EngineError;
+use crate::core::models::{DownloadQualityPreset, DownloadRequest};
+use crate::core::platform::detect_platform_url;
+
+/// Prefiks baris progress terstruktur yang dipancarkan `yt-dlp` (diparsing oleh PR #20).
+pub const PROGRESS_PREFIX: &str = "SIMPAN_PROGRESS|";
+
+/// Prefiks baris status post-processing / muxing FFmpeg dari `yt-dlp`.
+pub const POSTPROCESS_PREFIX: &str = "SIMPAN_POSTPROCESS|";
+
+/// Prefiks baris path file final yang dicetak `yt-dlp` setelah selesai muxing/move.
+pub const FINAL_FILEPATH_PREFIX: &str = "SIMPAN_FILEPATH|";
+
+/// Template progress mesin untuk `yt-dlp --progress-template`.
+pub const YTDLP_PROGRESS_TEMPLATE: &str = "download:SIMPAN_PROGRESS|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s";
+
+/// Template status post-processing FFmpeg untuk `yt-dlp --progress-template`.
+pub const YTDLP_POSTPROCESS_TEMPLATE: &str =
+    "postprocess:SIMPAN_POSTPROCESS|%(progress.status)s|%(progress.postprocessor)s";
+
+/// Template nama file default yang aman lintas OS (Windows/macOS/Linux).
+pub const DEFAULT_OUTPUT_TEMPLATE: &str = "%(title).120B [%(id)s].%(ext)s";
+
+const MAX_SANITIZED_STEM_CHARS: usize = 140;
+
+const WINDOWS_RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Opsi konfigurasi untuk merakit argumen proses `yt-dlp` unduhan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadCommandOptions {
+    pub url: String,
+    pub output_dir: String,
+    pub preset: DownloadQualityPreset,
+    pub custom_filename_stem: Option<String>,
+    pub ffmpeg_location: Option<PathBuf>,
+    pub embed_subtitles: bool,
+    pub subtitle_lang: Option<String>,
+    pub embed_metadata: bool,
+    pub embed_thumbnail: bool,
+    pub allow_playlist: bool,
+}
+
+impl From<&DownloadRequest> for DownloadCommandOptions {
+    fn from(req: &DownloadRequest) -> Self {
+        Self {
+            url: req.url.clone(),
+            output_dir: req.output_dir.clone(),
+            preset: req.preset.clone(),
+            custom_filename_stem: None,
+            ffmpeg_location: None,
+            embed_subtitles: req.embed_subtitles,
+            subtitle_lang: req.subtitle_lang.clone(),
+            embed_metadata: false,
+            embed_thumbnail: false,
+            allow_playlist: false,
+        }
+    }
+}
+
+/// Menyanitasi stem nama file agar aman di Windows, macOS, dan Linux:
+/// - Menghapus karakter ilegal (`< > : " / \ | ? *`) dan control character.
+/// - Mencegah path traversal (`..`) dan nama perangkat tercadang Windows (`CON`, `NUL`, dll.).
+/// - Merapikan spasi berlebih, memangkas titik/spasi di tepi, dan membatasi panjang nama.
+pub fn sanitize_filename_stem(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+
+    for ch in raw.chars() {
+        let is_illegal = ch.is_control()
+            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+        if is_illegal {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+
+    // Hilangkan urutan path traversal `..`
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", ".");
+    }
+
+    // Rapatkan spasi berlebih menjadi satu spasi
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c: char| c == ' ' || c == '.');
+
+    if trimmed.is_empty() {
+        return "simpan-media".to_string();
+    }
+
+    // Potong secara aman pada batas karakter UTF-8
+    let mut truncated: String = trimmed.chars().take(MAX_SANITIZED_STEM_CHARS).collect();
+    truncated = truncated
+        .trim_end_matches(|c: char| c == ' ' || c == '.')
+        .to_string();
+
+    if truncated.is_empty() {
+        return "simpan-media".to_string();
+    }
+
+    let upper = truncated.to_ascii_uppercase();
+    let base_upper = upper.split('.').next().unwrap_or("");
+    if WINDOWS_RESERVED_NAMES.contains(&base_upper) {
+        return format!("_{truncated}");
+    }
+
+    truncated
+}
+
+/// Memvalidasi ID format kustom agar hanya memuat karakter selector aman `yt-dlp`.
+pub fn validate_custom_format_id(format_id: &str) -> Result<&str, EngineError> {
+    let trimmed = format_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.starts_with('-') {
+        return Err(EngineError::InvalidOrUnsupportedUrl {
+            message: "ID format kustom tidak valid.".to_string(),
+        });
+    }
+
+    let valid = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'_' | b'.' | b'/'));
+    if !valid {
+        return Err(EngineError::InvalidOrUnsupportedUrl {
+            message: "ID format kustom mengandung karakter yang tidak diizinkan.".to_string(),
+        });
+    }
+
+    Ok(trimmed)
+}
+
+/// Memvalidasi kode bahasa subtitle (mis. `id`, `en`, `zh-Hans`, `id,en`).
+pub fn validate_subtitle_lang(lang: &str) -> Result<&str, EngineError> {
+    let trimmed = lang.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 || trimmed.starts_with('-') {
+        return Err(EngineError::InvalidOrUnsupportedUrl {
+            message: "Kode bahasa subtitle tidak valid.".to_string(),
+        });
+    }
+
+    let valid = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b','));
+    if !valid {
+        return Err(EngineError::InvalidOrUnsupportedUrl {
+            message: "Kode bahasa subtitle mengandung karakter yang tidak diizinkan.".to_string(),
+        });
+    }
+
+    Ok(trimmed)
+}
+
+/// Merakit argumen CLI `yt-dlp` yang aman untuk mengunduh konten publik & muxing via FFmpeg.
+pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<String>, EngineError> {
+    let parsed_url = detect_platform_url(&options.url).map_err(|err| {
+        EngineError::InvalidOrUnsupportedUrl {
+            message: err.message(),
+        }
+    })?;
+
+    let output_dir = options.output_dir.trim();
+    if output_dir.is_empty() {
+        return Err(EngineError::ProcessFailed {
+            stderr: "Folder tujuan unduhan belum ditentukan.".to_string(),
+        });
+    }
+
+    let output_template = match options.custom_filename_stem.as_deref() {
+        Some(stem) if !stem.trim().is_empty() => {
+            format!("{}.%(ext)s", sanitize_filename_stem(stem))
+        }
+        _ => DEFAULT_OUTPUT_TEMPLATE.to_string(),
+    };
+
+    let mut args = vec![
+        "--newline".to_string(),
+        "--no-color".to_string(),
+        "--progress".to_string(),
+        "--windows-filenames".to_string(),
+        "--progress-template".to_string(),
+        YTDLP_PROGRESS_TEMPLATE.to_string(),
+        "--progress-template".to_string(),
+        YTDLP_POSTPROCESS_TEMPLATE.to_string(),
+        "--print".to_string(),
+        format!("after_move:{FINAL_FILEPATH_PREFIX}%(filepath)s"),
+        "--paths".to_string(),
+        output_dir.to_string(),
+        "-o".to_string(),
+        output_template,
+    ];
+
+    if !options.allow_playlist {
+        args.push("--no-playlist".to_string());
+    }
+
+    if let Some(ffmpeg_loc) = &options.ffmpeg_location {
+        let loc_str = ffmpeg_loc.to_string_lossy().trim().to_string();
+        if !loc_str.is_empty() {
+            args.push("--ffmpeg-location".to_string());
+            args.push(loc_str);
+        }
+    }
+
+    append_format_args(&mut args, &options.preset)?;
+
+    if options.embed_subtitles {
+        let lang = options
+            .subtitle_lang
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("id,en");
+        let valid_lang = validate_subtitle_lang(lang)?;
+        args.push("--write-subs".to_string());
+        args.push("--embed-subs".to_string());
+        args.push("--sub-langs".to_string());
+        args.push(valid_lang.to_string());
+    }
+
+    if options.embed_metadata {
+        args.push("--add-metadata".to_string());
+    }
+
+    if options.embed_thumbnail {
+        args.push("--embed-thumbnail".to_string());
+    }
+
+    // Separator `--` memastikan URL tidak pernah dapat ditafsirkan sebagai flag CLI.
+    args.push("--".to_string());
+    args.push(parsed_url.normalized_url);
+
+    Ok(args)
+}
+
+fn append_format_args(
+    args: &mut Vec<String>,
+    preset: &DownloadQualityPreset,
+) -> Result<(), EngineError> {
+    match preset {
+        DownloadQualityPreset::Best => {
+            args.extend([
+                "-f".to_string(),
+                "bv*+ba/b".to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+            ]);
+        }
+        DownloadQualityPreset::P1080 => {
+            args.extend([
+                "-f".to_string(),
+                "bv*[height<=1080]+ba/b[height<=1080]/b".to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+            ]);
+        }
+        DownloadQualityPreset::P720 => {
+            args.extend([
+                "-f".to_string(),
+                "bv*[height<=720]+ba/b[height<=720]/b".to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+            ]);
+        }
+        DownloadQualityPreset::P480 => {
+            args.extend([
+                "-f".to_string(),
+                "bv*[height<=480]+ba/b[height<=480]/b".to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+            ]);
+        }
+        DownloadQualityPreset::AudioMp3 => {
+            args.extend([
+                "-f".to_string(),
+                "ba/b".to_string(),
+                "-x".to_string(),
+                "--audio-format".to_string(),
+                "mp3".to_string(),
+                "--audio-quality".to_string(),
+                "0".to_string(),
+            ]);
+        }
+        DownloadQualityPreset::AudioM4a => {
+            args.extend([
+                "-f".to_string(),
+                "ba[ext=m4a]/ba/b".to_string(),
+                "-x".to_string(),
+                "--audio-format".to_string(),
+                "m4a".to_string(),
+                "--audio-quality".to_string(),
+                "0".to_string(),
+            ]);
+        }
+        DownloadQualityPreset::Custom(format_id) => {
+            let valid_id = validate_custom_format_id(format_id)?;
+            args.extend([
+                "-f".to_string(),
+                valid_id.to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+            ]);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::Platform;
+
+    fn base_options(preset: DownloadQualityPreset) -> DownloadCommandOptions {
+        DownloadCommandOptions {
+            url: "https://youtu.be/dQw4w9WgXcQ?si=tracking123".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset,
+            custom_filename_stem: None,
+            ffmpeg_location: None,
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: false,
+            embed_thumbnail: false,
+            allow_playlist: false,
+        }
+    }
+
+    #[test]
+    fn sanitize_filename_stem_strips_illegal_chars_traversal_and_reserved_names() {
+        assert_eq!(
+            sanitize_filename_stem("  Video: <Test> / Demo? *2026*...  "),
+            "Video Test Demo 2026"
+        );
+        assert_eq!(sanitize_filename_stem("../../etc/passwd"), "etc passwd");
+        assert_eq!(sanitize_filename_stem("CON"), "_CON");
+        assert_eq!(sanitize_filename_stem("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_filename_stem("   ...  ???  "), "simpan-media");
+
+        let long_name = "a".repeat(220);
+        assert_eq!(
+            sanitize_filename_stem(&long_name).chars().count(),
+            MAX_SANITIZED_STEM_CHARS
+        );
+    }
+
+    #[test]
+    fn build_download_args_constructs_video_muxing_and_progress_templates() {
+        let mut opts = base_options(DownloadQualityPreset::P1080);
+        opts.ffmpeg_location = Some(PathBuf::from("C:/ffmpeg/bin"));
+        opts.custom_filename_stem = Some("Tutorial: Rust/Tauri?".to_string());
+
+        let args = build_download_args(&opts).expect("build video download args");
+
+        assert!(args.contains(&"--newline".to_string()));
+        assert!(args.contains(&"--no-playlist".to_string()));
+        assert!(args.contains(&YTDLP_PROGRESS_TEMPLATE.to_string()));
+        assert!(args.contains(&YTDLP_POSTPROCESS_TEMPLATE.to_string()));
+        assert!(args.contains(&"bv*[height<=1080]+ba/b[height<=1080]/b".to_string()));
+        assert!(args.contains(&"--merge-output-format".to_string()));
+        assert!(args.contains(&"mp4".to_string()));
+        assert!(args.contains(&"--ffmpeg-location".to_string()));
+        assert!(args.contains(&"C:/ffmpeg/bin".to_string()));
+        assert!(args.contains(&"Tutorial Rust Tauri.%(ext)s".to_string()));
+
+        // Pastikan `--` berada tepat sebelum URL ternormalisasi di akhir
+        let len = args.len();
+        assert_eq!(args[len - 2], "--");
+        assert_eq!(args[len - 1], "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    }
+
+    #[test]
+    fn build_download_args_constructs_audio_extraction_flags() {
+        let mp3_args =
+            build_download_args(&base_options(DownloadQualityPreset::AudioMp3)).unwrap();
+        assert!(mp3_args.contains(&"-x".to_string()));
+        assert!(mp3_args.contains(&"--audio-format".to_string()));
+        assert!(mp3_args.contains(&"mp3".to_string()));
+        assert!(!mp3_args.contains(&"--merge-output-format".to_string()));
+
+        let m4a_args =
+            build_download_args(&base_options(DownloadQualityPreset::AudioM4a)).unwrap();
+        assert!(m4a_args.contains(&"ba[ext=m4a]/ba/b".to_string()));
+        assert!(m4a_args.contains(&"m4a".to_string()));
+    }
+
+    #[test]
+    fn build_download_args_handles_subtitles_and_metadata_options() {
+        let mut opts = base_options(DownloadQualityPreset::Best);
+        opts.embed_subtitles = true;
+        opts.subtitle_lang = Some("id,en".to_string());
+        opts.embed_metadata = true;
+        opts.embed_thumbnail = true;
+
+        let args = build_download_args(&opts).unwrap();
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"id,en".to_string()));
+        assert!(args.contains(&"--add-metadata".to_string()));
+        assert!(args.contains(&"--embed-thumbnail".to_string()));
+    }
+
+    #[test]
+    fn build_download_args_rejects_invalid_url_empty_dir_and_unsafe_custom_format() {
+        let mut bad_url = base_options(DownloadQualityPreset::Best);
+        bad_url.url = "https://example.com/unknown".to_string();
+        assert!(matches!(
+            build_download_args(&bad_url),
+            Err(EngineError::InvalidOrUnsupportedUrl { .. })
+        ));
+
+        let mut empty_dir = base_options(DownloadQualityPreset::Best);
+        empty_dir.output_dir = "   ".to_string();
+        assert!(matches!(
+            build_download_args(&empty_dir),
+            Err(EngineError::ProcessFailed { .. })
+        ));
+
+        let bad_custom = base_options(DownloadQualityPreset::Custom("--exec=calc".to_string()));
+        assert!(matches!(
+            build_download_args(&bad_custom),
+            Err(EngineError::InvalidOrUnsupportedUrl { .. })
+        ));
+
+        let valid_custom = base_options(DownloadQualityPreset::Custom("137+140".to_string()));
+        let custom_args = build_download_args(&valid_custom).unwrap();
+        assert!(custom_args.contains(&"137+140".to_string()));
+    }
+
+    #[test]
+    fn download_command_options_converts_from_download_request() {
+        let req = DownloadRequest {
+            url: "https://www.tiktok.com/@creator/video/7345678901234567890".to_string(),
+            platform: Platform::TikTok,
+            output_dir: "/tmp/downloads".to_string(),
+            preset: DownloadQualityPreset::P720,
+            embed_subtitles: false,
+            subtitle_lang: None,
+        };
+
+        let opts = DownloadCommandOptions::from(&req);
+        let args = build_download_args(&opts).expect("build args from DownloadRequest");
+        assert!(args.contains(&"bv*[height<=720]+ba/b[height<=720]/b".to_string()));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("https://www.tiktok.com/@creator/video/7345678901234567890")
+        );
+    }
+
+    #[test]
+    fn validate_subtitle_lang_rejects_unsafe_inputs_and_accepts_valid_codes() {
+        assert_eq!(validate_subtitle_lang("id").unwrap(), "id");
+        assert_eq!(validate_subtitle_lang("zh-Hans,en_US").unwrap(), "zh-Hans,en_US");
+
+        for unsafe_lang in ["", "   ", "--exec=calc", "-id", "id en", "id;whoami"] {
+            assert!(
+                validate_subtitle_lang(unsafe_lang).is_err(),
+                "expected '{unsafe_lang}' to be rejected"
+            );
+        }
+
+        let mut opts = base_options(DownloadQualityPreset::Best);
+        opts.embed_subtitles = true;
+        opts.subtitle_lang = Some("--exec=calc".to_string());
+        assert!(matches!(
+            build_download_args(&opts),
+            Err(EngineError::InvalidOrUnsupportedUrl { .. })
+        ));
+    }
+
+    #[test]
+    fn build_download_args_supports_p480_preset_and_allow_playlist() {
+        let mut opts = base_options(DownloadQualityPreset::P480);
+        opts.allow_playlist = true;
+
+        let args = build_download_args(&opts).expect("build P480 playlist args");
+        assert!(args.contains(&"bv*[height<=480]+ba/b[height<=480]/b".to_string()));
+        assert!(args.contains(&"--merge-output-format".to_string()));
+        assert!(args.contains(&"mp4".to_string()));
+        assert!(!args.contains(&"--no-playlist".to_string()));
+    }
+}
