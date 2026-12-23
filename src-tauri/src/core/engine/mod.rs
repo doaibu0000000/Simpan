@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod download;
 pub mod formats;
 pub mod metadata;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum EngineError {
     YtDlpNotFound,
+    FfmpegNotFound,
     InvalidOrUnsupportedUrl { message: String },
     DrmProtected,
     PrivateOrAuthRequired,
@@ -28,6 +30,9 @@ impl EngineError {
         match self {
             EngineError::YtDlpNotFound => {
                 "Binary yt-dlp tidak ditemukan di sistem. Silakan pasang yt-dlp melalui panduan Dependency Doctor.".to_string()
+            }
+            EngineError::FfmpegNotFound => {
+                "Binary FFmpeg tidak ditemukan di sistem. FFmpeg diperlukan untuk ekstraksi audio MP3/M4A, embed cover thumbnail, dan penggabungan video HD.".to_string()
             }
             EngineError::InvalidOrUnsupportedUrl { message } => message.clone(),
             EngineError::DrmProtected => {

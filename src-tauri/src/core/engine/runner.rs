@@ -323,6 +323,7 @@ mod tests {
             url: "https://youtu.be/dQw4w9WgXcQ".to_string(),
             output_dir: "C:/Users/demo/Downloads".to_string(),
             preset: DownloadQualityPreset::P1080,
+            audio_quality: None,
             custom_filename_stem: None,
             ffmpeg_location: None,
             embed_subtitles: false,

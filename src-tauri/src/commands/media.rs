@@ -36,6 +36,7 @@ pub struct FetchMediaInfoResponse {
 pub fn map_engine_error(err: &EngineError) -> MediaFetchErrorPayload {
     let (code, is_retryable) = match err {
         EngineError::YtDlpNotFound => ("yt_dlp_not_found", false),
+        EngineError::FfmpegNotFound => ("ffmpeg_not_found", false),
         EngineError::InvalidOrUnsupportedUrl { .. } => ("invalid_or_unsupported_url", false),
         EngineError::DrmProtected => ("drm_protected", false),
         EngineError::PrivateOrAuthRequired => ("private_or_auth_required", false),
@@ -287,6 +288,7 @@ mod tests {
     fn map_engine_error_covers_all_variants_codes_and_retryable_flags() {
         let cases = [
             (EngineError::YtDlpNotFound, "yt_dlp_not_found", false),
+            (EngineError::FfmpegNotFound, "ffmpeg_not_found", false),
             (
                 EngineError::InvalidOrUnsupportedUrl {
                     message: "URL tidak valid".to_string(),

@@ -160,6 +160,7 @@ export interface QualityPresetOption {
 
 export type MediaFetchErrorCode =
   | "yt_dlp_not_found"
+  | "ffmpeg_not_found"
   | "invalid_or_unsupported_url"
   | "drm_protected"
   | "private_or_auth_required"
@@ -192,15 +193,18 @@ export interface DownloadStatusEvent {
   postprocessor: string | null;
 }
 
+export type AudioQuality = "best" | "kbps320" | "kbps192" | "kbps128";
+
 export interface StartDownloadPayload {
   url: string;
   outputDir: string;
   preset: DownloadQualityPreset;
+  audioQuality?: AudioQuality | null;
   customFilenameStem?: string | null;
   embedSubtitles?: boolean;
   subtitleLang?: string | null;
-  embedMetadata?: boolean;
-  embedThumbnail?: boolean;
+  embedMetadata?: boolean | null;
+  embedThumbnail?: boolean | null;
 }
 
 export interface StartDownloadResponse {

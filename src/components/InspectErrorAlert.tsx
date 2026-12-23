@@ -33,6 +33,13 @@ const ERROR_PRESENTATIONS: Record<MediaFetchErrorCode, ErrorPresentation> = {
     suggestion:
       "Buka banner Dependency Doctor di bagian atas layar untuk melihat panduan pemasangan yt-dlp & FFmpeg sesuai sistem operasi Anda.",
   },
+  ffmpeg_not_found: {
+    tone: "danger",
+    badge: "Dependensi Kurang",
+    title: "Binary FFmpeg Belum Terpasang",
+    suggestion:
+      "FFmpeg diperlukan untuk ekstraksi audio MP3/M4A, embed cover thumbnail, dan muxing video HD. Buka Dependency Doctor untuk panduan pemasangan.",
+  },
   geo_restricted: {
     tone: "warning",
     badge: "Geo-Restricted",
