@@ -1,5 +1,8 @@
 use std::path::PathBuf;
 
+use crate::core::engine::audio::{
+    audio_options_for_preset, build_audio_extraction_args, is_audio_preset, AudioQuality,
+};
 use crate::core::engine::EngineError;
 use crate::core::models::{DownloadQualityPreset, DownloadRequest};
 use crate::core::platform::detect_platform_url;
@@ -36,6 +39,7 @@ pub struct DownloadCommandOptions {
     pub url: String,
     pub output_dir: String,
     pub preset: DownloadQualityPreset,
+    pub audio_quality: Option<AudioQuality>,
     pub custom_filename_stem: Option<String>,
     pub ffmpeg_location: Option<PathBuf>,
     pub embed_subtitles: bool,
@@ -47,16 +51,18 @@ pub struct DownloadCommandOptions {
 
 impl From<&DownloadRequest> for DownloadCommandOptions {
     fn from(req: &DownloadRequest) -> Self {
+        let is_audio = is_audio_preset(&req.preset);
         Self {
             url: req.url.clone(),
             output_dir: req.output_dir.clone(),
             preset: req.preset.clone(),
+            audio_quality: None,
             custom_filename_stem: None,
             ffmpeg_location: None,
             embed_subtitles: req.embed_subtitles,
             subtitle_lang: req.subtitle_lang.clone(),
-            embed_metadata: false,
-            embed_thumbnail: false,
+            embed_metadata: is_audio,
+            embed_thumbnail: is_audio,
             allow_playlist: false,
         }
     }
@@ -204,27 +210,38 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         }
     }
 
-    append_format_args(&mut args, &options.preset)?;
+    let audio_mode = audio_options_for_preset(
+        &options.preset,
+        options.audio_quality,
+        options.embed_metadata,
+        options.embed_thumbnail,
+    );
 
-    if options.embed_subtitles {
-        let lang = options
-            .subtitle_lang
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("id,en");
-        let valid_lang = validate_subtitle_lang(lang)?;
-        args.push("--write-subs".to_string());
-        args.push("--embed-subs".to_string());
-        args.push("--sub-langs".to_string());
-        args.push(valid_lang.to_string());
-    }
+    if let Some(audio_opts) = audio_mode {
+        args.extend(build_audio_extraction_args(&audio_opts));
+    } else {
+        append_video_format_args(&mut args, &options.preset)?;
 
-    if options.embed_metadata {
-        args.push("--add-metadata".to_string());
-    }
+        if options.embed_subtitles {
+            let lang = options
+                .subtitle_lang
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("id,en");
+            let valid_lang = validate_subtitle_lang(lang)?;
+            args.push("--write-subs".to_string());
+            args.push("--embed-subs".to_string());
+            args.push("--sub-langs".to_string());
+            args.push(valid_lang.to_string());
+        }
 
-    if options.embed_thumbnail {
-        args.push("--embed-thumbnail".to_string());
+        if options.embed_metadata {
+            args.push("--embed-metadata".to_string());
+        }
+
+        if options.embed_thumbnail {
+            args.push("--embed-thumbnail".to_string());
+        }
     }
 
     // Separator `--` memastikan URL tidak pernah dapat ditafsirkan sebagai flag CLI.
@@ -234,7 +251,7 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
     Ok(args)
 }
 
-fn append_format_args(
+fn append_video_format_args(
     args: &mut Vec<String>,
     preset: &DownloadQualityPreset,
 ) -> Result<(), EngineError> {
@@ -271,28 +288,6 @@ fn append_format_args(
                 "mp4".to_string(),
             ]);
         }
-        DownloadQualityPreset::AudioMp3 => {
-            args.extend([
-                "-f".to_string(),
-                "ba/b".to_string(),
-                "-x".to_string(),
-                "--audio-format".to_string(),
-                "mp3".to_string(),
-                "--audio-quality".to_string(),
-                "0".to_string(),
-            ]);
-        }
-        DownloadQualityPreset::AudioM4a => {
-            args.extend([
-                "-f".to_string(),
-                "ba[ext=m4a]/ba/b".to_string(),
-                "-x".to_string(),
-                "--audio-format".to_string(),
-                "m4a".to_string(),
-                "--audio-quality".to_string(),
-                "0".to_string(),
-            ]);
-        }
         DownloadQualityPreset::Custom(format_id) => {
             let valid_id = validate_custom_format_id(format_id)?;
             args.extend([
@@ -302,6 +297,7 @@ fn append_format_args(
                 "mp4".to_string(),
             ]);
         }
+        DownloadQualityPreset::AudioMp3 | DownloadQualityPreset::AudioM4a => {}
     }
 
     Ok(())
@@ -317,6 +313,7 @@ mod tests {
             url: "https://youtu.be/dQw4w9WgXcQ?si=tracking123".to_string(),
             output_dir: "C:/Users/demo/Downloads".to_string(),
             preset,
+            audio_quality: None,
             custom_filename_stem: None,
             ffmpeg_location: None,
             embed_subtitles: false,
@@ -397,8 +394,34 @@ mod tests {
         assert!(args.contains(&"--write-subs".to_string()));
         assert!(args.contains(&"--embed-subs".to_string()));
         assert!(args.contains(&"id,en".to_string()));
-        assert!(args.contains(&"--add-metadata".to_string()));
+        assert!(args.contains(&"--embed-metadata".to_string()));
         assert!(args.contains(&"--embed-thumbnail".to_string()));
+    }
+
+    #[test]
+    fn build_download_args_embeds_metadata_and_jpg_thumbnail_for_audio_requests() {
+        let req = DownloadRequest {
+            url: "https://youtu.be/dQw4w9WgXcQ".to_string(),
+            platform: Platform::YouTube,
+            output_dir: "/tmp/music".to_string(),
+            preset: DownloadQualityPreset::AudioMp3,
+            embed_subtitles: true,
+            subtitle_lang: Some("id".to_string()),
+        };
+
+        let mut opts = DownloadCommandOptions::from(&req);
+        opts.audio_quality = Some(AudioQuality::Kbps320);
+
+        let args = build_download_args(&opts).expect("build MP3 download args");
+        assert!(args.contains(&"--audio-format".to_string()));
+        assert!(args.contains(&"mp3".to_string()));
+        assert!(args.contains(&"320K".to_string()));
+        assert!(args.contains(&"--embed-metadata".to_string()));
+        assert!(args.contains(&"--embed-thumbnail".to_string()));
+        assert!(args.contains(&"--convert-thumbnails".to_string()));
+        assert!(args.contains(&"jpg".to_string()));
+        // Audio-only tidak menambahkan flag subtitle video
+        assert!(!args.contains(&"--embed-subs".to_string()));
     }
 
     #[test]
