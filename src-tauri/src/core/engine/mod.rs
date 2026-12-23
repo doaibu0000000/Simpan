@@ -1,6 +1,7 @@
 pub mod download;
 pub mod formats;
 pub mod metadata;
+pub mod progress;
 
 use serde::{Deserialize, Serialize};
 
