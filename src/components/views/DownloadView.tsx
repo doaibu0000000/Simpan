@@ -8,9 +8,11 @@ import {
   type Platform,
   type QualityPresetOption,
 } from "../../types";
-import { AlertTriangleIcon, CheckCircleIcon } from "../Icons";
+import { CheckCircleIcon } from "../Icons";
 import { FormatSelector, type FormatSelection } from "../FormatSelector";
+import { InspectErrorAlert } from "../InspectErrorAlert";
 import { MediaPreviewCard } from "../MediaPreviewCard";
+import { MediaPreviewSkeleton } from "../MediaPreviewSkeleton";
 import { SmartUrlInput } from "../SmartUrlInput";
 
 type IpcTone = "idle" | "success" | "warning";
@@ -125,6 +127,7 @@ export function DownloadView() {
   const [loading, setLoading] = useState(false);
 
   const [detectedPlatform, setDetectedPlatform] = useState<Platform | null>(null);
+  const [lastInspectedUrl, setLastInspectedUrl] = useState<ParsedPlatformUrl | null>(null);
   const [isInspecting, setIsInspecting] = useState(false);
   const [inspectedMedia, setInspectedMedia] = useState<MediaInfo | null>(null);
   const [qualityPresets, setQualityPresets] = useState<QualityPresetOption[]>([]);
@@ -138,6 +141,7 @@ export function DownloadView() {
     setDetectedPlatform(platform);
     if (!platform) {
       inspectSeqRef.current += 1;
+      setLastInspectedUrl(null);
       setIsInspecting(false);
       setInspectedMedia(null);
       setQualityPresets([]);
@@ -149,6 +153,7 @@ export function DownloadView() {
 
   const handleInspectMedia = useCallback(async (parsed: ParsedPlatformUrl) => {
     const requestSeq = ++inspectSeqRef.current;
+    setLastInspectedUrl(parsed);
     setIsInspecting(true);
     setInspectError(null);
     setQueuedNotice(null);
@@ -204,6 +209,16 @@ export function DownloadView() {
     }
   }, []);
 
+  const handleRetryInspect = useCallback(() => {
+    if (lastInspectedUrl && !isInspecting) {
+      void handleInspectMedia(lastInspectedUrl);
+    }
+  }, [lastInspectedUrl, isInspecting, handleInspectMedia]);
+
+  const handleDismissError = useCallback(() => {
+    setInspectError(null);
+  }, []);
+
   async function handlePing() {
     setLoading(true);
     try {
@@ -240,20 +255,21 @@ export function DownloadView() {
           onDetectedPlatformChange={handleDetectedPlatformChange}
           onInspectMedia={handleInspectMedia}
         />
-
-        {isInspecting ? (
-          <div className="smart-url-feedback is-detecting" role="status">
-            <span>Mengambil metadata publik, format, dan subtitle via yt-dlp...</span>
-          </div>
-        ) : null}
-
-        {inspectError && !isInspecting ? (
-          <div className="smart-url-feedback is-error" role="alert">
-            <AlertTriangleIcon className="smart-url-feedback-icon" />
-            <span>{inspectError.message}</span>
-          </div>
-        ) : null}
       </section>
+
+      {isInspecting ? (
+        <MediaPreviewSkeleton platform={lastInspectedUrl?.platform ?? detectedPlatform} />
+      ) : null}
+
+      {inspectError && !isInspecting ? (
+        <InspectErrorAlert
+          error={inspectError}
+          url={lastInspectedUrl?.normalizedUrl}
+          onRetry={lastInspectedUrl ? handleRetryInspect : undefined}
+          onDismiss={handleDismissError}
+          disabled={isInspecting}
+        />
+      ) : null}
 
       {inspectedMedia && !isInspecting ? (
         <MediaPreviewCard
