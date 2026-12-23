@@ -147,6 +147,43 @@ export interface PlatformDetectionResponse {
   message: string | null;
 }
 
+export interface QualityPresetOption {
+  preset: DownloadQualityPreset;
+  label: string;
+  description: string;
+  resolution: string | null;
+  extension: string;
+  isAudioOnly: boolean;
+  estimatedFilesizeBytes: number | null;
+  matchedFormatId: string | null;
+}
+
+export type MediaFetchErrorCode =
+  | "yt_dlp_not_found"
+  | "invalid_or_unsupported_url"
+  | "drm_protected"
+  | "private_or_auth_required"
+  | "geo_restricted"
+  | "media_unavailable"
+  | "rate_limited"
+  | "timed_out"
+  | "process_failed"
+  | "invalid_metadata_json";
+
+export interface MediaFetchErrorPayload {
+  code: MediaFetchErrorCode;
+  message: string;
+  isRetryable: boolean;
+}
+
+export interface FetchMediaInfoResponse {
+  ok: boolean;
+  media: MediaInfo | null;
+  presets: QualityPresetOption[];
+  parsedUrl: ParsedPlatformUrl | null;
+  error: MediaFetchErrorPayload | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;

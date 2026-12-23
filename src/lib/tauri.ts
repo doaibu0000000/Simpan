@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   DependencyHealthReport,
+  FetchMediaInfoResponse,
   PingResponse,
   PlatformDetectionResponse,
 } from "../types";
@@ -34,4 +35,14 @@ export async function detectPlatform(
   url: string,
 ): Promise<PlatformDetectionResponse> {
   return invoke<PlatformDetectionResponse>("detect_platform", { url });
+}
+
+/**
+ * Mengambil metadata media publik, daftar format, subtitle, dan preset kualitas
+ * melalui engine `yt-dlp --dump-json` di backend Rust.
+ */
+export async function fetchMediaInfo(
+  url: string,
+): Promise<FetchMediaInfoResponse> {
+  return invoke<FetchMediaInfoResponse>("fetch_media_info", { url });
 }

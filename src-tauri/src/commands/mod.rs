@@ -1,7 +1,9 @@
 pub mod dependencies;
+pub mod media;
 pub mod platform;
 
 pub use dependencies::{check_dependencies, DependencyHealthReport};
+pub use media::{fetch_media_info, FetchMediaInfoResponse, MediaFetchErrorPayload};
 pub use platform::{detect_platform, PlatformDetectionResponse};
 
 use serde::Serialize;
