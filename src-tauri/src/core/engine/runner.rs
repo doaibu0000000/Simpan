@@ -137,6 +137,20 @@ async fn terminate_child_process(
     child: &mut tokio::process::Child,
     stderr_handle: tokio::task::JoinHandle<String>,
 ) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        // Di Windows, `child.kill()` hanya menghentikan proses induk (`yt-dlp.exe`)
+        // tanpa proses cucu (mis. `ffmpeg.exe`). `taskkill /T /F` membersihkan seluruh tree.
+        let mut kill_tree = Command::new("taskkill");
+        kill_tree
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = kill_tree.status().await;
+    }
+
     let _ = child.kill().await;
     let _ = child.wait().await;
     stderr_handle.abort();

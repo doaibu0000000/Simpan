@@ -1730,4 +1730,97 @@ mod tests {
             DownloadStatus::Completed
         );
     }
+
+    #[tokio::test]
+    async fn retry_cancelled_task_runs_on_new_generation_and_action_errors_have_clear_messages() {
+        let gate = Arc::new(Notify::new());
+        let executor = Arc::new(GatedMockExecutor {
+            started: AtomicUsize::new(0),
+            current_active: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
+            gate: Arc::clone(&gate),
+        });
+        let manager = DownloadQueueManager::with_executor(1, executor.clone());
+        let sink = Arc::new(TestQueueSink::default());
+
+        let first = manager
+            .enqueue(make_spec(1, "https://youtu.be/genFirst001"), sink.clone())
+            .expect("enqueue first");
+        let second = manager
+            .enqueue(make_spec(2, "https://youtu.be/genSecnd002"), sink.clone())
+            .expect("enqueue second");
+
+        let start_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while executor.started.load(Ordering::SeqCst) < 1 {
+            assert!(tokio::time::Instant::now() < start_deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Batalkan tugas kedua saat masih Queued, lalu selesaikan tugas pertama.
+        let cancelled = manager
+            .cancel_task(&second.id, sink.clone())
+            .expect("cancel queued task");
+        assert_eq!(cancelled.status, DownloadStatus::Cancelled);
+
+        gate.notify_one();
+        wait_for_all_terminal(&manager, 2).await;
+        assert_eq!(
+            manager.get_task(&first.id).unwrap().status,
+            DownloadStatus::Completed
+        );
+
+        // Retry tugas berstatus Cancelled harus berjalan pada generasi baru dengan CancelToken baru.
+        let retried = manager
+            .retry_task(&second.id, sink.clone())
+            .expect("retry cancelled task");
+        assert_eq!(retried.status, DownloadStatus::Queued);
+
+        let retry_start_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while executor.started.load(Ordering::SeqCst) < 2 {
+            assert!(tokio::time::Instant::now() < retry_start_deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        gate.notify_waiters();
+        wait_for_all_terminal(&manager, 2).await;
+        assert_eq!(
+            manager.get_task(&second.id).unwrap().status,
+            DownloadStatus::Completed
+        );
+
+        // Pastikan seluruh pesan error QueueActionError ramah dalam bahasa Indonesia.
+        assert!(QueueActionError::TaskNotFound {
+            task_id: "dl-404".to_string()
+        }
+        .user_message()
+        .contains("dl-404"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-1".to_string(),
+            status: DownloadStatus::Completed,
+            action: "cancel",
+        }
+        .user_message()
+        .contains("dibatalkan"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-2".to_string(),
+            status: DownloadStatus::Completed,
+            action: "retry",
+        }
+        .user_message()
+        .contains("dicoba ulang"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-3".to_string(),
+            status: DownloadStatus::Downloading,
+            action: "remove",
+        }
+        .user_message()
+        .contains("berjalan"));
+        assert!(QueueActionError::InvalidTaskState {
+            task_id: "dl-4".to_string(),
+            status: DownloadStatus::Queued,
+            action: "unknown",
+        }
+        .user_message()
+        .contains("tidak mengizinkan"));
+    }
 }
