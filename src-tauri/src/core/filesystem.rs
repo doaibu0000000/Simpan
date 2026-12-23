@@ -243,4 +243,14 @@ mod tests {
         let unique = resolve_unique_path(&dir.path, "Track", ext);
         assert_eq!(unique, dir.path.join("Track (1).mp3"));
     }
+
+    #[test]
+    fn resolve_unique_path_sanitizes_illegal_chars_and_handles_multiple_collisions() {
+        let dir = TempDirGuard::new("multi_collision");
+        fs::write(dir.path.join("Demo Clip.mp4"), b"0").expect("write base");
+        fs::write(dir.path.join("Demo Clip (1).mp4"), b"1").expect("write copy 1");
+
+        let unique = resolve_unique_path(&dir.path, "Demo: <Clip>?", "mp4");
+        assert_eq!(unique, dir.path.join("Demo Clip (2).mp4"));
+    }
 }
