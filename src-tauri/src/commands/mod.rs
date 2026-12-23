@@ -1,8 +1,10 @@
 pub mod dependencies;
+pub mod download;
 pub mod media;
 pub mod platform;
 
 pub use dependencies::{check_dependencies, DependencyHealthReport};
+pub use download::{start_download, StartDownloadPayload, StartDownloadResponse};
 pub use media::{fetch_media_info, FetchMediaInfoResponse, MediaFetchErrorPayload};
 pub use platform::{detect_platform, PlatformDetectionResponse};
 

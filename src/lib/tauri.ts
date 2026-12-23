@@ -1,10 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   DependencyHealthReport,
+  DownloadProgress,
+  DownloadStatusEvent,
   FetchMediaInfoResponse,
   PingResponse,
   PlatformDetectionResponse,
+  StartDownloadPayload,
+  StartDownloadResponse,
 } from "../types";
+
+export const DOWNLOAD_PROGRESS_EVENT = "download://progress";
+export const DOWNLOAD_STATUS_EVENT = "download://status";
 
 /**
  * Mengecek apakah kode sedang berjalan di dalam runtime desktop Tauri
@@ -45,4 +53,36 @@ export async function fetchMediaInfo(
   url: string,
 ): Promise<FetchMediaInfoResponse> {
   return invoke<FetchMediaInfoResponse>("fetch_media_info", { url });
+}
+
+/**
+ * Memulai unduhan di backend Rust dan menerima `taskId` segera sementara progress
+ * dialirkan lewat event `download://progress` & `download://status`.
+ */
+export async function startDownload(
+  payload: StartDownloadPayload,
+): Promise<StartDownloadResponse> {
+  return invoke<StartDownloadResponse>("start_download", { payload });
+}
+
+/**
+ * Berlangganan event progress unduhan real-time dari Tauri Emitter.
+ */
+export async function listenDownloadProgress(
+  handler: (progress: DownloadProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<DownloadProgress>(DOWNLOAD_PROGRESS_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+/**
+ * Berlangganan event perubahan status unduhan (downloading, muxing, completed, failed).
+ */
+export async function listenDownloadStatus(
+  handler: (statusEvent: DownloadStatusEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<DownloadStatusEvent>(DOWNLOAD_STATUS_EVENT, (event) => {
+    handler(event.payload);
+  });
 }

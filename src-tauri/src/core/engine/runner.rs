@@ -1,0 +1,454 @@
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+
+use crate::core::engine::download::{build_download_args, DownloadCommandOptions};
+use crate::core::engine::metadata::classify_ytdlp_stderr;
+use crate::core::engine::progress::{parse_engine_output_line, ParsedEngineLine};
+use crate::core::engine::EngineError;
+use crate::core::models::{DownloadProgress, DownloadStatus};
+
+/// Nama channel event Tauri untuk pembaruan progress unduhan real-time.
+pub const EVENT_DOWNLOAD_PROGRESS: &str = "download://progress";
+
+/// Nama channel event Tauri untuk perubahan status siklus hidup tugas unduhan.
+pub const EVENT_DOWNLOAD_STATUS: &str = "download://status";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static TASK_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Payload event `download://status` yang dikirim dari Rust ke frontend React.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadStatusEvent {
+    pub task_id: String,
+    pub status: DownloadStatus,
+    pub output_path: Option<String>,
+    pub error_message: Option<String>,
+    pub postprocessor: Option<String>,
+}
+
+/// Hasil akhir eksekusi satu tugas unduhan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadExecutionOutcome {
+    pub task_id: String,
+    pub status: DownloadStatus,
+    pub output_path: Option<String>,
+    pub error_message: Option<String>,
+}
+
+/// Abstraksi sink event agar runner dapat mengirim ke Tauri `Emitter` di produksi
+/// maupun ke recorder deterministik saat unit/integration testing.
+pub trait DownloadEventSink: Send + Sync {
+    fn on_progress(&self, progress: DownloadProgress);
+    fn on_status(&self, event: DownloadStatusEvent);
+}
+
+/// Menghasilkan ID tugas unik berbasis timestamp epoch + counter atomik.
+pub fn generate_task_id() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = TASK_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("dl-{millis}-{seq}")
+}
+
+/// Menjalankan proses unduhan `yt-dlp` secara async sambil memancarkan event
+/// progress & status real-time ke `sink`.
+pub async fn run_download_with_binary(
+    task_id: &str,
+    binary: &Path,
+    options: &DownloadCommandOptions,
+    sink: &dyn DownloadEventSink,
+) -> Result<DownloadExecutionOutcome, EngineError> {
+    let args = build_download_args(options)?;
+
+    sink.on_status(DownloadStatusEvent {
+        task_id: task_id.to_string(),
+        status: DownloadStatus::Downloading,
+        output_path: None,
+        error_message: None,
+        postprocessor: None,
+    });
+
+    let mut child = match spawn_download_process(binary, &args).await {
+        Ok(child) => child,
+        Err(err) => {
+            sink.on_status(DownloadStatusEvent {
+                task_id: task_id.to_string(),
+                status: DownloadStatus::Failed,
+                output_path: None,
+                error_message: Some(err.user_message()),
+                postprocessor: None,
+            });
+            return Err(err);
+        }
+    };
+
+    let stdout = child.stdout.take().ok_or_else(|| EngineError::ProcessFailed {
+        stderr: "Gagal membuka stream stdout proses yt-dlp.".to_string(),
+    })?;
+    let mut stderr = child.stderr.take().ok_or_else(|| EngineError::ProcessFailed {
+        stderr: "Gagal membuka stream stderr proses yt-dlp.".to_string(),
+    })?;
+
+    // Baca stderr secara paralel agar buffer pipa OS tidak pernah deadlock.
+    let stderr_handle = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf).await;
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let mut lines = BufReader::new(stdout).lines();
+    let mut final_output_path: Option<String> = None;
+    let mut last_emitted_status = DownloadStatus::Downloading;
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Some(parsed) = parse_engine_output_line(task_id, &line) else {
+            continue;
+        };
+
+        match parsed {
+            ParsedEngineLine::Progress { status, progress } => {
+                if status != last_emitted_status && status == DownloadStatus::Downloading {
+                    last_emitted_status = status;
+                    sink.on_status(DownloadStatusEvent {
+                        task_id: task_id.to_string(),
+                        status,
+                        output_path: None,
+                        error_message: None,
+                        postprocessor: None,
+                    });
+                }
+                sink.on_progress(progress);
+            }
+            ParsedEngineLine::PostProcessing {
+                status,
+                postprocessor,
+            } => {
+                let mapped = ParsedEngineLine::PostProcessing {
+                    status,
+                    postprocessor: postprocessor.clone(),
+                }
+                .mapped_status();
+
+                if mapped == Some(DownloadStatus::Muxing)
+                    && last_emitted_status != DownloadStatus::Muxing
+                {
+                    last_emitted_status = DownloadStatus::Muxing;
+                    sink.on_status(DownloadStatusEvent {
+                        task_id: task_id.to_string(),
+                        status: DownloadStatus::Muxing,
+                        output_path: None,
+                        error_message: None,
+                        postprocessor,
+                    });
+                }
+            }
+            ParsedEngineLine::FinalFilepath(path) => {
+                final_output_path = Some(path);
+            }
+        }
+    }
+
+    let exit_status = child.wait().await.map_err(|err| EngineError::ProcessFailed {
+        stderr: err.to_string(),
+    })?;
+    let stderr_text = stderr_handle.await.unwrap_or_default();
+
+    if exit_status.success() {
+        sink.on_status(DownloadStatusEvent {
+            task_id: task_id.to_string(),
+            status: DownloadStatus::Completed,
+            output_path: final_output_path.clone(),
+            error_message: None,
+            postprocessor: None,
+        });
+
+        Ok(DownloadExecutionOutcome {
+            task_id: task_id.to_string(),
+            status: DownloadStatus::Completed,
+            output_path: final_output_path,
+            error_message: None,
+        })
+    } else {
+        let engine_err = classify_ytdlp_stderr(&stderr_text);
+        let message = engine_err.user_message();
+
+        sink.on_status(DownloadStatusEvent {
+            task_id: task_id.to_string(),
+            status: DownloadStatus::Failed,
+            output_path: None,
+            error_message: Some(message),
+            postprocessor: None,
+        });
+
+        Err(engine_err)
+    }
+}
+
+async fn spawn_download_process(
+    binary: &Path,
+    args: &[String],
+) -> Result<tokio::process::Child, EngineError> {
+    for attempt in 0..5 {
+        let mut command = Command::new(binary);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(windows)]
+        {
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(EngineError::YtDlpNotFound);
+            }
+            Err(err) if err.raw_os_error() == Some(26) && attempt < 4 => {
+                tokio::time::sleep(Duration::from_millis(15 * (attempt + 1) as u64)).await;
+            }
+            Err(err) => {
+                return Err(EngineError::ProcessFailed {
+                    stderr: err.to_string(),
+                });
+            }
+        }
+    }
+
+    Err(EngineError::ProcessFailed {
+        stderr: "Gagal memulai proses yt-dlp.".to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::DownloadQualityPreset;
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "simpan_runner_test_{prefix}_{}_{}",
+                std::process::id(),
+                id
+            ));
+            fs::create_dir_all(&dir).expect("create temp runner dir");
+            Self { path: dir }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        progress_events: Mutex<Vec<DownloadProgress>>,
+        status_events: Mutex<Vec<DownloadStatusEvent>>,
+    }
+
+    impl DownloadEventSink for RecordingSink {
+        fn on_progress(&self, progress: DownloadProgress) {
+            self.progress_events.lock().unwrap().push(progress);
+        }
+
+        fn on_status(&self, event: DownloadStatusEvent) {
+            self.status_events.lock().unwrap().push(event);
+        }
+    }
+
+    fn write_mock_script(dir: &Path, name: &str, unix_body: &str, win_body: &str) -> PathBuf {
+        #[cfg(unix)]
+        {
+            let _ = win_body;
+            use std::os::unix::fs::PermissionsExt;
+
+            let file_path = dir.join(name);
+            {
+                let mut file = fs::File::create(&file_path).expect("create unix mock");
+                writeln!(file, "#!/bin/sh").expect("write shebang");
+                writeln!(file, "{unix_body}").expect("write unix body");
+                file.sync_all().expect("sync unix mock");
+            }
+            let mut perms = fs::metadata(&file_path).expect("metadata").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&file_path, perms).expect("chmod +x");
+            file_path
+        }
+
+        #[cfg(windows)]
+        {
+            let _ = unix_body;
+            let file_path = dir.join(format!("{name}.cmd"));
+            {
+                let mut file = fs::File::create(&file_path).expect("create win mock");
+                writeln!(file, "@echo off").expect("write header");
+                writeln!(file, "{win_body}").expect("write body");
+                file.sync_all().expect("sync win mock");
+            }
+            file_path
+        }
+    }
+
+    fn sample_options() -> DownloadCommandOptions {
+        DownloadCommandOptions {
+            url: "https://youtu.be/dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::P1080,
+            custom_filename_stem: None,
+            ffmpeg_location: None,
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: false,
+            embed_thumbnail: false,
+            allow_playlist: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn run_download_streams_progress_muxing_and_completed_filepath() {
+        let dir = TempDirGuard::new("stream_ok");
+        let lines_file = dir.path.join("stdout_stream.txt");
+        fs::write(
+            &lines_file,
+            concat!(
+                "SIMPAN_PROGRESS|downloading|500|1000|NA|250|2\n",
+                "SIMPAN_PROGRESS|finished|1000|1000|NA|500|0\n",
+                "SIMPAN_POSTPROCESS|started|Merger\n",
+                "SIMPAN_FILEPATH|C:\\Downloads\\Simpan Demo.mp4\n"
+            ),
+        )
+        .expect("write stream fixture");
+
+        let lines_path_str = lines_file.to_string_lossy().into_owned();
+        let mock_bin = write_mock_script(
+            &dir.path,
+            "mock-ytdlp-stream",
+            &format!("cat '{lines_path_str}'"),
+            &format!("type \"{lines_path_str}\""),
+        );
+
+        let sink = RecordingSink::default();
+        let outcome = run_download_with_binary("dl-test-1", &mock_bin, &sample_options(), &sink)
+            .await
+            .expect("download should succeed");
+
+        assert_eq!(outcome.task_id, "dl-test-1");
+        assert_eq!(outcome.status, DownloadStatus::Completed);
+        assert_eq!(
+            outcome.output_path.as_deref(),
+            Some("C:\\Downloads\\Simpan Demo.mp4")
+        );
+
+        let progress_events = sink.progress_events.lock().unwrap();
+        assert_eq!(progress_events.len(), 2);
+        assert!((progress_events[0].percent - 50.0).abs() < 0.01);
+        assert!((progress_events[1].percent - 100.0).abs() < 0.01);
+
+        let status_events = sink.status_events.lock().unwrap();
+        let statuses: Vec<DownloadStatus> = status_events.iter().map(|e| e.status).collect();
+        assert_eq!(
+            statuses,
+            vec![
+                DownloadStatus::Downloading,
+                DownloadStatus::Muxing,
+                DownloadStatus::Completed,
+            ]
+        );
+        assert_eq!(status_events[1].postprocessor.as_deref(), Some("Merger"));
+    }
+
+    #[tokio::test]
+    async fn run_download_emits_failed_status_on_drm_error() {
+        let dir = TempDirGuard::new("stream_drm");
+        let mock_bin = write_mock_script(
+            &dir.path,
+            "mock-ytdlp-drm",
+            "echo 'ERROR: This video is DRM protected' >&2\nexit 1",
+            "echo ERROR: This video is DRM protected 1>&2\r\nexit /b 1",
+        );
+
+        let sink = RecordingSink::default();
+        let err = run_download_with_binary("dl-test-2", &mock_bin, &sample_options(), &sink)
+            .await
+            .expect_err("DRM download must fail");
+
+        assert_eq!(err, EngineError::DrmProtected);
+
+        let status_events = sink.status_events.lock().unwrap();
+        assert_eq!(status_events.last().unwrap().status, DownloadStatus::Failed);
+        assert!(status_events
+            .last()
+            .unwrap()
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("DRM"));
+    }
+
+    #[tokio::test]
+    async fn run_download_emits_failed_status_when_ytdlp_binary_is_missing() {
+        let sink = RecordingSink::default();
+        let err = run_download_with_binary(
+            "dl-test-missing",
+            Path::new("simpan-nonexistent-ytdlp-binary-99999"),
+            &sample_options(),
+            &sink,
+        )
+        .await
+        .expect_err("missing binary must return YtDlpNotFound");
+
+        assert_eq!(err, EngineError::YtDlpNotFound);
+        assert!(sink.progress_events.lock().unwrap().is_empty());
+
+        let status_events = sink.status_events.lock().unwrap();
+        let statuses: Vec<DownloadStatus> = status_events.iter().map(|e| e.status).collect();
+        assert_eq!(
+            statuses,
+            vec![DownloadStatus::Downloading, DownloadStatus::Failed]
+        );
+        assert!(status_events
+            .last()
+            .unwrap()
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("yt-dlp"));
+    }
+
+    #[test]
+    fn generate_task_id_returns_unique_ids() {
+        let id1 = generate_task_id();
+        let id2 = generate_task_id();
+        assert_ne!(id1, id2);
+        assert!(id1.starts_with("dl-"));
+    }
+}

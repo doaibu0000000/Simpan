@@ -1,0 +1,153 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use crate::core::dependencies::{find_binary_in_path, FFMPEG_BINARY, YT_DLP_BINARY};
+use crate::core::engine::download::{build_download_args, DownloadCommandOptions};
+use crate::core::engine::runner::{
+    generate_task_id, run_download_with_binary, DownloadEventSink, DownloadStatusEvent,
+    EVENT_DOWNLOAD_PROGRESS, EVENT_DOWNLOAD_STATUS,
+};
+use crate::core::models::{DownloadProgress, DownloadQualityPreset, DownloadStatus};
+
+/// Payload IPC untuk memulai satu unduhan dengan streaming progress via Tauri Emitter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartDownloadPayload {
+    pub url: String,
+    pub output_dir: String,
+    pub preset: DownloadQualityPreset,
+    #[serde(default)]
+    pub custom_filename_stem: Option<String>,
+    #[serde(default)]
+    pub embed_subtitles: bool,
+    #[serde(default)]
+    pub subtitle_lang: Option<String>,
+    #[serde(default)]
+    pub embed_metadata: bool,
+    #[serde(default)]
+    pub embed_thumbnail: bool,
+}
+
+/// Respons segera dari IPC command `start_download`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartDownloadResponse {
+    pub ok: bool,
+    pub task_id: Option<String>,
+    pub status: DownloadStatus,
+    pub error_message: Option<String>,
+}
+
+struct TauriDownloadSink {
+    app: AppHandle,
+}
+
+impl DownloadEventSink for TauriDownloadSink {
+    fn on_progress(&self, progress: DownloadProgress) {
+        let _ = self.app.emit(EVENT_DOWNLOAD_PROGRESS, progress);
+    }
+
+    fn on_status(&self, event: DownloadStatusEvent) {
+        let _ = self.app.emit(EVENT_DOWNLOAD_STATUS, event);
+    }
+}
+
+/// Membangun `DownloadCommandOptions` dari payload IPC beserta path `ffmpeg` bila terdeteksi.
+pub fn build_options_from_payload(
+    payload: &StartDownloadPayload,
+    ffmpeg_location: Option<PathBuf>,
+) -> DownloadCommandOptions {
+    DownloadCommandOptions {
+        url: payload.url.clone(),
+        output_dir: payload.output_dir.clone(),
+        preset: payload.preset.clone(),
+        custom_filename_stem: payload.custom_filename_stem.clone(),
+        ffmpeg_location,
+        embed_subtitles: payload.embed_subtitles,
+        subtitle_lang: payload.subtitle_lang.clone(),
+        embed_metadata: payload.embed_metadata,
+        embed_thumbnail: payload.embed_thumbnail,
+        allow_playlist: false,
+    }
+}
+
+/// Tauri async IPC command untuk memulai unduhan dan mengalirkan progress via
+/// event `download://progress` serta `download://status`.
+#[tauri::command]
+pub async fn start_download(
+    app: AppHandle,
+    payload: StartDownloadPayload,
+) -> StartDownloadResponse {
+    let ffmpeg_location = find_binary_in_path(FFMPEG_BINARY);
+    let options = build_options_from_payload(&payload, ffmpeg_location);
+
+    // Validasi URL, direktori tujuan, dan preset secara sinkron sebelum spawn proses.
+    if let Err(err) = build_download_args(&options) {
+        return StartDownloadResponse {
+            ok: false,
+            task_id: None,
+            status: DownloadStatus::Failed,
+            error_message: Some(err.user_message()),
+        };
+    }
+
+    let task_id = generate_task_id();
+    let binary =
+        find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+
+    let spawned_task_id = task_id.clone();
+    let sink = TauriDownloadSink { app };
+
+    tauri::async_runtime::spawn(async move {
+        let _ = run_download_with_binary(&spawned_task_id, &binary, &options, &sink).await;
+    });
+
+    StartDownloadResponse {
+        ok: true,
+        task_id: Some(task_id),
+        status: DownloadStatus::Queued,
+        error_message: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_download_payload_and_response_roundtrip_camel_case_json() {
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::P1080,
+            custom_filename_stem: Some("Simpan Demo".to_string()),
+            embed_subtitles: true,
+            subtitle_lang: Some("id".to_string()),
+            embed_metadata: true,
+            embed_thumbnail: false,
+        };
+
+        let json = serde_json::to_string(&payload).expect("serialize StartDownloadPayload");
+        assert!(json.contains("\"outputDir\""));
+        assert!(json.contains("\"customFilenameStem\""));
+        assert!(json.contains("\"embedSubtitles\""));
+
+        let parsed: StartDownloadPayload =
+            serde_json::from_str(&json).expect("deserialize StartDownloadPayload");
+        assert_eq!(parsed, payload);
+
+        let opts = build_options_from_payload(&parsed, None);
+        assert!(build_download_args(&opts).is_ok());
+
+        let resp = StartDownloadResponse {
+            ok: true,
+            task_id: Some("dl-123-1".to_string()),
+            status: DownloadStatus::Queued,
+            error_message: None,
+        };
+        let resp_json = serde_json::to_string(&resp).expect("serialize StartDownloadResponse");
+        assert!(resp_json.contains("\"taskId\""));
+    }
+}
