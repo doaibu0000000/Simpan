@@ -28,11 +28,14 @@ export interface SmartUrlInputProps {
   onInspectMedia?: (parsed: ParsedPlatformUrl) => void;
   /** Callback opsional saat platform terdeteksi berubah (mis. untuk highlight daftar platform). */
   onDetectedPlatformChange?: (platform: Platform | null) => void;
+  /** Status loading saat metadata media sedang diambil (digunakan oleh Fase 3). */
+  isInspecting?: boolean;
 }
 
 export function SmartUrlInput({
   onInspectMedia,
   onDetectedPlatformChange,
+  isInspecting = false,
 }: SmartUrlInputProps) {
   const [rawUrl, setRawUrl] = useState("");
   const [detection, setDetection] = useState<PlatformDetectionResponse | null>(null);
@@ -146,7 +149,7 @@ export function SmartUrlInput({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (detection?.supported && detection.parsed && !isDetecting) {
+    if (detection?.supported && detection.parsed && !isDetecting && !isInspecting) {
       onInspectMedia?.(detection.parsed);
     }
   }
@@ -155,7 +158,8 @@ export function SmartUrlInput({
   const platformMeta = parsed ? PLATFORM_META_MAP.get(parsed.platform) ?? null : null;
   const hasInput = rawUrl.trim().length > 0;
   const isError = Boolean(hasInput && !isDetecting && detection && !detection.supported);
-  const canInspect = Boolean(parsed && !isDetecting);
+  const canInspect = Boolean(parsed && !isDetecting && !isInspecting);
+  const feedbackId = isError ? "smart-url-error" : parsed ? "smart-url-result" : undefined;
 
   const showPlaylistChip = Boolean(
     parsed && (parsed.hasPlaylist || parsed.kindHint === "playlist"),
@@ -182,9 +186,16 @@ export function SmartUrlInput({
               setRawUrl(event.target.value);
               if (clipboardMessage) setClipboardMessage(null);
             }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && hasInput) {
+                event.preventDefault();
+                handleClear();
+              }
+            }}
             placeholder="Tempel tautan YouTube, TikTok, Instagram, Facebook, X, Pinterest, atau Threads..."
             aria-label="Tautan video atau audio publik"
             aria-invalid={isError}
+            aria-describedby={feedbackId}
           />
           {hasInput ? (
             <button
@@ -215,7 +226,7 @@ export function SmartUrlInput({
             disabled={!canInspect}
           >
             <SearchIcon className="btn-icon-sm" />
-            <span>Periksa Media</span>
+            <span>{isInspecting ? "Memeriksa..." : "Periksa Media"}</span>
           </button>
         </div>
       </div>
@@ -234,7 +245,12 @@ export function SmartUrlInput({
       ) : null}
 
       {parsed && platformMeta && !isDetecting ? (
-        <div className="smart-url-result" role="status" aria-live="polite">
+        <div
+          id="smart-url-result"
+          className="smart-url-result"
+          role="status"
+          aria-live="polite"
+        >
           <div className="smart-url-result-top">
             <span className="detected-platform-badge">
               <span
@@ -277,7 +293,7 @@ export function SmartUrlInput({
       ) : null}
 
       {isError && detection?.message ? (
-        <div className="smart-url-feedback is-error" role="alert">
+        <div id="smart-url-error" className="smart-url-feedback is-error" role="alert">
           <AlertTriangleIcon className="smart-url-feedback-icon" />
           <span>{detection.message}</span>
         </div>
