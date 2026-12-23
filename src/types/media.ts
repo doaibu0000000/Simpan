@@ -116,6 +116,13 @@ export interface DependencyStatus {
   path: string | null;
 }
 
+export interface DependencyHealthReport {
+  allReady: boolean;
+  missing: string[];
+  dependencies: DependencyStatus[];
+  platformOs: string;
+}
+
 export interface PingResponse {
   app: string;
   version: string;
