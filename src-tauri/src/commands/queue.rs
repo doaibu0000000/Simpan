@@ -250,4 +250,30 @@ mod tests {
         );
         assert_eq!(DownloadStatus::Queued, DownloadStatus::Queued);
     }
+
+    #[test]
+    fn prepare_enqueue_spec_falls_back_title_to_custom_filename_stem_when_blank() {
+        let payload = StartDownloadPayload {
+            url: "https://www.instagram.com/reel/C8AbCdEfGhI/".to_string(),
+            output_dir: String::new(),
+            preset: DownloadQualityPreset::P1080,
+            platform: None,
+            title: Some("   ".to_string()),
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: Some("Reel Liburan Publik".to_string()),
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+
+        let spec = prepare_enqueue_spec(&payload).expect("build fallback spec");
+        assert_eq!(spec.request.platform, Platform::Instagram);
+        assert_eq!(spec.title.as_deref(), Some("Reel Liburan Publik"));
+        assert_eq!(
+            spec.options.custom_filename_stem.as_deref(),
+            Some("Reel Liburan Publik")
+        );
+    }
 }

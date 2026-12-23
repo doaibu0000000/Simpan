@@ -885,5 +885,69 @@ mod tests {
         assert!(matches!(err, EngineError::InvalidOrUnsupportedUrl { .. }));
         assert!(manager.snapshot().tasks.is_empty());
         assert!(sink.snapshots.lock().unwrap().is_empty());
+        assert!(manager.get_task("dl-does-not-exist").is_none());
+    }
+
+    struct SilentResultExecutor;
+
+    impl QueueTaskExecutor for SilentResultExecutor {
+        fn execute<'a>(
+            &'a self,
+            task_id: &'a str,
+            options: &'a DownloadCommandOptions,
+            _sink: &'a dyn DownloadEventSink,
+        ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
+            Box::pin(async move {
+                if options.url.contains("silentErr") {
+                    return Err(EngineError::TimedOut {
+                        timeout_seconds: 30,
+                    });
+                }
+
+                Ok(DownloadExecutionOutcome {
+                    task_id: task_id.to_string(),
+                    status: DownloadStatus::Completed,
+                    output_path: Some(format!("{}/{task_id}-silent.mp4", options.output_dir)),
+                    error_message: None,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_returning_ok_or_err_without_status_events_still_reaches_terminal_state() {
+        let manager = DownloadQueueManager::with_executor(2, Arc::new(SilentResultExecutor));
+        let sink = Arc::new(TestQueueSink::default());
+
+        let ok_task = manager
+            .enqueue(make_spec(1, "https://youtu.be/silentOk001"), sink.clone())
+            .expect("enqueue silent ok task");
+        let err_task = manager
+            .enqueue(make_spec(2, "https://youtu.be/silentErr02"), sink.clone())
+            .expect("enqueue silent err task");
+
+        wait_for_all_terminal(&manager, 2).await;
+
+        let stored_ok = manager.get_task(&ok_task.id).expect("ok task present");
+        assert_eq!(stored_ok.status, DownloadStatus::Completed);
+        assert!(stored_ok
+            .output_path
+            .as_deref()
+            .unwrap_or_default()
+            .ends_with("-silent.mp4"));
+        assert!(stored_ok.error_message.is_none());
+
+        let stored_err = manager.get_task(&err_task.id).expect("err task present");
+        assert_eq!(stored_err.status, DownloadStatus::Failed);
+        assert!(stored_err
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("30"));
+
+        assert!(manager.get_task("dl-unknown-id").is_none());
+
+        let emitted_statuses = sink.status_events.lock().unwrap();
+        assert_eq!(emitted_statuses.len(), 2);
     }
 }
