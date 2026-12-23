@@ -123,6 +123,17 @@ export interface DependencyHealthReport {
   platformOs: string;
 }
 
+export interface ParsedPlatformUrl {
+  platform: Platform;
+  originalUrl: string;
+  normalizedUrl: string;
+  contentId: string | null;
+  kindHint: MediaKind;
+  isShortLink: boolean;
+  hasPlaylist: boolean;
+  playlistId: string | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;
