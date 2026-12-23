@@ -1,0 +1,279 @@
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::commands::download::{build_options_from_payload, StartDownloadPayload};
+use crate::core::dependencies::{find_binary_in_path, FFMPEG_BINARY};
+use crate::core::engine::audio::{ensure_ffmpeg_for_audio, is_audio_preset};
+use crate::core::engine::runner::{
+    DownloadEventSink, DownloadStatusEvent, EVENT_DOWNLOAD_PROGRESS, EVENT_DOWNLOAD_STATUS,
+};
+use crate::core::engine::EngineError;
+use crate::core::models::{DownloadProgress, DownloadRequest, DownloadTask, Platform};
+use crate::core::platform::parse_supported_url;
+use crate::core::queue::{
+    DownloadQueueManager, EnqueueTaskSpec, QueueEventSink, QueueSnapshot, EVENT_QUEUE_UPDATED,
+};
+
+/// Respons terstruktur dari command IPC `enqueue_download`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueDownloadResponse {
+    pub ok: bool,
+    pub task: Option<DownloadTask>,
+    pub queue: QueueSnapshot,
+    pub error_message: Option<String>,
+}
+
+/// Sink Tauri yang menyiarkan event progress, status, dan snapshot antrean ke frontend React.
+pub struct TauriQueueSink {
+    app: AppHandle,
+}
+
+impl TauriQueueSink {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl DownloadEventSink for TauriQueueSink {
+    fn on_progress(&self, progress: DownloadProgress) {
+        let _ = self.app.emit(EVENT_DOWNLOAD_PROGRESS, progress);
+    }
+
+    fn on_status(&self, event: DownloadStatusEvent) {
+        let _ = self.app.emit(EVENT_DOWNLOAD_STATUS, event);
+    }
+}
+
+impl QueueEventSink for TauriQueueSink {
+    fn on_queue_updated(&self, snapshot: QueueSnapshot) {
+        let _ = self.app.emit(EVENT_QUEUE_UPDATED, snapshot);
+    }
+}
+
+/// Menentukan platform tugas dari field eksplisit payload atau deteksi otomatis URL.
+pub fn resolve_platform_for_payload(payload: &StartDownloadPayload) -> Platform {
+    if let Some(platform) = payload.platform {
+        return platform;
+    }
+
+    parse_supported_url(&payload.url)
+        .map(|parsed| parsed.platform)
+        .unwrap_or(Platform::YouTube)
+}
+
+/// Menyiapkan `EnqueueTaskSpec` dari payload IPC, termasuk cek ketersediaan FFmpeg
+/// untuk preset audio MP3/M4A dan resolusi kolisi nama file.
+pub fn prepare_enqueue_spec(payload: &StartDownloadPayload) -> Result<EnqueueTaskSpec, EngineError> {
+    let ffmpeg_location = find_binary_in_path(FFMPEG_BINARY);
+    if is_audio_preset(&payload.preset) {
+        ensure_ffmpeg_for_audio(ffmpeg_location.is_some())?;
+    }
+
+    let options = build_options_from_payload(payload, ffmpeg_location);
+    let platform = resolve_platform_for_payload(payload);
+    let title = payload
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| options.custom_filename_stem.clone());
+
+    let request = DownloadRequest {
+        url: payload.url.clone(),
+        platform,
+        output_dir: payload.output_dir.clone(),
+        preset: payload.preset.clone(),
+        embed_subtitles: payload.embed_subtitles,
+        subtitle_lang: payload.subtitle_lang.clone(),
+    };
+
+    Ok(EnqueueTaskSpec {
+        request,
+        options,
+        title,
+        thumbnail_url: payload.thumbnail_url.clone(),
+    })
+}
+
+/// Memasukkan satu tugas unduhan baru ke antrean async Rust yang dibatasi Semaphore.
+#[tauri::command]
+pub async fn enqueue_download(
+    app: AppHandle,
+    payload: StartDownloadPayload,
+) -> EnqueueDownloadResponse {
+    let queue = app.state::<DownloadQueueManager>();
+    let spec = match prepare_enqueue_spec(&payload) {
+        Ok(spec) => spec,
+        Err(err) => {
+            return EnqueueDownloadResponse {
+                ok: false,
+                task: None,
+                queue: queue.snapshot(),
+                error_message: Some(err.user_message()),
+            };
+        }
+    };
+
+    let sink = Arc::new(TauriQueueSink::new(app.clone()));
+    match queue.enqueue(spec, sink) {
+        Ok(task) => EnqueueDownloadResponse {
+            ok: true,
+            task: Some(task),
+            queue: queue.snapshot(),
+            error_message: None,
+        },
+        Err(err) => EnqueueDownloadResponse {
+            ok: false,
+            task: None,
+            queue: queue.snapshot(),
+            error_message: Some(err.user_message()),
+        },
+    }
+}
+
+/// Mengambil snapshot terbaru seluruh antrean unduhan dan batas paralelismenya.
+#[tauri::command]
+pub fn get_download_queue(queue: State<'_, DownloadQueueManager>) -> QueueSnapshot {
+    queue.snapshot()
+}
+
+/// Mengambil detail satu tugas unduhan berdasarkan `task_id`.
+#[tauri::command]
+pub fn get_download_task(
+    queue: State<'_, DownloadQueueManager>,
+    task_id: String,
+) -> Option<DownloadTask> {
+    queue.get_task(&task_id)
+}
+
+/// Memperbarui batas maksimum unduhan paralel (`1..=6`) dan memancarkan snapshot terbaru.
+#[tauri::command]
+pub fn set_queue_concurrency(
+    app: AppHandle,
+    queue: State<'_, DownloadQueueManager>,
+    max_concurrency: usize,
+) -> QueueSnapshot {
+    let _ = queue.set_max_concurrency(max_concurrency);
+    let snapshot = queue.snapshot();
+    let _ = app.emit(EVENT_QUEUE_UPDATED, snapshot.clone());
+    snapshot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::{DownloadQualityPreset, DownloadStatus};
+
+    #[test]
+    fn resolve_platform_detects_supported_urls_and_honors_explicit_platform() {
+        let tiktok_payload = StartDownloadPayload {
+            url: "https://www.tiktok.com/@simpan/video/7345678901234567890".to_string(),
+            output_dir: "C:/Downloads".to_string(),
+            preset: DownloadQualityPreset::Best,
+            platform: None,
+            title: None,
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+        assert_eq!(resolve_platform_for_payload(&tiktok_payload), Platform::TikTok);
+
+        let explicit_payload = StartDownloadPayload {
+            platform: Some(Platform::Pinterest),
+            ..tiktok_payload
+        };
+        assert_eq!(
+            resolve_platform_for_payload(&explicit_payload),
+            Platform::Pinterest
+        );
+    }
+
+    #[test]
+    fn enqueue_response_and_queue_snapshot_serialize_as_camel_case() {
+        let resp = EnqueueDownloadResponse {
+            ok: true,
+            task: None,
+            queue: QueueSnapshot {
+                tasks: Vec::new(),
+                max_concurrency: 2,
+                active_count: 0,
+                queued_count: 1,
+                completed_count: 0,
+                failed_count: 0,
+                cancelled_count: 0,
+            },
+            error_message: None,
+        };
+
+        let json = serde_json::to_string(&resp).expect("serialize EnqueueDownloadResponse");
+        assert!(json.contains("\"maxConcurrency\":2"));
+        assert!(json.contains("\"activeCount\":0"));
+        assert!(json.contains("\"queuedCount\":1"));
+        assert!(json.contains("\"errorMessage\":null"));
+
+        let parsed: EnqueueDownloadResponse =
+            serde_json::from_str(&json).expect("deserialize EnqueueDownloadResponse");
+        assert_eq!(parsed, resp);
+    }
+
+    #[test]
+    fn prepare_enqueue_spec_maps_title_fallback_and_platform() {
+        let payload = StartDownloadPayload {
+            url: "https://x.com/simpan/status/1800000000000000001".to_string(),
+            output_dir: "C:/Downloads".to_string(),
+            preset: DownloadQualityPreset::P720,
+            platform: None,
+            title: Some("  Clip X Publik  ".to_string()),
+            thumbnail_url: Some("https://pbs.twimg.com/thumb.jpg".to_string()),
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+
+        let spec = prepare_enqueue_spec(&payload).expect("build enqueue spec");
+        assert_eq!(spec.request.platform, Platform::X);
+        assert_eq!(spec.title.as_deref(), Some("Clip X Publik"));
+        assert_eq!(
+            spec.thumbnail_url.as_deref(),
+            Some("https://pbs.twimg.com/thumb.jpg")
+        );
+        assert_eq!(DownloadStatus::Queued, DownloadStatus::Queued);
+    }
+
+    #[test]
+    fn prepare_enqueue_spec_falls_back_title_to_custom_filename_stem_when_blank() {
+        let payload = StartDownloadPayload {
+            url: "https://www.instagram.com/reel/C8AbCdEfGhI/".to_string(),
+            output_dir: String::new(),
+            preset: DownloadQualityPreset::P1080,
+            platform: None,
+            title: Some("   ".to_string()),
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: Some("Reel Liburan Publik".to_string()),
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+
+        let spec = prepare_enqueue_spec(&payload).expect("build fallback spec");
+        assert_eq!(spec.request.platform, Platform::Instagram);
+        assert_eq!(spec.title.as_deref(), Some("Reel Liburan Publik"));
+        assert_eq!(
+            spec.options.custom_filename_stem.as_deref(),
+            Some("Reel Liburan Publik")
+        );
+    }
+}

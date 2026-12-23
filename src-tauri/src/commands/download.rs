@@ -1,25 +1,29 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Manager};
 
-use crate::core::dependencies::{find_binary_in_path, FFMPEG_BINARY, YT_DLP_BINARY};
-use crate::core::engine::audio::{ensure_ffmpeg_for_audio, is_audio_preset, AudioQuality};
-use crate::core::engine::download::{build_download_args, DownloadCommandOptions};
-use crate::core::engine::runner::{
-    generate_task_id, run_download_with_binary, DownloadEventSink, DownloadStatusEvent,
-    EVENT_DOWNLOAD_PROGRESS, EVENT_DOWNLOAD_STATUS,
-};
+use crate::commands::queue::{prepare_enqueue_spec, TauriQueueSink};
+use crate::core::engine::audio::{is_audio_preset, AudioQuality};
+use crate::core::engine::download::DownloadCommandOptions;
 use crate::core::filesystem::{expected_extension_for_preset, resolve_unique_filename_stem};
-use crate::core::models::{DownloadProgress, DownloadQualityPreset, DownloadStatus};
+use crate::core::models::{DownloadQualityPreset, DownloadStatus, Platform};
+use crate::core::queue::DownloadQueueManager;
 
-/// Payload IPC untuk memulai satu unduhan dengan streaming progress via Tauri Emitter.
+/// Payload IPC untuk memulai atau memasukkan satu unduhan ke antrean async Rust.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartDownloadPayload {
     pub url: String,
     pub output_dir: String,
     pub preset: DownloadQualityPreset,
+    #[serde(default)]
+    pub platform: Option<Platform>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
     #[serde(default)]
     pub audio_quality: Option<AudioQuality>,
     #[serde(default)]
@@ -42,20 +46,6 @@ pub struct StartDownloadResponse {
     pub task_id: Option<String>,
     pub status: DownloadStatus,
     pub error_message: Option<String>,
-}
-
-struct TauriDownloadSink {
-    app: AppHandle,
-}
-
-impl DownloadEventSink for TauriDownloadSink {
-    fn on_progress(&self, progress: DownloadProgress) {
-        let _ = self.app.emit(EVENT_DOWNLOAD_PROGRESS, progress);
-    }
-
-    fn on_status(&self, event: DownloadStatusEvent) {
-        let _ = self.app.emit(EVENT_DOWNLOAD_STATUS, event);
-    }
 }
 
 /// Membangun `DownloadCommandOptions` dari payload IPC beserta path `ffmpeg` bila terdeteksi.
@@ -98,16 +88,18 @@ pub fn build_options_from_payload(
     }
 }
 
-/// Tauri async IPC command untuk memulai unduhan dan mengalirkan progress via
-/// event `download://progress` serta `download://status`.
+/// Tauri async IPC command untuk memulai unduhan melalui `DownloadQueueManager`
+/// (dibatasi `Semaphore` paralelisme) dan mengalirkan progress via event
+/// `download://progress`, `download://status`, serta `download://queue-updated`.
 #[tauri::command]
 pub async fn start_download(
     app: AppHandle,
     payload: StartDownloadPayload,
 ) -> StartDownloadResponse {
-    let ffmpeg_location = find_binary_in_path(FFMPEG_BINARY);
-    if is_audio_preset(&payload.preset) {
-        if let Err(err) = ensure_ffmpeg_for_audio(ffmpeg_location.is_some()) {
+    let queue = app.state::<DownloadQueueManager>();
+    let spec = match prepare_enqueue_spec(&payload) {
+        Ok(spec) => spec,
+        Err(err) => {
             return StartDownloadResponse {
                 ok: false,
                 task_id: None,
@@ -115,42 +107,29 @@ pub async fn start_download(
                 error_message: Some(err.user_message()),
             };
         }
-    }
+    };
 
-    let options = build_options_from_payload(&payload, ffmpeg_location);
-
-    // Validasi URL, direktori tujuan, dan preset secara sinkron sebelum spawn proses.
-    if let Err(err) = build_download_args(&options) {
-        return StartDownloadResponse {
+    let sink = Arc::new(TauriQueueSink::new(app.clone()));
+    match queue.enqueue(spec, sink) {
+        Ok(task) => StartDownloadResponse {
+            ok: true,
+            task_id: Some(task.id),
+            status: task.status,
+            error_message: None,
+        },
+        Err(err) => StartDownloadResponse {
             ok: false,
             task_id: None,
             status: DownloadStatus::Failed,
             error_message: Some(err.user_message()),
-        };
-    }
-
-    let task_id = generate_task_id();
-    let binary =
-        find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-
-    let spawned_task_id = task_id.clone();
-    let sink = TauriDownloadSink { app };
-
-    tauri::async_runtime::spawn(async move {
-        let _ = run_download_with_binary(&spawned_task_id, &binary, &options, &sink).await;
-    });
-
-    StartDownloadResponse {
-        ok: true,
-        task_id: Some(task_id),
-        status: DownloadStatus::Queued,
-        error_message: None,
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::engine::download::build_download_args;
 
     #[test]
     fn start_download_payload_and_response_roundtrip_camel_case_json() {
@@ -158,6 +137,9 @@ mod tests {
             url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
             output_dir: "C:/Users/demo/Downloads".to_string(),
             preset: DownloadQualityPreset::P1080,
+            platform: Some(Platform::YouTube),
+            title: Some("Simpan Demo".to_string()),
+            thumbnail_url: None,
             audio_quality: None,
             custom_filename_stem: Some("Simpan Demo".to_string()),
             embed_subtitles: true,
@@ -201,6 +183,9 @@ mod tests {
             url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
             output_dir: dir.to_string_lossy().into_owned(),
             preset: DownloadQualityPreset::P1080,
+            platform: None,
+            title: None,
+            thumbnail_url: None,
             audio_quality: None,
             custom_filename_stem: Some("Simpan Clip".to_string()),
             embed_subtitles: false,
@@ -224,6 +209,9 @@ mod tests {
             url: "https://youtu.be/dQw4w9WgXcQ".to_string(),
             output_dir: "C:/Users/demo/Music".to_string(),
             preset: DownloadQualityPreset::AudioM4a,
+            platform: None,
+            title: None,
+            thumbnail_url: None,
             audio_quality: Some(AudioQuality::Kbps192),
             custom_filename_stem: None,
             embed_subtitles: false,
@@ -251,6 +239,9 @@ mod tests {
             url: "https://youtu.be/dQw4w9WgXcQ".to_string(),
             output_dir: "C:/Users/demo/Music".to_string(),
             preset: DownloadQualityPreset::AudioMp3,
+            platform: None,
+            title: None,
+            thumbnail_url: None,
             audio_quality: Some(AudioQuality::Kbps320),
             custom_filename_stem: None,
             embed_subtitles: false,

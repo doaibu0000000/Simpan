@@ -3,12 +3,17 @@ pub mod download;
 pub mod filesystem;
 pub mod media;
 pub mod platform;
+pub mod queue;
 
 pub use dependencies::{check_dependencies, DependencyHealthReport};
 pub use download::{start_download, StartDownloadPayload, StartDownloadResponse};
 pub use filesystem::{get_default_download_dir, validate_download_dir, DownloadDirValidation};
 pub use media::{fetch_media_info, FetchMediaInfoResponse, MediaFetchErrorPayload};
 pub use platform::{detect_platform, PlatformDetectionResponse};
+pub use queue::{
+    enqueue_download, get_download_queue, get_download_task, set_queue_concurrency,
+    EnqueueDownloadResponse,
+};
 
 use serde::Serialize;
 

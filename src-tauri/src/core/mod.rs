@@ -3,6 +3,7 @@ pub mod engine;
 pub mod filesystem;
 pub mod models;
 pub mod platform;
+pub mod queue;
 
 use models::Platform;
 

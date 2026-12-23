@@ -630,6 +630,9 @@ export function DownloadView() {
           url: inspectedMedia.url,
           outputDir: resolvedDir,
           preset: selection.preset,
+          platform: inspectedMedia.platform,
+          title: inspectedMedia.title,
+          thumbnailUrl: inspectedMedia.thumbnailUrl,
           customFilenameStem: inspectedMedia.title,
         });
 
