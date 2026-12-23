@@ -114,6 +114,74 @@ pub fn resolve_unique_path(dir: &Path, raw_stem: &str, ext: &str) -> PathBuf {
     build_candidate_path(dir, &unique_stem, &clean_ext)
 }
 
+/// Target valid untuk aksi membuka/menyorot item di file manager OS (`tauri-plugin-opener`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevealTarget {
+    /// File konkret ditemukan di disk — sorot langsung item di Explorer/Finder/file manager.
+    File(PathBuf),
+    /// Folder tujuan ditemukan (mis. file sudah dipindahkan atau belum tercatat) — buka foldernya.
+    Directory(PathBuf),
+}
+
+/// Memvalidasi bahwa path file benar-benar ada dan berupa berkas reguler di disk
+/// sebelum diteruskan ke `tauri-plugin-opener::open_path`.
+pub fn resolve_existing_file_path(raw_path: &str) -> Result<PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Path file hasil unduhan tidak tersedia.".to_string());
+    }
+
+    let path = PathBuf::from(trimmed);
+    if !path.exists() {
+        return Err(format!(
+            "File '{}' tidak ditemukan di disk. Mungkin sudah dipindahkan atau dihapus.",
+            path.display()
+        ));
+    }
+
+    if !path.is_file() {
+        return Err(format!(
+            "Path '{}' bukan sebuah file media yang dapat dibuka langsung.",
+            path.display()
+        ));
+    }
+
+    Ok(path)
+}
+
+/// Menentukan target terbaik untuk aksi "Tampilkan di Folder":
+/// 1. Jika `output_path` ada dan berupa file -> `RevealTarget::File(path)` agar langsung tersorot.
+/// 2. Jika `output_path` berupa folder atau file-nya hilang tetapi folder induknya ada -> `RevealTarget::Directory(...)`.
+/// 3. Fallback ke `fallback_dir` bila folder tersebut ada di disk.
+pub fn resolve_reveal_target(
+    output_path: Option<&str>,
+    fallback_dir: Option<&str>,
+) -> Result<RevealTarget, String> {
+    if let Some(raw) = output_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        if candidate.is_file() {
+            return Ok(RevealTarget::File(candidate));
+        }
+        if candidate.is_dir() {
+            return Ok(RevealTarget::Directory(candidate));
+        }
+        if let Some(parent) = candidate.parent() {
+            if !parent.as_os_str().is_empty() && parent.is_dir() {
+                return Ok(RevealTarget::Directory(parent.to_path_buf()));
+            }
+        }
+    }
+
+    if let Some(raw_dir) = fallback_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let dir = PathBuf::from(raw_dir);
+        if dir.is_dir() {
+            return Ok(RevealTarget::Directory(dir));
+        }
+    }
+
+    Err("File hasil maupun folder tujuan tidak ditemukan di disk.".to_string())
+}
+
 /// Mengembalikan ekstensi file keluaran yang diharapkan berdasarkan preset kualitas unduhan.
 pub fn expected_extension_for_preset(preset: &DownloadQualityPreset) -> &'static str {
     match preset {
@@ -252,5 +320,64 @@ mod tests {
 
         let unique = resolve_unique_path(&dir.path, "Demo: <Clip>?", "mp4");
         assert_eq!(unique, dir.path.join("Demo Clip (2).mp4"));
+    }
+
+    #[test]
+    fn resolve_existing_file_path_validates_files_and_rejects_missing_or_directories() {
+        assert!(resolve_existing_file_path("   ").is_err());
+
+        let dir = TempDirGuard::new("open_file");
+        let file = dir.path.join("Simpan Demo.mp4");
+        fs::write(&file, b"mp4-bytes").expect("write test video");
+
+        let resolved = resolve_existing_file_path(&file.to_string_lossy())
+            .expect("existing file should resolve");
+        assert_eq!(resolved, file);
+
+        let dir_err = resolve_existing_file_path(&dir.path.to_string_lossy())
+            .expect_err("directory must be rejected for open_file");
+        assert!(dir_err.contains("bukan sebuah file"));
+
+        let missing = dir.path.join("tidak-ada.mp4");
+        let missing_err = resolve_existing_file_path(&missing.to_string_lossy())
+            .expect_err("missing file must be rejected");
+        assert!(missing_err.contains("tidak ditemukan"));
+    }
+
+    #[test]
+    fn resolve_reveal_target_handles_existing_file_parent_fallback_and_fallback_dir() {
+        let dir = TempDirGuard::new("reveal_target");
+        let file = dir.path.join("Clip.mp4");
+        fs::write(&file, b"video").expect("write clip");
+
+        // 1. File ada -> sorot file langsung
+        let file_str = file.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_reveal_target(Some(&file_str), None),
+            Ok(RevealTarget::File(file.clone()))
+        );
+
+        // 2. File sudah dihapus, tetapi folder induknya ada -> buka folder induk
+        let missing_file = dir.path.join("Moved.mp4");
+        let missing_str = missing_file.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_reveal_target(Some(&missing_str), None),
+            Ok(RevealTarget::Directory(dir.path.clone()))
+        );
+
+        // 3. output_path None -> gunakan fallback_dir
+        let dir_str = dir.path.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_reveal_target(None, Some(&dir_str)),
+            Ok(RevealTarget::Directory(dir.path.clone()))
+        );
+
+        // 4. Semua hilang -> error ramah
+        let nonexistent = dir.path.join("ghost-dir").join("ghost.mp4");
+        assert!(resolve_reveal_target(
+            Some(&nonexistent.to_string_lossy()),
+            Some(&dir.path.join("no-such-folder").to_string_lossy())
+        )
+        .is_err());
     }
 }

@@ -13,8 +13,10 @@ import {
   getDownloadQueue,
   isTauriRuntime,
   listenQueueUpdated,
+  openDownloadedFile,
   removeDownloadTask,
   retryDownloadTask,
+  revealInFolder,
   setQueueConcurrency,
 } from "../../lib/tauri";
 import type {
@@ -33,6 +35,7 @@ import {
   AlertTriangleIcon,
   CloseIcon,
   DownloadIcon,
+  FolderIcon,
   QueueIcon,
   RefreshIcon,
   SlidersIcon,
@@ -337,6 +340,7 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
     Record<string, boolean>
   >({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionInfo, setActionInfo] = useState<string | null>(null);
 
   const simTimersRef = useRef<Map<string, number>>(new Map());
   const concurrencyBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -804,6 +808,78 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
     ],
   );
 
+  const handleOpenFile = useCallback(
+    async (item: ActiveDownloadItem) => {
+      setActionError(null);
+      setActionInfo(null);
+
+      if (!item.outputPath) {
+        setActionError("Path file hasil belum tersedia untuk dibuka.");
+        return;
+      }
+
+      if (!isDesktopRuntime || item.isSimulatedPreview) {
+        setActionInfo(
+          `Aksi Buka File aktif di aplikasi desktop Tauri (\`npm run tauri dev\`). Target simulasi: ${item.outputPath}`,
+        );
+        return;
+      }
+
+      setTaskPending(item.taskId, true);
+      try {
+        const response = await openDownloadedFile(item.outputPath);
+        if (!response.ok) {
+          setActionError(
+            response.message ?? "Gagal membuka file hasil unduhan.",
+          );
+        }
+      } catch (err) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat membuka file hasil unduhan.",
+        );
+      } finally {
+        setTaskPending(item.taskId, false);
+      }
+    },
+    [isDesktopRuntime, setTaskPending],
+  );
+
+  const handleRevealInFolder = useCallback(
+    async (item: ActiveDownloadItem) => {
+      setActionError(null);
+      setActionInfo(null);
+
+      const targetLabel = item.outputPath ?? item.outputDir;
+      if (!isDesktopRuntime || item.isSimulatedPreview) {
+        setActionInfo(
+          `Aksi Tampilkan di Folder aktif di aplikasi desktop Tauri (\`npm run tauri dev\`). Target simulasi: ${targetLabel}`,
+        );
+        return;
+      }
+
+      setTaskPending(item.taskId, true);
+      try {
+        const response = await revealInFolder(item.outputPath, item.outputDir);
+        if (!response.ok) {
+          setActionError(
+            response.message ?? "Gagal menampilkan file di folder sistem.",
+          );
+        }
+      } catch (err) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat membuka folder tujuan.",
+        );
+      } finally {
+        setTaskPending(item.taskId, false);
+      }
+    },
+    [isDesktopRuntime, setTaskPending],
+  );
+
   const handleRemoveTask = useCallback(
     async (taskId: string) => {
       setActionError(null);
@@ -1166,6 +1242,23 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
         </div>
       ) : null}
 
+      {actionInfo ? (
+        <div className="active-downloads-info" role="status">
+          <div className="active-downloads-error-copy">
+            <FolderIcon className="btn-icon-sm" />
+            <span>{actionInfo}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn active-dl-dismiss-btn"
+            onClick={() => setActionInfo(null)}
+            aria-label="Tutup informasi buka file"
+          >
+            <CloseIcon className="btn-icon-sm" />
+          </button>
+        </div>
+      ) : null}
+
       {isLoading && snapshot.tasks.length === 0 ? (
         <section className="card queue-empty-card" aria-live="polite">
           <div className="placeholder-icon-wrap">
@@ -1244,6 +1337,12 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
               }}
               onRetry={(id) => {
                 void handleRetryTask(id);
+              }}
+              onOpenFile={(target) => {
+                void handleOpenFile(target);
+              }}
+              onRevealInFolder={(target) => {
+                void handleRevealInFolder(target);
               }}
               onDismiss={(id) => {
                 void handleRemoveTask(id);

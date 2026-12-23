@@ -299,6 +299,12 @@ export interface DownloadDirValidation {
   message: string | null;
 }
 
+export interface OpenActionResponse {
+  ok: boolean;
+  targetPath: string | null;
+  message: string | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;

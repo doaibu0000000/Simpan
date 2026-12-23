@@ -18,6 +18,8 @@ pub fn run() {
             commands::download::start_download,
             commands::filesystem::get_default_download_dir,
             commands::filesystem::validate_download_dir,
+            commands::filesystem::open_downloaded_file,
+            commands::filesystem::reveal_in_folder,
             commands::queue::enqueue_download,
             commands::queue::enqueue_batch_downloads,
             commands::queue::get_download_queue,
