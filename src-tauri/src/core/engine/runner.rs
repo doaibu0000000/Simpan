@@ -414,6 +414,36 @@ mod tests {
             .contains("DRM"));
     }
 
+    #[tokio::test]
+    async fn run_download_emits_failed_status_when_ytdlp_binary_is_missing() {
+        let sink = RecordingSink::default();
+        let err = run_download_with_binary(
+            "dl-test-missing",
+            Path::new("simpan-nonexistent-ytdlp-binary-99999"),
+            &sample_options(),
+            &sink,
+        )
+        .await
+        .expect_err("missing binary must return YtDlpNotFound");
+
+        assert_eq!(err, EngineError::YtDlpNotFound);
+        assert!(sink.progress_events.lock().unwrap().is_empty());
+
+        let status_events = sink.status_events.lock().unwrap();
+        let statuses: Vec<DownloadStatus> = status_events.iter().map(|e| e.status).collect();
+        assert_eq!(
+            statuses,
+            vec![DownloadStatus::Downloading, DownloadStatus::Failed]
+        );
+        assert!(status_events
+            .last()
+            .unwrap()
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("yt-dlp"));
+    }
+
     #[test]
     fn generate_task_id_returns_unique_ids() {
         let id1 = generate_task_id();
