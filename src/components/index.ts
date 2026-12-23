@@ -8,6 +8,12 @@ export {
   type DependencyInstallModalProps,
 } from "./DependencyInstallModal";
 export {
+  FormatSelector,
+  type FormatSelection,
+  type FormatSelectionMode,
+  type FormatSelectorProps,
+} from "./FormatSelector";
+export {
   MediaPreviewCard,
   type MediaPreviewCardProps,
 } from "./MediaPreviewCard";
