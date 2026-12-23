@@ -17,6 +17,15 @@ const PLATFORM_META_MAP = new Map<Platform, PlatformMeta>(
   PLATFORM_LIST.map((item) => [item.id, item]),
 );
 
+function isSafeHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export interface MediaPreviewCardProps {
   media: MediaInfo;
   /** Daftar preset kualitas hasil inspeksi (digunakan untuk ringkasan estimasi ukuran & PR #17). */
@@ -40,7 +49,7 @@ export function MediaPreviewCard({
 
   useEffect(() => {
     setThumbnailFailed(false);
-  }, [media.thumbnailUrl]);
+  }, [media.id, media.thumbnailUrl]);
 
   const platformMeta = PLATFORM_META_MAP.get(media.platform);
   const platformName = platformMeta?.name ?? media.platform;
@@ -48,7 +57,10 @@ export function MediaPreviewCard({
 
   const formattedDuration = formatDuration(media.durationSeconds);
   const mediaKindLabel = formatMediaKindLabel(media.kind);
-  const showThumbnailImage = Boolean(media.thumbnailUrl && !thumbnailFailed);
+  const showThumbnailImage = Boolean(
+    media.thumbnailUrl && isSafeHttpUrl(media.thumbnailUrl) && !thumbnailFailed,
+  );
+  const hasSafeSourceUrl = isSafeHttpUrl(media.url);
 
   const bestEstimatedBytes =
     presets.find((preset) => !preset.isAudioOnly && preset.estimatedFilesizeBytes != null)
@@ -128,16 +140,18 @@ export function MediaPreviewCard({
             ) : null}
           </div>
 
-          <a
-            href={media.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="media-source-link"
-            title={media.url}
-          >
-            <ExternalLinkIcon className="media-preview-meta-icon" />
-            <span className="media-source-link-text">{media.url}</span>
-          </a>
+          {hasSafeSourceUrl ? (
+            <a
+              href={media.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="media-source-link"
+              title={media.url}
+            >
+              <ExternalLinkIcon className="media-preview-meta-icon" />
+              <span className="media-source-link-text">{media.url}</span>
+            </a>
+          ) : null}
         </div>
       </div>
 
