@@ -6,15 +6,19 @@ import type {
   DownloadDirValidation,
   DownloadProgress,
   DownloadStatusEvent,
+  DownloadTask,
+  EnqueueDownloadResponse,
   FetchMediaInfoResponse,
   PingResponse,
   PlatformDetectionResponse,
+  QueueSnapshot,
   StartDownloadPayload,
   StartDownloadResponse,
 } from "../types";
 
 export const DOWNLOAD_PROGRESS_EVENT = "download://progress";
 export const DOWNLOAD_STATUS_EVENT = "download://status";
+export const DOWNLOAD_QUEUE_UPDATED_EVENT = "download://queue-updated";
 
 /**
  * Mengecek apakah kode sedang berjalan di dalam runtime desktop Tauri
@@ -85,6 +89,51 @@ export async function listenDownloadStatus(
   handler: (statusEvent: DownloadStatusEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<DownloadStatusEvent>(DOWNLOAD_STATUS_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+/**
+ * Memasukkan tugas unduhan baru ke antrean async Rust yang dibatasi Semaphore.
+ */
+export async function enqueueDownload(
+  payload: StartDownloadPayload,
+): Promise<EnqueueDownloadResponse> {
+  return invoke<EnqueueDownloadResponse>("enqueue_download", { payload });
+}
+
+/**
+ * Mengambil snapshot terbaru seluruh daftar antrean unduhan dan batas paralelismenya.
+ */
+export async function getDownloadQueue(): Promise<QueueSnapshot> {
+  return invoke<QueueSnapshot>("get_download_queue");
+}
+
+/**
+ * Mengambil detail satu tugas unduhan berdasarkan `taskId`.
+ */
+export async function getDownloadTask(
+  taskId: string,
+): Promise<DownloadTask | null> {
+  return invoke<DownloadTask | null>("get_download_task", { taskId });
+}
+
+/**
+ * Mengubah batas maksimum unduhan paralel (`1..=6`) di backend Rust.
+ */
+export async function setQueueConcurrency(
+  maxConcurrency: number,
+): Promise<QueueSnapshot> {
+  return invoke<QueueSnapshot>("set_queue_concurrency", { maxConcurrency });
+}
+
+/**
+ * Berlangganan event pembaruan snapshot antrean (`download://queue-updated`).
+ */
+export async function listenQueueUpdated(
+  handler: (snapshot: QueueSnapshot) => void,
+): Promise<UnlistenFn> {
+  return listen<QueueSnapshot>(DOWNLOAD_QUEUE_UPDATED_EVENT, (event) => {
     handler(event.payload);
   });
 }

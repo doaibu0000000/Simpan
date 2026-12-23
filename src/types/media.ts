@@ -199,6 +199,9 @@ export interface StartDownloadPayload {
   url: string;
   outputDir: string;
   preset: DownloadQualityPreset;
+  platform?: Platform | null;
+  title?: string | null;
+  thumbnailUrl?: string | null;
   audioQuality?: AudioQuality | null;
   customFilenameStem?: string | null;
   embedSubtitles?: boolean;
@@ -211,6 +214,23 @@ export interface StartDownloadResponse {
   ok: boolean;
   taskId: string | null;
   status: DownloadStatus;
+  errorMessage: string | null;
+}
+
+export interface QueueSnapshot {
+  tasks: DownloadTask[];
+  maxConcurrency: number;
+  activeCount: number;
+  queuedCount: number;
+  completedCount: number;
+  failedCount: number;
+  cancelledCount: number;
+}
+
+export interface EnqueueDownloadResponse {
+  ok: boolean;
+  task: DownloadTask | null;
+  queue: QueueSnapshot;
   errorMessage: string | null;
 }
 
