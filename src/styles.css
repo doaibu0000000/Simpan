@@ -1639,7 +1639,27 @@ code {
 
 .format-mode-btn.is-active {
   background: var(--accent-soft);
-  border-color: rgba(56, 189, 248, 0.35);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.format-mode-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.format-mode-btn.is-active .format-mode-count {
+  border-color: var(--accent-border);
   color: var(--accent);
 }
 
@@ -1804,7 +1824,7 @@ code {
   gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid rgba(52, 211, 153, 0.35);
+  border: 1px solid var(--success-border);
   background: var(--success-soft);
   color: var(--success);
   font-size: 0.83rem;

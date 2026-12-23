@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { formatBytes } from "../lib/formatters";
 import type {
   DownloadQualityPreset,
@@ -103,6 +103,13 @@ export function FormatSelector({
   );
   const [customFormatId, setCustomFormatId] = useState<string>("");
 
+  const instanceId = useId();
+  const presetButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const selectId = `${instanceId}-exact-format`;
+  const panelId = `${instanceId}-preset-panel`;
+  const videoTabId = `${instanceId}-tab-video`;
+  const audioTabId = `${instanceId}-tab-audio`;
+
   useEffect(() => {
     const nextMode: FormatSelectionMode =
       media.kind === "audio" && videoFormats.length === 0 ? "audio" : "video";
@@ -155,6 +162,29 @@ export function FormatSelector({
     setCustomFormatId("");
   }
 
+  function handlePresetKeyDown(
+    event: KeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ) {
+    if (activePresets.length <= 1) return;
+
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % activePresets.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + activePresets.length) % activePresets.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = activePresets.length - 1;
+    }
+
+    if (nextIndex === null) return;
+    event.preventDefault();
+    handlePresetSelect(activePresets[nextIndex]);
+    presetButtonRefs.current[nextIndex]?.focus();
+  }
+
   return (
     <div className="format-selector" aria-label="Pemilih kualitas dan format unduhan">
       <div className="format-selector-header">
@@ -169,70 +199,92 @@ export function FormatSelector({
           <button
             type="button"
             role="tab"
+            id={videoTabId}
             aria-selected={mode === "video"}
+            aria-controls={panelId}
             className={`format-mode-btn${mode === "video" ? " is-active" : ""}`}
             onClick={() => handleModeChange("video")}
             disabled={disabled}
           >
             <FilmIcon className="btn-icon-sm" />
             <span>Video</span>
+            <span className="format-mode-count" aria-label={`${videoPresets.length} opsi video`}>
+              {videoPresets.length}
+            </span>
           </button>
 
           <button
             type="button"
             role="tab"
+            id={audioTabId}
             aria-selected={mode === "audio"}
+            aria-controls={panelId}
             className={`format-mode-btn${mode === "audio" ? " is-active" : ""}`}
             onClick={() => handleModeChange("audio")}
             disabled={disabled}
           >
             <MusicIcon className="btn-icon-sm" />
             <span>Audio Saja</span>
+            <span className="format-mode-count" aria-label={`${audioPresets.length} opsi audio`}>
+              {audioPresets.length}
+            </span>
           </button>
         </div>
       </div>
 
-      <div className="preset-grid" role="radiogroup" aria-label="Preset kualitas">
-        {activePresets.map((option) => {
-          const key = presetKey(option.preset);
-          const isSelected = !selectedCustomFormat && key === presetKey(selectedPreset.preset);
-          const sizeLabel = formatBytes(option.estimatedFilesizeBytes);
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={mode === "video" ? videoTabId : audioTabId}
+      >
+        <div className="preset-grid" role="radiogroup" aria-label="Preset kualitas">
+          {activePresets.map((option, index) => {
+            const key = presetKey(option.preset);
+            const isSelected = !selectedCustomFormat && key === presetKey(selectedPreset.preset);
+            const isFocusable = isSelected || (Boolean(selectedCustomFormat) && index === 0);
+            const sizeLabel = formatBytes(option.estimatedFilesizeBytes);
 
-          return (
-            <button
-              key={key}
-              type="button"
-              role="radio"
-              aria-checked={isSelected}
-              className={`preset-card${isSelected ? " is-selected" : ""}`}
-              onClick={() => handlePresetSelect(option)}
-              disabled={disabled}
-            >
-              <div className="preset-card-top">
-                <span className="preset-card-label">{option.label}</span>
-                <span className="preset-ext-badge">{option.extension.toUpperCase()}</span>
-              </div>
-              <span className="preset-card-desc">{option.description}</span>
-              <div className="preset-card-meta">
-                <span>{sizeLabel ? `Est. ${sizeLabel}` : "Ukuran otomatis"}</span>
-                {isSelected ? (
-                  <CheckCircleIcon className="preset-check-icon" />
-                ) : null}
-              </div>
-            </button>
-          );
-        })}
+            return (
+              <button
+                key={key}
+                ref={(node) => {
+                  presetButtonRefs.current[index] = node;
+                }}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
+                tabIndex={isFocusable ? 0 : -1}
+                className={`preset-card${isSelected ? " is-selected" : ""}`}
+                onClick={() => handlePresetSelect(option)}
+                onKeyDown={(event) => handlePresetKeyDown(event, index)}
+                disabled={disabled}
+              >
+                <div className="preset-card-top">
+                  <span className="preset-card-label">{option.label}</span>
+                  <span className="preset-ext-badge">{option.extension.toUpperCase()}</span>
+                </div>
+                <span className="preset-card-desc">{option.description}</span>
+                <div className="preset-card-meta">
+                  <span>{sizeLabel ? `Est. ${sizeLabel}` : "Ukuran otomatis"}</span>
+                  {isSelected ? (
+                    <CheckCircleIcon className="preset-check-icon" />
+                  ) : null}
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {activeFormats.length > 0 ? (
         <div className="advanced-format-row">
-          <label htmlFor="exact-format-select" className="advanced-format-label">
+          <label htmlFor={selectId} className="advanced-format-label">
             <SlidersIcon className="btn-icon-sm" />
             <span>Format spesifik (opsional):</span>
           </label>
 
           <select
-            id="exact-format-select"
+            id={selectId}
             className="advanced-format-select"
             value={customFormatId}
             onChange={(event) => setCustomFormatId(event.target.value)}
