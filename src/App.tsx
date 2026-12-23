@@ -4,12 +4,15 @@ import {
   DependencyDoctorBanner,
   DownloadView,
   TabPlaceholderView,
+  ThemeToggle,
   type AppTabId,
 } from "./components";
+import { useTheme } from "./hooks";
 import { isTauriRuntime } from "./lib/tauri";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTabId>("download");
+  const { theme, toggleTheme } = useTheme();
   const isDesktopRuntime = isTauriRuntime();
 
   function renderActiveView() {
@@ -69,8 +72,7 @@ export default function App() {
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       isDesktopRuntime={isDesktopRuntime}
-      // Slot disiapkan untuk Theme Toggle (PR #06)
-      headerActions={undefined}
+      headerActions={<ThemeToggle theme={theme} onToggle={toggleTheme} />}
       bannerSlot={<DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />}
     >
       {renderActiveView()}
