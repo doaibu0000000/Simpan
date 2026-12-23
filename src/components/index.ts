@@ -1,3 +1,8 @@
+export {
+  ActiveDownloadCard,
+  type ActiveDownloadCardProps,
+  type ActiveDownloadItem,
+} from "./ActiveDownloadCard";
 export { AppShell, type AppShellProps } from "./AppShell";
 export {
   DependencyDoctorBanner,

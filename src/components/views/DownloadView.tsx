@@ -1,15 +1,31 @@
-import { useCallback, useRef, useState } from "react";
-import { fetchMediaInfo, isTauriRuntime, pingBackend } from "../../lib/tauri";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useDownloadEvents } from "../../hooks";
+import {
+  fetchMediaInfo,
+  getDefaultDownloadDir,
+  isTauriRuntime,
+  pickDownloadDirectory,
+  pingBackend,
+  startDownload,
+  validateDownloadDir,
+} from "../../lib/tauri";
 import {
   PLATFORM_LIST,
+  type DownloadProgress,
+  type DownloadStatus,
+  type DownloadStatusEvent,
   type MediaFetchErrorPayload,
   type MediaInfo,
   type ParsedPlatformUrl,
   type Platform,
   type QualityPresetOption,
 } from "../../types";
-import { CheckCircleIcon } from "../Icons";
+import {
+  ActiveDownloadCard,
+  type ActiveDownloadItem,
+} from "../ActiveDownloadCard";
 import { FormatSelector, type FormatSelection } from "../FormatSelector";
+import { AlertTriangleIcon, FolderIcon } from "../Icons";
 import { InspectErrorAlert } from "../InspectErrorAlert";
 import { MediaPreviewCard } from "../MediaPreviewCard";
 import { MediaPreviewSkeleton } from "../MediaPreviewSkeleton";
@@ -17,12 +33,71 @@ import { SmartUrlInput } from "../SmartUrlInput";
 
 type IpcTone = "idle" | "success" | "warning";
 
+const BROWSER_PREVIEW_DIR = "~/Downloads/Simpan";
+
+interface BufferedDownloadEvents {
+  progress?: DownloadProgress;
+  statusEvent?: DownloadStatusEvent;
+}
+
+function isTerminalStatus(status: DownloadStatus): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+function sanitizePreviewFilename(rawTitle: string, fallback: string): string {
+  const cleaned = rawTitle
+    .replace(/[<>:"/\\|?*]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64);
+  return cleaned || fallback;
+}
+
+function applyStatusEventToItem(
+  item: ActiveDownloadItem,
+  event: DownloadStatusEvent,
+): ActiveDownloadItem {
+  const nextProgress: DownloadProgress | null =
+    event.status === "completed"
+      ? {
+          taskId: event.taskId,
+          percent: 100,
+          downloadedBytes:
+            item.progress?.totalBytes ?? item.progress?.downloadedBytes ?? 0,
+          totalBytes:
+            item.progress?.totalBytes ?? item.progress?.downloadedBytes ?? null,
+          speedBytesPerSec: null,
+          etaSeconds: 0,
+        }
+      : event.status === "muxing" && item.progress
+        ? {
+            ...item.progress,
+            percent: Math.max(item.progress.percent, 100),
+            speedBytesPerSec: null,
+            etaSeconds: 0,
+          }
+        : item.progress;
+
+  return {
+    ...item,
+    status: event.status,
+    outputPath: event.outputPath ?? item.outputPath,
+    postprocessor: event.postprocessor ?? item.postprocessor,
+    errorMessage:
+      event.status === "failed"
+        ? (event.errorMessage ?? item.errorMessage)
+        : event.errorMessage,
+    progress: nextProgress,
+  };
+}
+
 function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
   media: MediaInfo;
   presets: QualityPresetOption[];
 } {
   const platformName =
-    PLATFORM_LIST.find((item) => item.id === parsed.platform)?.name ?? parsed.platform;
+    PLATFORM_LIST.find((item) => item.id === parsed.platform)?.name ??
+    parsed.platform;
   const contentId = parsed.contentId ?? "preview-001";
 
   const media: MediaInfo = {
@@ -122,41 +197,158 @@ function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
 }
 
 export function DownloadView() {
+  const isDesktopRuntime = isTauriRuntime();
+
   const [ipcStatus, setIpcStatus] = useState<string>("Belum diuji");
   const [ipcTone, setIpcTone] = useState<IpcTone>("idle");
   const [loading, setLoading] = useState(false);
 
-  const [detectedPlatform, setDetectedPlatform] = useState<Platform | null>(null);
-  const [lastInspectedUrl, setLastInspectedUrl] = useState<ParsedPlatformUrl | null>(null);
+  const [detectedPlatform, setDetectedPlatform] = useState<Platform | null>(
+    null,
+  );
+  const [lastInspectedUrl, setLastInspectedUrl] =
+    useState<ParsedPlatformUrl | null>(null);
   const [isInspecting, setIsInspecting] = useState(false);
   const [inspectedMedia, setInspectedMedia] = useState<MediaInfo | null>(null);
-  const [qualityPresets, setQualityPresets] = useState<QualityPresetOption[]>([]);
+  const [qualityPresets, setQualityPresets] = useState<QualityPresetOption[]>(
+    [],
+  );
   const [isSimulatedPreview, setIsSimulatedPreview] = useState(false);
-  const [inspectError, setInspectError] = useState<MediaFetchErrorPayload | null>(null);
-  const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
+  const [inspectError, setInspectError] =
+    useState<MediaFetchErrorPayload | null>(null);
+
+  const [outputDir, setOutputDir] = useState<string>(
+    isDesktopRuntime ? "" : BROWSER_PREVIEW_DIR,
+  );
+  const [isLoadingDir, setIsLoadingDir] = useState<boolean>(isDesktopRuntime);
+  const [isPickingDir, setIsPickingDir] = useState<boolean>(false);
+  const [dirError, setDirError] = useState<string | null>(null);
+  const [dirHint, setDirHint] = useState<string | null>(null);
+
+  const [isStartingDownload, setIsStartingDownload] = useState<boolean>(false);
+  const [activeDownloads, setActiveDownloads] = useState<ActiveDownloadItem[]>(
+    [],
+  );
 
   const inspectSeqRef = useRef(0);
+  const simSeqRef = useRef(0);
+  const simTimersRef = useRef<Map<string, number>>(new Map());
+  const earlyEventsRef = useRef<Map<string, BufferedDownloadEvents>>(new Map());
 
-  const handleDetectedPlatformChange = useCallback((platform: Platform | null) => {
-    setDetectedPlatform(platform);
-    if (!platform) {
-      inspectSeqRef.current += 1;
-      setLastInspectedUrl(null);
-      setIsInspecting(false);
-      setInspectedMedia(null);
-      setQualityPresets([]);
-      setIsSimulatedPreview(false);
-      setInspectError(null);
-      setQueuedNotice(null);
+  useEffect(() => {
+    if (!isDesktopRuntime) {
+      setIsLoadingDir(false);
+      return;
     }
+
+    let cancelled = false;
+    async function loadDefaultDir() {
+      try {
+        const defaultDir = await getDefaultDownloadDir();
+        if (!cancelled) {
+          setOutputDir(defaultDir);
+          setDirError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setDirError(
+            err instanceof Error
+              ? err.message
+              : "Gagal membaca folder unduhan default sistem.",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingDir(false);
+        }
+      }
+    }
+
+    void loadDefaultDir();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopRuntime]);
+
+  useEffect(() => {
+    const timers = simTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearInterval(timerId);
+      }
+      timers.clear();
+    };
   }, []);
+
+  const handleDownloadProgress = useCallback((progress: DownloadProgress) => {
+    setActiveDownloads((prev) => {
+      const idx = prev.findIndex((item) => item.taskId === progress.taskId);
+      if (idx === -1) {
+        const buffered = earlyEventsRef.current.get(progress.taskId) ?? {};
+        earlyEventsRef.current.set(progress.taskId, {
+          ...buffered,
+          progress,
+        });
+        return prev;
+      }
+
+      const next = [...prev];
+      const current = next[idx];
+      next[idx] = {
+        ...current,
+        status: current.status === "queued" ? "downloading" : current.status,
+        progress,
+      };
+      return next;
+    });
+  }, []);
+
+  const handleDownloadStatus = useCallback((event: DownloadStatusEvent) => {
+    setActiveDownloads((prev) => {
+      const idx = prev.findIndex((item) => item.taskId === event.taskId);
+      if (idx === -1) {
+        const buffered = earlyEventsRef.current.get(event.taskId) ?? {};
+        earlyEventsRef.current.set(event.taskId, {
+          ...buffered,
+          statusEvent: event,
+        });
+        return prev;
+      }
+
+      const next = [...prev];
+      next[idx] = applyStatusEventToItem(next[idx], event);
+      return next;
+    });
+  }, []);
+
+  useDownloadEvents({
+    onProgress: handleDownloadProgress,
+    onStatus: handleDownloadStatus,
+    enabled: isDesktopRuntime,
+  });
+
+  const handleDetectedPlatformChange = useCallback(
+    (platform: Platform | null) => {
+      setDetectedPlatform(platform);
+      if (!platform) {
+        inspectSeqRef.current += 1;
+        setLastInspectedUrl(null);
+        setIsInspecting(false);
+        setInspectedMedia(null);
+        setQualityPresets([]);
+        setIsSimulatedPreview(false);
+        setInspectError(null);
+      }
+    },
+    [],
+  );
 
   const handleInspectMedia = useCallback(async (parsed: ParsedPlatformUrl) => {
     const requestSeq = ++inspectSeqRef.current;
     setLastInspectedUrl(parsed);
     setIsInspecting(true);
     setInspectError(null);
-    setQueuedNotice(null);
 
     if (!isTauriRuntime()) {
       const sample = buildBrowserPreviewSample(parsed);
@@ -219,6 +411,322 @@ export function DownloadView() {
     setInspectError(null);
   }, []);
 
+  const handlePickDownloadDir = useCallback(async () => {
+    setDirError(null);
+    setDirHint(null);
+
+    if (!isTauriRuntime()) {
+      setDirHint(
+        "Pemilih folder sistem aktif saat dijalankan di aplikasi desktop Tauri (`npm run tauri dev`). Mode preview memakai folder simulasi.",
+      );
+      return;
+    }
+
+    setIsPickingDir(true);
+    try {
+      const selected = await pickDownloadDirectory(outputDir || undefined);
+      if (!selected) {
+        return;
+      }
+
+      const validation = await validateDownloadDir(selected);
+      if (validation.valid && validation.writable) {
+        setOutputDir(validation.normalizedPath ?? selected);
+        setDirError(null);
+      } else {
+        setDirError(
+          validation.message ??
+            "Folder tujuan tidak valid atau tidak memiliki izin tulis.",
+        );
+      }
+    } catch (err) {
+      setDirError(
+        err instanceof Error
+          ? err.message
+          : "Gagal membuka dialog pemilih folder sistem.",
+      );
+    } finally {
+      setIsPickingDir(false);
+    }
+  }, [outputDir]);
+
+  const startBrowserPreviewDownload = useCallback(
+    (media: MediaInfo, selection: FormatSelection, targetDir: string) => {
+      const taskId = `preview-${Date.now()}-${++simSeqRef.current}`;
+      const totalBytes =
+        selection.estimatedFilesizeBytes ??
+        (selection.mode === "audio" ? 3_400_000 : 18_600_000);
+      const postprocessor =
+        selection.mode === "audio" ? "ExtractAudio" : "Merger";
+      const safeName = sanitizePreviewFilename(media.title, media.id);
+      const normalizedDir = targetDir.replace(/[\\/]+$/, "");
+      const simulatedOutputPath = `${normalizedDir}/${safeName}.${selection.extension}`;
+
+      const initialItem: ActiveDownloadItem = {
+        taskId,
+        title: media.title,
+        platform: media.platform,
+        presetLabel: selection.label,
+        extension: selection.extension,
+        outputDir: targetDir,
+        outputPath: null,
+        status: "queued",
+        progress: {
+          taskId,
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes,
+          speedBytesPerSec: null,
+          etaSeconds: null,
+        },
+        postprocessor: null,
+        errorMessage: null,
+        isSimulatedPreview: true,
+      };
+
+      setActiveDownloads((prev) => [initialItem, ...prev]);
+
+      let step = 0;
+      const downloadSteps = 10;
+      const muxSteps = 2;
+
+      const timerId = window.setInterval(() => {
+        step += 1;
+
+        if (step <= downloadSteps) {
+          const percent = Math.min(100, (step / downloadSteps) * 100);
+          const downloadedBytes = Math.round((totalBytes * percent) / 100);
+          const speedBytesPerSec =
+            selection.mode === "audio"
+              ? 1_150_000 + (step % 3) * 180_000
+              : 3_250_000 + (step % 4) * 420_000;
+          const remainingBytes = Math.max(0, totalBytes - downloadedBytes);
+          const etaSeconds =
+            remainingBytes === 0
+              ? 0
+              : Math.max(1, Math.ceil(remainingBytes / speedBytesPerSec));
+
+          setActiveDownloads((prev) =>
+            prev.map((item) =>
+              item.taskId === taskId
+                ? {
+                    ...item,
+                    status: "downloading",
+                    progress: {
+                      taskId,
+                      percent,
+                      downloadedBytes,
+                      totalBytes,
+                      speedBytesPerSec,
+                      etaSeconds,
+                    },
+                  }
+                : item,
+            ),
+          );
+          return;
+        }
+
+        if (step <= downloadSteps + muxSteps) {
+          setActiveDownloads((prev) =>
+            prev.map((item) =>
+              item.taskId === taskId
+                ? {
+                    ...item,
+                    status: "muxing",
+                    postprocessor,
+                    progress: {
+                      taskId,
+                      percent: 100,
+                      downloadedBytes: totalBytes,
+                      totalBytes,
+                      speedBytesPerSec: null,
+                      etaSeconds: 0,
+                    },
+                  }
+                : item,
+            ),
+          );
+          return;
+        }
+
+        window.clearInterval(timerId);
+        simTimersRef.current.delete(taskId);
+
+        setActiveDownloads((prev) =>
+          prev.map((item) =>
+            item.taskId === taskId
+              ? {
+                  ...item,
+                  status: "completed",
+                  postprocessor,
+                  outputPath: simulatedOutputPath,
+                  progress: {
+                    taskId,
+                    percent: 100,
+                    downloadedBytes: totalBytes,
+                    totalBytes,
+                    speedBytesPerSec: null,
+                    etaSeconds: 0,
+                  },
+                }
+              : item,
+          ),
+        );
+      }, 320);
+
+      simTimersRef.current.set(taskId, timerId);
+    },
+    [],
+  );
+
+  const handleStartDownload = useCallback(
+    async (selection: FormatSelection) => {
+      if (!inspectedMedia) return;
+
+      setDirError(null);
+      setDirHint(null);
+
+      if (!isTauriRuntime()) {
+        startBrowserPreviewDownload(
+          inspectedMedia,
+          selection,
+          outputDir || BROWSER_PREVIEW_DIR,
+        );
+        return;
+      }
+
+      setIsStartingDownload(true);
+      try {
+        let targetDir = outputDir.trim();
+        if (!targetDir) {
+          targetDir = (await getDefaultDownloadDir()).trim();
+          setOutputDir(targetDir);
+        }
+
+        if (!targetDir) {
+          setDirError("Pilih folder tujuan unduhan terlebih dahulu.");
+          return;
+        }
+
+        const validation = await validateDownloadDir(targetDir);
+        if (!validation.valid || !validation.writable) {
+          setDirError(
+            validation.message ??
+              "Folder tujuan tidak valid atau tidak dapat ditulisi.",
+          );
+          return;
+        }
+
+        const resolvedDir = validation.normalizedPath ?? targetDir;
+        if (resolvedDir !== outputDir) {
+          setOutputDir(resolvedDir);
+        }
+
+        const response = await startDownload({
+          url: inspectedMedia.url,
+          outputDir: resolvedDir,
+          preset: selection.preset,
+          customFilenameStem: inspectedMedia.title,
+        });
+
+        if (response.ok && response.taskId) {
+          const taskId = response.taskId;
+          const buffered = earlyEventsRef.current.get(taskId);
+          earlyEventsRef.current.delete(taskId);
+
+          let createdItem: ActiveDownloadItem = {
+            taskId,
+            title: inspectedMedia.title,
+            platform: inspectedMedia.platform,
+            presetLabel: selection.label,
+            extension: selection.extension,
+            outputDir: resolvedDir,
+            outputPath: null,
+            status: response.status,
+            progress: buffered?.progress ?? null,
+            postprocessor: null,
+            errorMessage: null,
+            isSimulatedPreview: false,
+          };
+
+          if (buffered?.progress && createdItem.status === "queued") {
+            createdItem = { ...createdItem, status: "downloading" };
+          }
+          if (buffered?.statusEvent) {
+            createdItem = applyStatusEventToItem(
+              createdItem,
+              buffered.statusEvent,
+            );
+          }
+
+          setActiveDownloads((prev) => [
+            createdItem,
+            ...prev.filter((item) => item.taskId !== taskId),
+          ]);
+        } else {
+          const failedId =
+            response.taskId ?? `failed-${Date.now()}-${++simSeqRef.current}`;
+          const failedItem: ActiveDownloadItem = {
+            taskId: failedId,
+            title: inspectedMedia.title,
+            platform: inspectedMedia.platform,
+            presetLabel: selection.label,
+            extension: selection.extension,
+            outputDir: resolvedDir,
+            outputPath: null,
+            status: "failed",
+            progress: null,
+            postprocessor: null,
+            errorMessage:
+              response.errorMessage ??
+              "Gagal memulai proses unduhan dari backend.",
+            isSimulatedPreview: false,
+          };
+          setActiveDownloads((prev) => [failedItem, ...prev]);
+        }
+      } catch (err) {
+        const failedItem: ActiveDownloadItem = {
+          taskId: `failed-${Date.now()}-${++simSeqRef.current}`,
+          title: inspectedMedia.title,
+          platform: inspectedMedia.platform,
+          presetLabel: selection.label,
+          extension: selection.extension,
+          outputDir: outputDir || "-",
+          outputPath: null,
+          status: "failed",
+          progress: null,
+          postprocessor: null,
+          errorMessage:
+            err instanceof Error
+              ? err.message
+              : "Terjadi kesalahan tak terduga saat memulai unduhan.",
+          isSimulatedPreview: false,
+        };
+        setActiveDownloads((prev) => [failedItem, ...prev]);
+      } finally {
+        setIsStartingDownload(false);
+      }
+    },
+    [inspectedMedia, outputDir, startBrowserPreviewDownload],
+  );
+
+  const handleDismissDownload = useCallback((taskId: string) => {
+    const timerId = simTimersRef.current.get(taskId);
+    if (timerId != null) {
+      window.clearInterval(timerId);
+      simTimersRef.current.delete(taskId);
+    }
+    earlyEventsRef.current.delete(taskId);
+    setActiveDownloads((prev) => prev.filter((item) => item.taskId !== taskId));
+  }, []);
+
+  const handleClearFinished = useCallback(() => {
+    setActiveDownloads((prev) =>
+      prev.filter((item) => !isTerminalStatus(item.status)),
+    );
+  }, []);
+
   async function handlePing() {
     setLoading(true);
     try {
@@ -236,6 +744,10 @@ export function DownloadView() {
       setLoading(false);
     }
   }
+
+  const finishedCount = activeDownloads.filter((item) =>
+    isTerminalStatus(item.status),
+  ).length;
 
   return (
     <div className="view-stack">
@@ -255,10 +767,55 @@ export function DownloadView() {
           onDetectedPlatformChange={handleDetectedPlatformChange}
           onInspectMedia={handleInspectMedia}
         />
+
+        <div className="download-dir-bar" aria-label="Folder tujuan unduhan">
+          <div className="download-dir-info">
+            <div className="download-dir-label-row">
+              <FolderIcon className="download-dir-icon" />
+              <span className="download-dir-label">Folder Tujuan</span>
+              {!isDesktopRuntime ? (
+                <span className="result-chip is-warning-chip">Preview Browser</span>
+              ) : null}
+            </div>
+            <p
+              className="download-dir-path"
+              title={outputDir || "Memuat folder unduhan default..."}
+            >
+              {isLoadingDir
+                ? "Memuat folder unduhan default..."
+                : outputDir || "Belum ada folder dipilih"}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="secondary-btn inline-btn download-dir-btn"
+            onClick={() => void handlePickDownloadDir()}
+            disabled={isPickingDir || isLoadingDir}
+          >
+            <FolderIcon className="btn-icon-sm" />
+            <span>{isPickingDir ? "Memilih..." : "Pilih Folder"}</span>
+          </button>
+        </div>
+
+        {dirError ? (
+          <div className="download-dir-feedback is-error" role="alert">
+            <AlertTriangleIcon className="btn-icon-sm" />
+            <span>{dirError}</span>
+          </div>
+        ) : null}
+
+        {dirHint ? (
+          <p className="download-dir-feedback is-hint" role="status">
+            {dirHint}
+          </p>
+        ) : null}
       </section>
 
       {isInspecting ? (
-        <MediaPreviewSkeleton platform={lastInspectedUrl?.platform ?? detectedPlatform} />
+        <MediaPreviewSkeleton
+          platform={lastInspectedUrl?.platform ?? detectedPlatform}
+        />
       ) : null}
 
       {inspectError && !isInspecting ? (
@@ -277,25 +834,59 @@ export function DownloadView() {
           presets={qualityPresets}
           isSimulatedPreview={isSimulatedPreview}
           actionsSlot={
-            <>
-              <FormatSelector
-                media={inspectedMedia}
-                presets={qualityPresets}
-                onConfirmSelection={(selection: FormatSelection) => {
-                  setQueuedNotice(
-                    `Format "${selection.label}" (${selection.extension.toUpperCase()}) dipilih untuk "${inspectedMedia.title}". Engine eksekusi unduhan akan terhubung pada Fase 4 (PR #19–#24).`,
-                  );
-                }}
-              />
-              {queuedNotice ? (
-                <div className="format-queued-notice" role="status">
-                  <CheckCircleIcon className="btn-icon-sm" />
-                  <span>{queuedNotice}</span>
-                </div>
-              ) : null}
-            </>
+            <FormatSelector
+              media={inspectedMedia}
+              presets={qualityPresets}
+              disabled={isStartingDownload}
+              confirmLabel={
+                isStartingDownload
+                  ? "Memulai Unduhan..."
+                  : isDesktopRuntime
+                    ? "Mulai Unduhan"
+                    : "Simulasikan Unduhan"
+              }
+              onConfirmSelection={(selection) => {
+                void handleStartDownload(selection);
+              }}
+            />
           }
         />
+      ) : null}
+
+      {activeDownloads.length > 0 ? (
+        <section
+          className="active-downloads-section"
+          aria-label="Daftar unduhan aktif"
+        >
+          <div className="active-downloads-header">
+            <div className="active-downloads-heading">
+              <h2>Unduhan Aktif</h2>
+              <span className="count-chip">
+                {activeDownloads.length} tugas
+              </span>
+            </div>
+
+            {finishedCount > 0 ? (
+              <button
+                type="button"
+                className="secondary-btn active-downloads-clear-btn"
+                onClick={handleClearFinished}
+              >
+                Bersihkan Selesai ({finishedCount})
+              </button>
+            ) : null}
+          </div>
+
+          <div className="active-downloads-list">
+            {activeDownloads.map((item) => (
+              <ActiveDownloadCard
+                key={item.taskId}
+                item={item}
+                onDismiss={handleDismissDownload}
+              />
+            ))}
+          </div>
+        </section>
       ) : null}
 
       <section className="card">
@@ -303,8 +894,8 @@ export function DownloadView() {
           <div>
             <h2>7 Platform Publik Didukung</h2>
             <p className="muted">
-              Simpan hanya memproses konten publik tanpa pembobolan DRM, paywall, atau
-              anti-bot.
+              Simpan hanya memproses konten publik tanpa pembobolan DRM, paywall,
+              atau anti-bot.
             </p>
           </div>
           <span className="count-chip">{PLATFORM_LIST.length} Platform</span>

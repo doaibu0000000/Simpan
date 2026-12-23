@@ -2174,3 +2174,486 @@ code {
     flex: 1;
   }
 }
+
+/* ==========================================================================
+   Download Folder Picker & Active Download Card (PR #24)
+   ========================================================================== */
+
+.download-dir-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.download-dir-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.download-dir-label-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.download-dir-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.download-dir-label {
+  font-size: 0.78rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+
+.download-dir-path {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.download-dir-btn {
+  padding: 8px 13px;
+  font-size: 0.82rem;
+  flex-shrink: 0;
+}
+
+.download-dir-feedback {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.download-dir-feedback.is-error {
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.download-dir-feedback.is-hint {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.active-downloads-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.active-downloads-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.active-downloads-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.active-downloads-heading h2 {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.active-downloads-clear-btn {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+.active-downloads-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.active-dl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.active-dl-card.is-downloading {
+  border-color: var(--accent-border);
+}
+
+.active-dl-card.is-muxing {
+  border-color: var(--warning-border);
+}
+
+.active-dl-card.is-completed {
+  border-color: var(--success-border);
+}
+
+.active-dl-card.is-failed {
+  border-color: var(--danger-border);
+}
+
+.active-dl-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.active-dl-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.active-dl-format-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 650;
+}
+
+.active-dl-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.active-dl-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.active-dl-status-pill.is-queued,
+.active-dl-status-pill.is-cancelled {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.active-dl-status-pill.is-downloading {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.active-dl-status-pill.is-muxing {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.active-dl-status-pill.is-completed {
+  background: var(--success-soft);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.active-dl-status-pill.is-failed {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.active-dl-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.active-dl-status-dot.is-animated {
+  animation: simpan-pulse 1.3s ease-in-out infinite;
+}
+
+.active-dl-dismiss-btn {
+  width: 28px;
+  height: 28px;
+}
+
+.active-dl-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.active-dl-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 680;
+  line-height: 1.38;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-dl-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.active-dl-path-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.active-dl-path-label {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.active-dl-path-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.active-dl-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.active-dl-progress-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.active-dl-progress-caption {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.active-dl-percent {
+  font-size: 0.94rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.active-dl-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+@keyframes simpan-progress-sheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.active-dl-progress-fill {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  border-radius: inherit;
+  transition: width 260ms ease, background-color 180ms ease;
+  overflow: hidden;
+}
+
+.active-dl-progress-fill.is-queued,
+.active-dl-progress-fill.is-cancelled {
+  background: var(--border-strong);
+}
+
+.active-dl-progress-fill.is-downloading {
+  background: linear-gradient(90deg, var(--accent) 0%, var(--accent-hover) 100%);
+}
+
+.active-dl-progress-fill.is-muxing {
+  background: linear-gradient(90deg, var(--warning) 0%, var(--accent) 100%);
+}
+
+.active-dl-progress-fill.is-completed {
+  background: var(--success);
+}
+
+.active-dl-progress-fill.is-failed {
+  background: var(--danger);
+}
+
+.active-dl-progress-fill.is-animated::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    transparent 100%
+  );
+  animation: simpan-progress-sheen 1.4s ease-in-out infinite;
+}
+
+.active-dl-metrics {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.active-dl-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.active-dl-metric-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.active-dl-metric-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.active-dl-metric-value {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-dl-error-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.active-dl-error-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.active-dl-error-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.active-dl-error-copy strong {
+  font-size: 0.85rem;
+  color: var(--danger);
+}
+
+.active-dl-error-copy p {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 640px) {
+  .download-dir-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .download-dir-btn {
+    width: 100%;
+  }
+
+  .active-dl-metrics {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .active-dl-progress-fill {
+    transition: none;
+  }
+
+  .active-dl-progress-fill.is-animated::after,
+  .active-dl-status-dot.is-animated {
+    animation: none;
+  }
+}
