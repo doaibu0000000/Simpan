@@ -8,6 +8,7 @@ export {
   type DependencyInstallModalProps,
 } from "./DependencyInstallModal";
 export { Sidebar, type SidebarProps } from "./Sidebar";
+export { SmartUrlInput, type SmartUrlInputProps } from "./SmartUrlInput";
 export { ThemeToggle, type ThemeToggleProps } from "./ThemeToggle";
 export {
   APP_NAV_TABS,

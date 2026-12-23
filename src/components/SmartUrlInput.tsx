@@ -1,0 +1,303 @@
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { detectPlatformInBrowser } from "../lib/platformFallback";
+import { detectPlatform, isTauriRuntime } from "../lib/tauri";
+import {
+  PLATFORM_LIST,
+  type ParsedPlatformUrl,
+  type Platform,
+  type PlatformDetectionResponse,
+  type PlatformMeta,
+} from "../types";
+import {
+  AlertTriangleIcon,
+  CheckCircleIcon,
+  ClipboardIcon,
+  CloseIcon,
+  LinkIcon,
+  SearchIcon,
+} from "./Icons";
+
+const DETECT_DEBOUNCE_MS = 220;
+
+const PLATFORM_META_MAP = new Map<Platform, PlatformMeta>(
+  PLATFORM_LIST.map((item) => [item.id, item]),
+);
+
+export interface SmartUrlInputProps {
+  /** Callback saat pengguna menekan "Periksa Media" pada tautan valid (siap untuk Fase 3). */
+  onInspectMedia?: (parsed: ParsedPlatformUrl) => void;
+  /** Callback opsional saat platform terdeteksi berubah (mis. untuk highlight daftar platform). */
+  onDetectedPlatformChange?: (platform: Platform | null) => void;
+  /** Status loading saat metadata media sedang diambil (digunakan oleh Fase 3). */
+  isInspecting?: boolean;
+}
+
+export function SmartUrlInput({
+  onInspectMedia,
+  onDetectedPlatformChange,
+  isInspecting = false,
+}: SmartUrlInputProps) {
+  const [rawUrl, setRawUrl] = useState("");
+  const [detection, setDetection] = useState<PlatformDetectionResponse | null>(null);
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [usedFallback, setUsedFallback] = useState(false);
+  const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    const trimmed = rawUrl.trim();
+    const requestSeq = ++requestSeqRef.current;
+
+    if (!trimmed) {
+      setDetection(null);
+      setIsDetecting(false);
+      setUsedFallback(false);
+      onDetectedPlatformChange?.(null);
+      return;
+    }
+
+    setIsDetecting(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        if (isTauriRuntime()) {
+          const response = await detectPlatform(trimmed);
+          if (requestSeq !== requestSeqRef.current) return;
+          setDetection(response);
+          setUsedFallback(false);
+          onDetectedPlatformChange?.(
+            response.supported && response.parsed ? response.parsed.platform : null,
+          );
+        } else {
+          const fallbackResponse = detectPlatformInBrowser(trimmed);
+          if (requestSeq !== requestSeqRef.current) return;
+          setDetection(fallbackResponse);
+          setUsedFallback(true);
+          onDetectedPlatformChange?.(
+            fallbackResponse.supported && fallbackResponse.parsed
+              ? fallbackResponse.parsed.platform
+              : null,
+          );
+        }
+      } catch {
+        // Jika IPC gagal tak terduga, tetap beri feedback lewat fallback lokal.
+        const fallbackResponse = detectPlatformInBrowser(trimmed);
+        if (requestSeq !== requestSeqRef.current) return;
+        setDetection(fallbackResponse);
+        setUsedFallback(true);
+        onDetectedPlatformChange?.(
+          fallbackResponse.supported && fallbackResponse.parsed
+            ? fallbackResponse.parsed.platform
+            : null,
+        );
+      } finally {
+        if (requestSeq === requestSeqRef.current) {
+          setIsDetecting(false);
+        }
+      }
+    }, DETECT_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [rawUrl, onDetectedPlatformChange]);
+
+  async function handlePasteClick() {
+    setClipboardMessage(null);
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.clipboard ||
+      typeof navigator.clipboard.readText !== "function"
+    ) {
+      setClipboardMessage(
+        "Akses clipboard otomatis tidak tersedia di lingkungan ini. Tempel manual dengan Ctrl+V.",
+      );
+      inputRef.current?.focus();
+      return;
+    }
+
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        setClipboardMessage(
+          "Clipboard masih kosong. Salin tautan video terlebih dahulu lalu coba lagi.",
+        );
+        inputRef.current?.focus();
+        return;
+      }
+
+      setRawUrl(text);
+      inputRef.current?.focus();
+    } catch {
+      setClipboardMessage(
+        "Izin baca clipboard ditolak oleh browser/sistem. Silakan tempel tautan secara manual dengan Ctrl+V.",
+      );
+      inputRef.current?.focus();
+    }
+  }
+
+  function handleClear() {
+    setRawUrl("");
+    setDetection(null);
+    setClipboardMessage(null);
+    setIsDetecting(false);
+    setUsedFallback(false);
+    onDetectedPlatformChange?.(null);
+    inputRef.current?.focus();
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (detection?.supported && detection.parsed && !isDetecting && !isInspecting) {
+      onInspectMedia?.(detection.parsed);
+    }
+  }
+
+  const parsed = detection?.supported ? detection.parsed : null;
+  const platformMeta = parsed ? PLATFORM_META_MAP.get(parsed.platform) ?? null : null;
+  const hasInput = rawUrl.trim().length > 0;
+  const isError = Boolean(hasInput && !isDetecting && detection && !detection.supported);
+  const canInspect = Boolean(parsed && !isDetecting && !isInspecting);
+  const feedbackId = isError ? "smart-url-error" : parsed ? "smart-url-result" : undefined;
+
+  const showPlaylistChip = Boolean(
+    parsed && (parsed.hasPlaylist || parsed.kindHint === "playlist"),
+  );
+  const showCarouselChip = Boolean(parsed && parsed.kindHint === "carousel");
+  const showShortLinkChip = Boolean(parsed && parsed.isShortLink);
+
+  return (
+    <form className="smart-url-form" onSubmit={handleSubmit} noValidate>
+      <div
+        className={`smart-url-bar${parsed ? " is-valid" : ""}${isError ? " is-invalid" : ""}`}
+      >
+        <div className="smart-url-input-wrap">
+          <LinkIcon className="smart-url-leading-icon" />
+          <input
+            ref={inputRef}
+            type="url"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            className="smart-url-field"
+            value={rawUrl}
+            onChange={(event) => {
+              setRawUrl(event.target.value);
+              if (clipboardMessage) setClipboardMessage(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && hasInput) {
+                event.preventDefault();
+                handleClear();
+              }
+            }}
+            placeholder="Tempel tautan YouTube, TikTok, Instagram, Facebook, X, Pinterest, atau Threads..."
+            aria-label="Tautan video atau audio publik"
+            aria-invalid={isError}
+            aria-describedby={feedbackId}
+          />
+          {hasInput ? (
+            <button
+              type="button"
+              className="smart-url-clear-btn"
+              onClick={handleClear}
+              aria-label="Bersihkan tautan"
+              title="Bersihkan"
+            >
+              <CloseIcon className="btn-icon-sm" />
+            </button>
+          ) : null}
+        </div>
+
+        <div className="smart-url-controls">
+          <button
+            type="button"
+            className="secondary-btn inline-btn smart-url-btn"
+            onClick={handlePasteClick}
+          >
+            <ClipboardIcon className="btn-icon-sm" />
+            <span>Tempel</span>
+          </button>
+
+          <button
+            type="submit"
+            className="primary-btn inline-btn smart-url-btn"
+            disabled={!canInspect}
+          >
+            <SearchIcon className="btn-icon-sm" />
+            <span>{isInspecting ? "Memeriksa..." : "Periksa Media"}</span>
+          </button>
+        </div>
+      </div>
+
+      {clipboardMessage ? (
+        <div className="smart-url-feedback is-warning" role="status">
+          <AlertTriangleIcon className="smart-url-feedback-icon" />
+          <span>{clipboardMessage}</span>
+        </div>
+      ) : null}
+
+      {hasInput && isDetecting ? (
+        <div className="smart-url-feedback is-detecting" role="status">
+          <span>Mendeteksi platform &amp; menormalisasi tautan...</span>
+        </div>
+      ) : null}
+
+      {parsed && platformMeta && !isDetecting ? (
+        <div
+          id="smart-url-result"
+          className="smart-url-result"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="smart-url-result-top">
+            <span className="detected-platform-badge">
+              <span
+                className="dot"
+                style={{ backgroundColor: platformMeta.color }}
+                aria-hidden="true"
+              />
+              <span>{platformMeta.name}</span>
+            </span>
+
+            <span className="result-chip is-ready">
+              <CheckCircleIcon className="btn-icon-sm" />
+              <span>Tautan Valid</span>
+            </span>
+
+            {showPlaylistChip ? (
+              <span className="result-chip is-accent">Playlist</span>
+            ) : null}
+
+            {showCarouselChip ? (
+              <span className="result-chip is-accent">Carousel</span>
+            ) : null}
+
+            {showShortLinkChip ? (
+              <span className="result-chip is-neutral">Short Link</span>
+            ) : null}
+
+            {usedFallback ? (
+              <span className="result-chip is-neutral">Preview Lokal</span>
+            ) : null}
+          </div>
+
+          <div className="normalized-url-row">
+            <span className="normalized-url-label">URL ternormalisasi:</span>
+            <code className="normalized-url-value" title={parsed.normalizedUrl}>
+              {parsed.normalizedUrl}
+            </code>
+          </div>
+        </div>
+      ) : null}
+
+      {isError && detection?.message ? (
+        <div id="smart-url-error" className="smart-url-feedback is-error" role="alert">
+          <AlertTriangleIcon className="smart-url-feedback-icon" />
+          <span>{detection.message}</span>
+        </div>
+      ) : null}
+    </form>
+  );
+}
