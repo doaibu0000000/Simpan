@@ -7,7 +7,10 @@ pub mod queue;
 
 pub use dependencies::{check_dependencies, DependencyHealthReport};
 pub use download::{start_download, StartDownloadPayload, StartDownloadResponse};
-pub use filesystem::{get_default_download_dir, validate_download_dir, DownloadDirValidation};
+pub use filesystem::{
+    get_default_download_dir, open_downloaded_file, reveal_in_folder, validate_download_dir,
+    DownloadDirValidation, OpenActionResponse,
+};
 pub use media::{fetch_media_info, FetchMediaInfoResponse, MediaFetchErrorPayload};
 pub use platform::{detect_batch_platforms, detect_platform, PlatformDetectionResponse};
 pub use queue::{

@@ -13,6 +13,7 @@ import type {
   EnqueueBatchResponse,
   EnqueueDownloadResponse,
   FetchMediaInfoResponse,
+  OpenActionResponse,
   PingResponse,
   PlatformDetectionResponse,
   QueueActionResponse,
@@ -209,6 +210,28 @@ export async function validateDownloadDir(
   path: string,
 ): Promise<DownloadDirValidation> {
   return invoke<DownloadDirValidation>("validate_download_dir", { path });
+}
+
+/**
+ * Membuka file hasil unduhan memakai aplikasi pemutar bawaan OS melalui `tauri-plugin-opener`.
+ */
+export async function openDownloadedFile(
+  path: string,
+): Promise<OpenActionResponse> {
+  return invoke<OpenActionResponse>("open_downloaded_file", { path });
+}
+
+/**
+ * Menyorot file hasil unduhan di Explorer/Finder/file manager sistem (atau membuka folder tujuannya).
+ */
+export async function revealInFolder(
+  path?: string | null,
+  fallbackDir?: string | null,
+): Promise<OpenActionResponse> {
+  return invoke<OpenActionResponse>("reveal_in_folder", {
+    path: path ?? null,
+    fallbackDir: fallbackDir ?? null,
+  });
 }
 
 /**

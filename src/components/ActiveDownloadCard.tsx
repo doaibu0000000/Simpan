@@ -16,6 +16,7 @@ import {
   CheckCircleIcon,
   ClockIcon,
   CloseIcon,
+  ExternalLinkIcon,
   FolderIcon,
   GaugeIcon,
   RefreshIcon,
@@ -45,6 +46,8 @@ export interface ActiveDownloadCardProps {
   isActionPending?: boolean;
   onCancel?: (taskId: string) => void;
   onRetry?: (taskId: string) => void;
+  onOpenFile?: (item: ActiveDownloadItem) => void;
+  onRevealInFolder?: (item: ActiveDownloadItem) => void;
   onDismiss?: (taskId: string) => void;
 }
 
@@ -191,6 +194,8 @@ export function ActiveDownloadCard({
   isActionPending = false,
   onCancel,
   onRetry,
+  onOpenFile,
+  onRevealInFolder,
   onDismiss,
 }: ActiveDownloadCardProps) {
   const platformMeta = PLATFORM_META_MAP.get(item.platform);
@@ -228,8 +233,17 @@ export function ActiveDownloadCard({
 
   const canCancel = Boolean(onCancel && isCancellableStatus(item.status));
   const canRetry = Boolean(onRetry && isRetryableStatus(item.status));
+  const canOpenFile = Boolean(
+    onOpenFile && item.status === "completed" && item.outputPath,
+  );
+  const canRevealInFolder = Boolean(
+    onRevealInFolder &&
+      item.status === "completed" &&
+      (item.outputPath || item.outputDir),
+  );
   const canDismiss = Boolean(onDismiss && isTerminalStatus(item.status));
-  const hasActionFooter = canCancel || canRetry;
+  const hasActionFooter =
+    canCancel || canRetry || canOpenFile || canRevealInFolder;
 
   return (
     <article
@@ -404,6 +418,32 @@ export function ActiveDownloadCard({
                 className={`btn-icon-sm${isActionPending ? " is-spinning" : ""}`}
               />
               <span>{isActionPending ? "Mengulang..." : "Coba Lagi"}</span>
+            </button>
+          ) : null}
+
+          {canOpenFile ? (
+            <button
+              type="button"
+              className="primary-btn inline-btn active-dl-action-btn is-open"
+              onClick={() => onOpenFile?.(item)}
+              disabled={isActionPending}
+              aria-label={`Buka file hasil ${item.title}`}
+            >
+              <ExternalLinkIcon className="btn-icon-sm" />
+              <span>Buka File</span>
+            </button>
+          ) : null}
+
+          {canRevealInFolder ? (
+            <button
+              type="button"
+              className="secondary-btn inline-btn active-dl-action-btn is-reveal"
+              onClick={() => onRevealInFolder?.(item)}
+              disabled={isActionPending}
+              aria-label={`Tampilkan ${item.title} di folder`}
+            >
+              <FolderIcon className="btn-icon-sm" />
+              <span>Tampilkan di Folder</span>
             </button>
           ) : null}
         </div>
