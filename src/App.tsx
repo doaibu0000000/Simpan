@@ -1,75 +1,79 @@
 import { useState } from "react";
-import { pingBackend } from "./lib/tauri";
-import { PLATFORM_LIST } from "./types";
+import {
+  AppShell,
+  DownloadView,
+  TabPlaceholderView,
+  type AppTabId,
+} from "./components";
+import { isTauriRuntime } from "./lib/tauri";
 
 export default function App() {
-  const [ipcStatus, setIpcStatus] = useState<string>("Belum diuji");
-  const [loading, setLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<AppTabId>("download");
+  const isDesktopRuntime = isTauriRuntime();
 
-  async function handlePing() {
-    setLoading(true);
-    try {
-      const response = await pingBackend();
-      setIpcStatus(
-        `${response.message} (${response.app} v${response.version} — ${response.supported_platforms.length} platform siap)`,
-      );
-    } catch (err) {
-      setIpcStatus(
-        `Mode browser preview / IPC belum aktif: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      setLoading(false);
+  function renderActiveView() {
+    switch (activeTab) {
+      case "download":
+        return <DownloadView />;
+      case "queue":
+        return (
+          <TabPlaceholderView
+            tabId="queue"
+            headline="Belum ada tugas di antrean"
+            summary="Antrean unduhan paralel berbasis Tokio dengan filter status dan kontrol batal/ulangi sedang disiapkan untuk Fase 5."
+            roadmapHint="Fase 5 • PR #25 – #28"
+            highlights={[
+              "Batas unduhan paralel aman thread (default 2 tugas bersamaan)",
+              "Filter cepat: Semua, Aktif, Menunggu, Selesai, dan Gagal",
+              "Kontrol batal bersih, retry tugas gagal, dan buka folder hasil",
+            ]}
+            onGoToDownload={() => setActiveTab("download")}
+          />
+        );
+      case "history":
+        return (
+          <TabPlaceholderView
+            tabId="history"
+            headline="Riwayat unduhan masih kosong"
+            summary="Daftar video dan audio yang selesai diunduh akan tersimpan secara lokal lengkap dengan pencarian judul dan filter 7 platform."
+            roadmapHint="Fase 7 • PR #38 & #40"
+            highlights={[
+              "Pencarian instan berdasarkan judul & filter per platform",
+              "Aksi cepat buka file, tampilkan di folder, atau unduh ulang",
+              "Penyimpanan lokal persisten tanpa cloud atau akun",
+            ]}
+            onGoToDownload={() => setActiveTab("download")}
+          />
+        );
+      case "settings":
+        return (
+          <TabPlaceholderView
+            tabId="settings"
+            headline="Pengaturan lokal segera hadir"
+            summary="Halaman ini akan menghubungkan preferensi aplikasi seperti folder simpan default, preset kualitas, dan jumlah unduhan paralel ke konfigurasi lokal."
+            roadmapHint="Fase 7 • PR #37 & #39"
+            highlights={[
+              "Pemilihan folder tujuan default dengan dialog sistem",
+              "Preset kualitas default (Best, 1080p, 720p, Audio MP3/M4A)",
+              "Pengaturan batas paralelisme, kecepatan, dan tema tampilan",
+            ]}
+            onGoToDownload={() => setActiveTab("download")}
+          />
+        );
     }
   }
 
   return (
-    <main className="container">
-      <header className="hero">
-        <span className="eyebrow">Tauri v2 • Rust + React • yt-dlp + FFmpeg</span>
-        <h1>Simpan</h1>
-        <p className="subtitle">
-          Aplikasi desktop ringan untuk menyimpan video &amp; audio publik (non-DRM)
-          dari 7 platform media sosial favoritmu.
-        </p>
-      </header>
-
-      <section className="card">
-        <h2>Target 7 Platform</h2>
-        <div className="platform-grid">
-          {PLATFORM_LIST.map((platform) => (
-            <span key={platform.id} className="platform-pill">
-              <span
-                className="dot"
-                style={{ backgroundColor: platform.color }}
-                aria-hidden="true"
-              />
-              {platform.name}
-            </span>
-          ))}
-        </div>
-      </section>
-
-      <section className="card">
-        <div className="row-between">
-          <div>
-            <h2>Status Koneksi Rust IPC</h2>
-            <p className="muted">{ipcStatus}</p>
-          </div>
-          <button
-            type="button"
-            className="primary-btn"
-            onClick={handlePing}
-            disabled={loading}
-          >
-            {loading ? "Memeriksa..." : "Uji Ping Backend"}
-          </button>
-        </div>
-      </section>
-
-      <footer className="footer-note">
-        Domain models (PR #01) sudah disiapkan. Lanjutkan kolaborasi mengikuti{" "}
-        <code>docs/ROADMAP_48_PR.md</code> menuju <strong>Pair Extraordinaire x4</strong>.
-      </footer>
-    </main>
+    <AppShell
+      activeTab={activeTab}
+      onSelectTab={setActiveTab}
+      isDesktopRuntime={isDesktopRuntime}
+      // Slot disiapkan untuk Theme Toggle (PR #06)
+      headerActions={undefined}
+      // Slot disiapkan untuk Dependency Doctor Banner (PR #05)
+      bannerSlot={undefined}
+    >
+      {renderActiveView()}
+    </AppShell>
   );
 }
