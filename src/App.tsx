@@ -1,22 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-
-interface PingResponse {
-  app: string;
-  version: string;
-  message: string;
-  supported_platforms: string[];
-}
-
-const TARGET_PLATFORMS = [
-  { name: "TikTok", color: "#fe2c55" },
-  { name: "YouTube", color: "#ff0033" },
-  { name: "Instagram", color: "#e1306c" },
-  { name: "Facebook", color: "#1877f2" },
-  { name: "X (Twitter)", color: "#e7e9ea" },
-  { name: "Pinterest", color: "#e60023" },
-  { name: "Threads", color: "#a855f7" },
-];
+import { PLATFORM_LIST, type PingResponse } from "./types";
 
 export default function App() {
   const [ipcStatus, setIpcStatus] = useState<string>("Belum diuji");
@@ -52,8 +36,8 @@ export default function App() {
       <section className="card">
         <h2>Target 7 Platform</h2>
         <div className="platform-grid">
-          {TARGET_PLATFORMS.map((platform) => (
-            <span key={platform.name} className="platform-pill">
+          {PLATFORM_LIST.map((platform) => (
+            <span key={platform.id} className="platform-pill">
               <span
                 className="dot"
                 style={{ backgroundColor: platform.color }}
@@ -83,9 +67,8 @@ export default function App() {
       </section>
 
       <footer className="footer-note">
-        Base scaffold siap. Mulai kolaborasi dari <code>PR #01</code> di{" "}
-        <code>docs/ROADMAP_48_PR.md</code> untuk membangun fitur bertahap hingga
-        <strong> Pair Extraordinaire x4</strong>.
+        Domain models (PR #01) sudah disiapkan. Lanjutkan kolaborasi mengikuti{" "}
+        <code>docs/ROADMAP_48_PR.md</code> menuju <strong>Pair Extraordinaire x4</strong>.
       </footer>
     </main>
   );

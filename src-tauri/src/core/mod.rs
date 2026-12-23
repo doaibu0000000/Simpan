@@ -1,13 +1,16 @@
-/// Daftar 7 platform publik yang menjadi target Simpan.
-/// Parser URL dan logika masing-masing platform akan dibangun bertahap mulai PR #01 & Fase 2.
+pub mod models;
+
+use models::Platform;
+
+/// Daftar nama tampilan 7 platform publik yang didukung Simpan.
 pub const SUPPORTED_PLATFORMS: [&str; 7] = [
-    "TikTok",
-    "YouTube",
-    "Instagram",
-    "Facebook",
-    "X (Twitter)",
-    "Pinterest",
-    "Threads",
+    Platform::TikTok.display_name(),
+    Platform::YouTube.display_name(),
+    Platform::Instagram.display_name(),
+    Platform::Facebook.display_name(),
+    Platform::X.display_name(),
+    Platform::Pinterest.display_name(),
+    Platform::Threads.display_name(),
 ];
 
 #[cfg(test)]
