@@ -1,6 +1,6 @@
 import {
   formatBytes,
-  formatDuration,
+  formatEta,
   formatPercent,
   formatSpeed,
 } from "../lib/formatters";
@@ -162,7 +162,7 @@ function formatEtaText(
     return "—";
   }
 
-  const eta = formatDuration(progress?.etaSeconds);
+  const eta = formatEta(progress?.etaSeconds);
   if (eta) {
     return eta;
   }

@@ -295,6 +295,9 @@ export function DownloadView() {
 
       const next = [...prev];
       const current = next[idx];
+      if (isTerminalStatus(current.status)) {
+        return prev;
+      }
       next[idx] = {
         ...current,
         status: current.status === "queued" ? "downloading" : current.status,
@@ -722,9 +725,17 @@ export function DownloadView() {
   }, []);
 
   const handleClearFinished = useCallback(() => {
-    setActiveDownloads((prev) =>
-      prev.filter((item) => !isTerminalStatus(item.status)),
-    );
+    setActiveDownloads((prev) => {
+      const remaining: ActiveDownloadItem[] = [];
+      for (const item of prev) {
+        if (isTerminalStatus(item.status)) {
+          earlyEventsRef.current.delete(item.taskId);
+        } else {
+          remaining.push(item);
+        }
+      }
+      return remaining;
+    });
   }, []);
 
   async function handlePing() {
