@@ -8,7 +8,8 @@ import {
   type Platform,
   type QualityPresetOption,
 } from "../../types";
-import { AlertTriangleIcon } from "../Icons";
+import { AlertTriangleIcon, CheckCircleIcon } from "../Icons";
+import { FormatSelector, type FormatSelection } from "../FormatSelector";
 import { MediaPreviewCard } from "../MediaPreviewCard";
 import { SmartUrlInput } from "../SmartUrlInput";
 
@@ -129,6 +130,7 @@ export function DownloadView() {
   const [qualityPresets, setQualityPresets] = useState<QualityPresetOption[]>([]);
   const [isSimulatedPreview, setIsSimulatedPreview] = useState(false);
   const [inspectError, setInspectError] = useState<MediaFetchErrorPayload | null>(null);
+  const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
 
   const inspectSeqRef = useRef(0);
 
@@ -141,6 +143,7 @@ export function DownloadView() {
       setQualityPresets([]);
       setIsSimulatedPreview(false);
       setInspectError(null);
+      setQueuedNotice(null);
     }
   }, []);
 
@@ -148,6 +151,7 @@ export function DownloadView() {
     const requestSeq = ++inspectSeqRef.current;
     setIsInspecting(true);
     setInspectError(null);
+    setQueuedNotice(null);
 
     if (!isTauriRuntime()) {
       const sample = buildBrowserPreviewSample(parsed);
@@ -256,8 +260,25 @@ export function DownloadView() {
           media={inspectedMedia}
           presets={qualityPresets}
           isSimulatedPreview={isSimulatedPreview}
-          // Slot disiapkan untuk Quality & Format Selector (PR #17)
-          actionsSlot={undefined}
+          actionsSlot={
+            <>
+              <FormatSelector
+                media={inspectedMedia}
+                presets={qualityPresets}
+                onConfirmSelection={(selection: FormatSelection) => {
+                  setQueuedNotice(
+                    `Format "${selection.label}" (${selection.extension.toUpperCase()}) dipilih untuk "${inspectedMedia.title}". Engine eksekusi unduhan akan terhubung pada Fase 4 (PR #19–#24).`,
+                  );
+                }}
+              />
+              {queuedNotice ? (
+                <div className="format-queued-notice" role="status">
+                  <CheckCircleIcon className="btn-icon-sm" />
+                  <span>{queuedNotice}</span>
+                </div>
+              ) : null}
+            </>
+          }
         />
       ) : null}
 
