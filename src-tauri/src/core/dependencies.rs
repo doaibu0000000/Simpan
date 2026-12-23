@@ -154,20 +154,37 @@ fn probe_binary_at_path(
 }
 
 fn run_version_command(program: &Path, version_arg: &str) -> Option<String> {
-    let mut command = Command::new(program);
-    command
-        .arg(version_arg)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut output = None;
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
+    // Pada Linux multi-thread (mis. `cargo test` paralel), eksekusi script yang baru ditulis
+    // dapat sesekali mengembalikan ETXTBSY (os error 26) sesaat saat thread lain memanggil fork().
+    for attempt in 0..5 {
+        let mut command = Command::new(program);
+        command
+            .arg(version_arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        match command.output() {
+            Ok(res) => {
+                output = Some(res);
+                break;
+            }
+            Err(err) if err.raw_os_error() == Some(26) && attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1) as u64));
+            }
+            Err(_) => return None,
+        }
     }
 
-    let output = command.output().ok()?;
+    let output = output?;
     if !output.status.success() {
         return None;
     }
