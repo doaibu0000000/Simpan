@@ -22,6 +22,7 @@ export interface FormatSelectorProps {
   media: MediaInfo;
   presets: readonly QualityPresetOption[];
   disabled?: boolean;
+  confirmLabel?: string;
   onConfirmSelection?: (selection: FormatSelection) => void;
 }
 
@@ -73,6 +74,7 @@ export function FormatSelector({
   media,
   presets,
   disabled = false,
+  confirmLabel = "Mulai Unduhan",
   onConfirmSelection,
 }: FormatSelectorProps) {
   const videoPresets = useMemo(() => {
@@ -333,7 +335,7 @@ export function FormatSelector({
           onClick={() => onConfirmSelection?.(currentSelection)}
         >
           <DownloadIcon className="btn-icon-sm" />
-          <span>Siapkan Unduhan</span>
+          <span>{confirmLabel}</span>
         </button>
       </div>
     </div>
