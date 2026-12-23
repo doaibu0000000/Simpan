@@ -8,6 +8,7 @@ export {
   type DependencyInstallModalProps,
 } from "./DependencyInstallModal";
 export { Sidebar, type SidebarProps } from "./Sidebar";
+export { ThemeToggle, type ThemeToggleProps } from "./ThemeToggle";
 export {
   APP_NAV_TABS,
   getNavTab,
