@@ -1,19 +1,67 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AppShell,
   DependencyDoctorBanner,
   DownloadView,
+  QueueView,
   TabPlaceholderView,
   ThemeToggle,
   type AppTabId,
 } from "./components";
 import { useTheme } from "./hooks";
-import { isTauriRuntime } from "./lib/tauri";
+import {
+  getDownloadQueue,
+  isTauriRuntime,
+  listenQueueUpdated,
+} from "./lib/tauri";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTabId>("download");
+  const [queueBadgeCount, setQueueBadgeCount] = useState<number>(0);
   const { theme, toggleTheme } = useTheme();
   const isDesktopRuntime = isTauriRuntime();
+
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+
+    let disposed = false;
+    let unlistenQueue: (() => void) | null = null;
+
+    async function initQueueBadge() {
+      try {
+        const snapshot = await getDownloadQueue();
+        if (!disposed) {
+          setQueueBadgeCount(snapshot.activeCount + snapshot.queuedCount);
+        }
+      } catch {
+        // Abaikan jika backend belum merespons saat startup.
+      }
+
+      try {
+        const unlisten = await listenQueueUpdated((snapshot) => {
+          if (!disposed) {
+            setQueueBadgeCount(snapshot.activeCount + snapshot.queuedCount);
+          }
+        });
+        if (disposed) {
+          unlisten();
+          return;
+        }
+        unlistenQueue = unlisten;
+      } catch {
+        // Abaikan bila runtime event tidak tersedia.
+      }
+    }
+
+    void initQueueBadge();
+
+    return () => {
+      disposed = true;
+      if (unlistenQueue) {
+        unlistenQueue();
+      }
+    };
+  }, [isDesktopRuntime]);
 
   function renderActiveView() {
     switch (activeTab) {
@@ -21,18 +69,7 @@ export default function App() {
         return <DownloadView />;
       case "queue":
         return (
-          <TabPlaceholderView
-            tabId="queue"
-            headline="Belum ada tugas di antrean"
-            summary="Antrean unduhan paralel berbasis Tokio dengan filter status dan kontrol batal/ulangi sedang disiapkan untuk Fase 5."
-            roadmapHint="Fase 5 • PR #25 – #28"
-            highlights={[
-              "Batas unduhan paralel aman thread (default 2 tugas bersamaan)",
-              "Filter cepat: Semua, Aktif, Menunggu, Selesai, dan Gagal",
-              "Kontrol batal bersih, retry tugas gagal, dan buka folder hasil",
-            ]}
-            onGoToDownload={() => setActiveTab("download")}
-          />
+          <QueueView onNavigateToDownload={() => setActiveTab("download")} />
         );
       case "history":
         return (
@@ -72,6 +109,7 @@ export default function App() {
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       isDesktopRuntime={isDesktopRuntime}
+      queueCount={queueBadgeCount}
       headerActions={<ThemeToggle theme={theme} onToggle={toggleTheme} />}
       bannerSlot={<DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />}
     >

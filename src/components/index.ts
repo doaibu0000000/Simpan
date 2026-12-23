@@ -46,6 +46,11 @@ export {
 } from "./navigation";
 export { DownloadView } from "./views/DownloadView";
 export {
+  QueueView,
+  type QueueFilterId,
+  type QueueViewProps,
+} from "./views/QueueView";
+export {
   TabPlaceholderView,
   type TabPlaceholderViewProps,
 } from "./views/TabPlaceholderView";
