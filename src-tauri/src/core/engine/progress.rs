@@ -508,4 +508,22 @@ mod tests {
         assert_eq!(parse_eta_hms("1:02:15"), Some(3735));
         assert_eq!(parse_eta_hms("Unknown"), None);
     }
+
+    #[test]
+    fn parses_latest_carriage_return_segment_and_error_status() {
+        let cr_line = "SIMPAN_PROGRESS|downloading|100|1000|NA|100|9\rSIMPAN_PROGRESS|downloading|750|1000|NA|250|1";
+        match parse_engine_output_line("task-08", cr_line).unwrap() {
+            ParsedEngineLine::Progress { status, progress } => {
+                assert_eq!(status, DownloadStatus::Downloading);
+                assert_eq!(progress.downloaded_bytes, 750);
+                assert!((progress.percent - 75.0).abs() < 0.01);
+                assert_eq!(progress.eta_seconds, Some(1));
+            }
+            other => panic!("expected Progress, got {other:?}"),
+        }
+
+        let err_line = "SIMPAN_PROGRESS|error|250|1000|NA|NA|NA";
+        let parsed = parse_engine_output_line("task-08", err_line).unwrap();
+        assert_eq!(parsed.mapped_status(), Some(DownloadStatus::Failed));
+    }
 }
