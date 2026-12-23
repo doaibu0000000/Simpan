@@ -34,6 +34,8 @@
   --danger-border: rgba(248, 113, 113, 0.4);
   --backdrop: rgba(4, 8, 16, 0.72);
   --code-block-bg: #0b0f17;
+  --skeleton-base: rgba(148, 163, 184, 0.12);
+  --skeleton-highlight: rgba(148, 163, 184, 0.24);
 
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -83,6 +85,8 @@
   --danger-border: rgba(220, 38, 38, 0.36);
   --backdrop: rgba(15, 23, 42, 0.45);
   --code-block-bg: #f8fafc;
+  --skeleton-base: #e2e8f0;
+  --skeleton-highlight: #f1f5f9;
 
   --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.06);
   --shadow-modal: 0 24px 60px rgba(15, 23, 42, 0.22);
@@ -1829,4 +1833,344 @@ code {
   color: var(--success);
   font-size: 0.83rem;
   line-height: 1.45;
+}
+
+/* ==========================================================================
+   Media Inspection Loading Skeleton & Friendly Error States (PR #18)
+   ========================================================================== */
+
+@keyframes simpan-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes simpan-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.skeleton-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.skeleton-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  flex-shrink: 0;
+  animation: simpan-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-box {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(
+    90deg,
+    var(--skeleton-base) 25%,
+    var(--skeleton-highlight) 50%,
+    var(--skeleton-base) 75%
+  );
+  background-size: 200% 100%;
+  animation: simpan-shimmer 1.5s ease-in-out infinite;
+}
+
+.skeleton-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-md);
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.skeleton-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skeleton-pill-md {
+  width: 96px;
+  height: 26px;
+  border-radius: 999px;
+}
+
+.skeleton-pill-sm {
+  width: 72px;
+  height: 22px;
+  border-radius: 999px;
+}
+
+.skeleton-line-lg {
+  width: 92%;
+  height: 20px;
+}
+
+.skeleton-line-md {
+  width: 68%;
+  height: 20px;
+}
+
+.skeleton-line-author {
+  width: 150px;
+  height: 15px;
+}
+
+.skeleton-chip {
+  width: 108px;
+  height: 24px;
+  border-radius: 999px;
+}
+
+.skeleton-chip-sm {
+  width: 84px;
+  height: 24px;
+  border-radius: 999px;
+}
+
+.skeleton-line-url {
+  width: 76%;
+  height: 14px;
+}
+
+.skeleton-selector-heading {
+  min-width: 220px;
+}
+
+.skeleton-line-heading {
+  width: 170px;
+  height: 17px;
+}
+
+.skeleton-line-sub {
+  width: 280px;
+  max-width: 100%;
+  height: 13px;
+}
+
+.skeleton-mode-switch {
+  width: 186px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+}
+
+.skeleton-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.skeleton-line-preset-title {
+  width: 74%;
+  height: 16px;
+}
+
+.skeleton-line-preset-desc {
+  width: 92%;
+  height: 12px;
+}
+
+.skeleton-line-preset-meta {
+  width: 48%;
+  height: 12px;
+  margin-top: 6px;
+}
+
+.skeleton-summary-block {
+  min-width: 180px;
+}
+
+.skeleton-line-kicker {
+  width: 82px;
+  height: 11px;
+}
+
+.skeleton-line-summary {
+  width: 175px;
+  height: 17px;
+}
+
+.skeleton-action-btn {
+  width: 148px;
+  height: 38px;
+  border-radius: var(--radius-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-box,
+  .skeleton-pulse-dot {
+    animation: none;
+  }
+}
+
+/* Friendly Error Alert Card */
+.inspect-error-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.inspect-error-alert.is-danger {
+  border-color: var(--danger-border);
+  background: linear-gradient(90deg, var(--danger-soft) 0%, var(--surface) 48%);
+}
+
+.inspect-error-alert.is-warning {
+  border-color: var(--warning-border);
+  background: linear-gradient(90deg, var(--warning-soft) 0%, var(--surface) 48%);
+}
+
+.inspect-error-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.inspect-error-icon-wrap {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.inspect-error-alert.is-danger .inspect-error-icon-wrap {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.inspect-error-alert.is-warning .inspect-error-icon-wrap {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.inspect-error-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.inspect-error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.inspect-error-header-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inspect-error-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.inspect-error-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.inspect-error-badge.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.inspect-error-badge.is-warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.inspect-error-message {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.inspect-error-suggestion {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.inspect-error-url-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+  font-size: 0.8rem;
+}
+
+.inspect-error-url-label {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.inspect-error-url-code {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspect-error-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.inspect-error-btn {
+  padding: 8px 14px;
+  font-size: 0.84rem;
+}
+
+@media (max-width: 600px) {
+  .inspect-error-actions {
+    justify-content: stretch;
+  }
+
+  .inspect-error-actions .inspect-error-btn {
+    flex: 1;
+  }
 }
