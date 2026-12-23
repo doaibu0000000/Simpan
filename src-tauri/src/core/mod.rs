@@ -1,3 +1,4 @@
+pub mod dependencies;
 pub mod models;
 
 use models::Platform;
