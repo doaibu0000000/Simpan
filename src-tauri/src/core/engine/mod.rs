@@ -1,3 +1,4 @@
+pub mod formats;
 pub mod metadata;
 
 use serde::{Deserialize, Serialize};
