@@ -406,6 +406,82 @@ mod tests {
     }
 
     #[test]
+    fn classify_ytdlp_stderr_falls_back_to_last_line_and_truncates_long_messages() {
+        let multiline = "WARNING: transient glitch\nERROR: unexpected network reset\n   \n";
+        assert_eq!(
+            classify_ytdlp_stderr(multiline),
+            EngineError::ProcessFailed {
+                stderr: "ERROR: unexpected network reset".to_string(),
+            }
+        );
+
+        assert_eq!(
+            classify_ytdlp_stderr("   \n  "),
+            EngineError::ProcessFailed {
+                stderr: String::new(),
+            }
+        );
+
+        let long_line = format!("ERROR: {}", "a".repeat(300));
+        match classify_ytdlp_stderr(&long_line) {
+            EngineError::ProcessFailed { stderr } => {
+                assert_eq!(stderr.len(), 243);
+                assert!(stderr.ends_with("..."));
+                assert!(stderr.starts_with("ERROR: aaaa"));
+            }
+            other => panic!("expected ProcessFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn engine_error_user_messages_and_serialization_cover_all_variants() {
+        let cases = [
+            (EngineError::YtDlpNotFound, "yt-dlp"),
+            (
+                EngineError::InvalidOrUnsupportedUrl {
+                    message: "Tautan tidak didukung".to_string(),
+                },
+                "Tautan tidak didukung",
+            ),
+            (EngineError::DrmProtected, "DRM"),
+            (EngineError::PrivateOrAuthRequired, "privat"),
+            (EngineError::GeoRestricted, "wilayah"),
+            (EngineError::MediaUnavailable, "tidak tersedia"),
+            (EngineError::RateLimited, "429"),
+            (EngineError::TimedOut { timeout_seconds: 30 }, "30 detik"),
+            (
+                EngineError::ProcessFailed {
+                    stderr: String::new(),
+                },
+                "Gagal mengambil informasi media",
+            ),
+            (
+                EngineError::ProcessFailed {
+                    stderr: "connection reset".to_string(),
+                },
+                "connection reset",
+            ),
+            (
+                EngineError::InvalidMetadataJson {
+                    message: "unexpected EOF".to_string(),
+                },
+                "unexpected EOF",
+            ),
+        ];
+
+        for (error, expected_fragment) in cases {
+            let msg = error.user_message();
+            assert!(
+                msg.contains(expected_fragment),
+                "expected '{msg}' to contain '{expected_fragment}'"
+            );
+
+            let serialized = serde_json::to_string(&error).expect("serialize EngineError");
+            assert!(serialized.contains("\"code\":"));
+        }
+    }
+
+    #[test]
     fn parse_raw_metadata_json_parses_formats_subtitles_and_optional_fields() {
         let fixture = r#"
 {"id":"dQw4w9WgXcQ","title":"Demo Public Clip","uploader":"Simpan Channel","duration":125.5,"thumbnail":"https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg","extractor_key":"Youtube","formats":[{"format_id":"137","ext":"mp4","format_note":"1080p","width":1920,"height":1080,"fps":30.0,"vcodec":"avc1","acodec":"none","filesize":12345678},{"format_id":"140","ext":"m4a","format_note":"medium","vcodec":"none","acodec":"mp4a","abr":128.0,"filesize_approx":2345678}],"subtitles":{"id":[{"ext":"vtt","name":"Indonesian"}]},"automatic_captions":{"en":[{"ext":"vtt","name":"English"}]}}
