@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 import type {
   DependencyHealthReport,
+  DownloadDirValidation,
   DownloadProgress,
   DownloadStatusEvent,
   FetchMediaInfoResponse,
@@ -85,4 +87,48 @@ export async function listenDownloadStatus(
   return listen<DownloadStatusEvent>(DOWNLOAD_STATUS_EVENT, (event) => {
     handler(event.payload);
   });
+}
+
+/**
+ * Mengambil path folder unduhan default milik sistem dari backend Rust.
+ */
+export async function getDefaultDownloadDir(): Promise<string> {
+  return invoke<string>("get_default_download_dir");
+}
+
+/**
+ * Memvalidasi dan memastikan folder tujuan unduhan dapat ditulisi.
+ */
+export async function validateDownloadDir(
+  path: string,
+): Promise<DownloadDirValidation> {
+  return invoke<DownloadDirValidation>("validate_download_dir", { path });
+}
+
+/**
+ * Membuka dialog pemilih folder sistem melalui `tauri-plugin-dialog`.
+ * Mengembalikan `null` jika pengguna membatalkan atau sedang berada di luar runtime Tauri.
+ */
+export async function pickDownloadDirectory(
+  defaultPath?: string,
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    defaultPath,
+  });
+
+  if (typeof selected === "string") {
+    return selected;
+  }
+
+  if (Array.isArray(selected)) {
+    return selected[0] ?? null;
+  }
+
+  return null;
 }
