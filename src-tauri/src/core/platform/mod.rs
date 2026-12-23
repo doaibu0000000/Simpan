@@ -1,3 +1,5 @@
+pub mod instagram;
+pub mod threads;
 pub mod tiktok;
 pub mod youtube;
 
