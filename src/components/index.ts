@@ -7,6 +7,10 @@ export {
   DependencyInstallModal,
   type DependencyInstallModalProps,
 } from "./DependencyInstallModal";
+export {
+  MediaPreviewCard,
+  type MediaPreviewCardProps,
+} from "./MediaPreviewCard";
 export { Sidebar, type SidebarProps } from "./Sidebar";
 export { SmartUrlInput, type SmartUrlInputProps } from "./SmartUrlInput";
 export { ThemeToggle, type ThemeToggleProps } from "./ThemeToggle";
