@@ -282,4 +282,61 @@ mod tests {
         assert_eq!(timeout_err.code, "timed_out");
         assert!(timeout_err.is_retryable);
     }
+
+    #[test]
+    fn map_engine_error_covers_all_variants_codes_and_retryable_flags() {
+        let cases = [
+            (EngineError::YtDlpNotFound, "yt_dlp_not_found", false),
+            (
+                EngineError::InvalidOrUnsupportedUrl {
+                    message: "URL tidak valid".to_string(),
+                },
+                "invalid_or_unsupported_url",
+                false,
+            ),
+            (EngineError::DrmProtected, "drm_protected", false),
+            (
+                EngineError::PrivateOrAuthRequired,
+                "private_or_auth_required",
+                false,
+            ),
+            (EngineError::GeoRestricted, "geo_restricted", false),
+            (EngineError::MediaUnavailable, "media_unavailable", false),
+            (EngineError::RateLimited, "rate_limited", true),
+            (
+                EngineError::TimedOut {
+                    timeout_seconds: 15,
+                },
+                "timed_out",
+                true,
+            ),
+            (
+                EngineError::ProcessFailed {
+                    stderr: "network error".to_string(),
+                },
+                "process_failed",
+                true,
+            ),
+            (
+                EngineError::InvalidMetadataJson {
+                    message: "bad json".to_string(),
+                },
+                "invalid_metadata_json",
+                false,
+            ),
+        ];
+
+        for (error, expected_code, expected_retryable) in cases {
+            let payload = map_engine_error(&error);
+            assert_eq!(payload.code, expected_code);
+            assert_eq!(payload.is_retryable, expected_retryable);
+            assert!(!payload.message.trim().is_empty());
+
+            let json = serde_json::to_string(&payload).expect("serialize MediaFetchErrorPayload");
+            assert!(json.contains("\"isRetryable\""));
+            let roundtrip: MediaFetchErrorPayload =
+                serde_json::from_str(&json).expect("deserialize MediaFetchErrorPayload");
+            assert_eq!(roundtrip, payload);
+        }
+    }
 }
