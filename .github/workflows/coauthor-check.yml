@@ -1,0 +1,39 @@
+name: Co-Author Check (Pair Extraordinaire)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  verify-coauthor:
+    name: Verify Co-authored-by Trailer
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Fetch base branch
+        run: git fetch origin "${{ github.base_ref }}"
+
+      - name: Check for valid Co-authored-by trailer
+        run: |
+          COMMITS=$(git log --format="%B" "origin/${{ github.base_ref }}..HEAD")
+          echo "=== Memeriksa pesan commit di PR ini ==="
+          echo "$COMMITS"
+          echo "========================================"
+
+          if echo "$COMMITS" | grep -Eiq "^Co-authored-by:[[:space:]]+.+<[^[:space:]<>]+@[^[:space:]<>]+>[[:space:]]*$"; then
+            if echo "$COMMITS" | grep -iq "username-teman@users.noreply.github.com"; then
+              echo "::error::Trailer masih menggunakan email contoh! Perbarui .pair-config.json dengan email GitHub temanmu."
+              exit 1
+            fi
+            echo "OK: Trailer Co-authored-by valid ditemukan! PR ini siap dihitung untuk Pair Extraordinaire."
+          else
+            echo "::error::Tidak ditemukan trailer 'Co-authored-by: Nama <email>' pada commit di PR ini."
+            echo "Gunakan ./scripts/pair-commit.ps1 (Windows) atau ./scripts/pair-commit.sh (Git Bash/Linux/macOS)."
+            exit 1
+          fi

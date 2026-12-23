@@ -1,0 +1,33 @@
+use serde::Serialize;
+
+use crate::core::SUPPORTED_PLATFORMS;
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PingResponse {
+    pub app: &'static str,
+    pub version: &'static str,
+    pub message: &'static str,
+    pub supported_platforms: Vec<&'static str>,
+}
+
+#[tauri::command]
+pub fn ping() -> PingResponse {
+    PingResponse {
+        app: "Simpan",
+        version: env!("CARGO_PKG_VERSION"),
+        message: "Backend Rust aktif dan siap menerima perintah",
+        supported_platforms: SUPPORTED_PLATFORMS.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ping;
+
+    #[test]
+    fn ping_returns_expected_metadata() {
+        let res = ping();
+        assert_eq!(res.app, "Simpan");
+        assert_eq!(res.supported_platforms.len(), 7);
+    }
+}
