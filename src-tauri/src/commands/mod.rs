@@ -9,10 +9,12 @@ pub use dependencies::{check_dependencies, DependencyHealthReport};
 pub use download::{start_download, StartDownloadPayload, StartDownloadResponse};
 pub use filesystem::{get_default_download_dir, validate_download_dir, DownloadDirValidation};
 pub use media::{fetch_media_info, FetchMediaInfoResponse, MediaFetchErrorPayload};
-pub use platform::{detect_platform, PlatformDetectionResponse};
+pub use platform::{detect_batch_platforms, detect_platform, PlatformDetectionResponse};
 pub use queue::{
-    enqueue_download, get_download_queue, get_download_task, set_queue_concurrency,
-    EnqueueDownloadResponse,
+    cancel_download_task, clear_finished_tasks, enqueue_batch_downloads, enqueue_download,
+    get_download_queue, get_download_task, remove_download_task, retry_download_task,
+    set_queue_concurrency, BatchEnqueueFailure, ClearFinishedTasksResponse, EnqueueBatchPayload,
+    EnqueueBatchResponse, EnqueueDownloadResponse, QueueActionResponse,
 };
 
 use serde::Serialize;

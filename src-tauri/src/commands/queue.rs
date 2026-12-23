@@ -5,13 +5,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::download::{build_options_from_payload, StartDownloadPayload};
 use crate::core::dependencies::{find_binary_in_path, FFMPEG_BINARY};
-use crate::core::engine::audio::{ensure_ffmpeg_for_audio, is_audio_preset};
+use crate::core::engine::audio::{ensure_ffmpeg_for_audio, is_audio_preset, AudioQuality};
 use crate::core::engine::runner::{
     DownloadEventSink, DownloadStatusEvent, EVENT_DOWNLOAD_PROGRESS, EVENT_DOWNLOAD_STATUS,
 };
 use crate::core::engine::EngineError;
-use crate::core::models::{DownloadProgress, DownloadRequest, DownloadTask, Platform};
-use crate::core::platform::parse_supported_url;
+use crate::core::models::{
+    DownloadProgress, DownloadQualityPreset, DownloadRequest, DownloadTask, Platform,
+};
+use crate::core::platform::{parse_batch_urls, parse_supported_url, ParsedPlatformUrl};
 use crate::core::queue::{
     DownloadQueueManager, EnqueueTaskSpec, QueueEventSink, QueueSnapshot, EVENT_QUEUE_UPDATED,
 };
@@ -44,6 +46,98 @@ pub struct ClearFinishedTasksResponse {
     pub ok: bool,
     pub removed_count: usize,
     pub queue: QueueSnapshot,
+}
+
+/// Payload IPC untuk memasukkan beberapa URL sekaligus (batch multi-baris) ke antrean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueBatchPayload {
+    pub urls: Vec<String>,
+    pub output_dir: String,
+    pub preset: DownloadQualityPreset,
+    #[serde(default)]
+    pub audio_quality: Option<AudioQuality>,
+    #[serde(default)]
+    pub embed_subtitles: bool,
+    #[serde(default)]
+    pub subtitle_lang: Option<String>,
+    #[serde(default)]
+    pub embed_metadata: Option<bool>,
+    #[serde(default)]
+    pub embed_thumbnail: Option<bool>,
+}
+
+/// Detail satu baris/URL yang gagal masuk ke antrean saat operasi batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchEnqueueFailure {
+    pub line_number: usize,
+    pub url: String,
+    pub message: String,
+}
+
+/// Respons terstruktur dari command IPC `enqueue_batch_downloads`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueBatchResponse {
+    pub ok: bool,
+    pub enqueued: Vec<DownloadTask>,
+    pub skipped_duplicates: usize,
+    pub failures: Vec<BatchEnqueueFailure>,
+    pub queue: QueueSnapshot,
+    pub error_message: Option<String>,
+}
+
+/// Membuat judul tampilan ringkas untuk tugas batch sebelum metadata penuh diambil.
+pub fn default_batch_task_title(parsed: &ParsedPlatformUrl) -> String {
+    let platform_name = parsed.platform.display_name();
+    match parsed.content_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(content_id) => format!("{platform_name} • {content_id}"),
+        None => format!("Media Publik {platform_name}"),
+    }
+}
+
+/// Mem-parsing daftar URL batch menjadi payload per item yang siap dimasukkan ke antrean.
+pub fn build_batch_item_payloads(
+    payload: &EnqueueBatchPayload,
+) -> (Vec<(usize, StartDownloadPayload)>, usize, Vec<BatchEnqueueFailure>) {
+    let joined = payload.urls.join("\n");
+    let report = parse_batch_urls(&joined);
+
+    let failures: Vec<BatchEnqueueFailure> = report
+        .invalid
+        .into_iter()
+        .map(|item| BatchEnqueueFailure {
+            line_number: item.line_number,
+            url: item.raw_url,
+            message: item.message,
+        })
+        .collect();
+
+    let items: Vec<(usize, StartDownloadPayload)> = report
+        .valid
+        .into_iter()
+        .map(|item| {
+            let title = default_batch_task_title(&item.parsed);
+            let single = StartDownloadPayload {
+                url: item.parsed.normalized_url,
+                output_dir: payload.output_dir.clone(),
+                preset: payload.preset.clone(),
+                platform: Some(item.parsed.platform),
+                title: Some(title),
+                thumbnail_url: None,
+                audio_quality: payload.audio_quality,
+                custom_filename_stem: None,
+                embed_subtitles: payload.embed_subtitles,
+                subtitle_lang: payload.subtitle_lang.clone(),
+                embed_metadata: payload.embed_metadata,
+                embed_thumbnail: payload.embed_thumbnail,
+            };
+            (item.line_number, single)
+        })
+        .collect();
+
+    (items, report.duplicate_count, failures)
 }
 
 /// Sink Tauri yang menyiarkan event progress, status, dan snapshot antrean ke frontend React.
@@ -264,6 +358,88 @@ pub fn clear_finished_tasks(app: AppHandle) -> ClearFinishedTasksResponse {
     }
 }
 
+/// Memasukkan beberapa tautan sekaligus ke `DownloadQueueManager` (dengan deduplikasi
+/// URL ternormalisasi dan laporan terpisah untuk baris yang tidak valid).
+#[tauri::command]
+pub async fn enqueue_batch_downloads(
+    app: AppHandle,
+    payload: EnqueueBatchPayload,
+) -> EnqueueBatchResponse {
+    let queue = app.state::<DownloadQueueManager>();
+
+    if payload.output_dir.trim().is_empty() {
+        return EnqueueBatchResponse {
+            ok: false,
+            enqueued: Vec::new(),
+            skipped_duplicates: 0,
+            failures: Vec::new(),
+            queue: queue.snapshot(),
+            error_message: Some("Pilih folder tujuan unduhan terlebih dahulu.".to_string()),
+        };
+    }
+
+    if is_audio_preset(&payload.preset) {
+        let ffmpeg_installed = find_binary_in_path(FFMPEG_BINARY).is_some();
+        if let Err(err) = ensure_ffmpeg_for_audio(ffmpeg_installed) {
+            return EnqueueBatchResponse {
+                ok: false,
+                enqueued: Vec::new(),
+                skipped_duplicates: 0,
+                failures: Vec::new(),
+                queue: queue.snapshot(),
+                error_message: Some(err.user_message()),
+            };
+        }
+    }
+
+    let (items, skipped_duplicates, mut failures) = build_batch_item_payloads(&payload);
+    if items.is_empty() {
+        return EnqueueBatchResponse {
+            ok: false,
+            enqueued: Vec::new(),
+            skipped_duplicates,
+            failures,
+            queue: queue.snapshot(),
+            error_message: Some(
+                "Tidak ada tautan publik valid dari 7 platform yang dapat dimasukkan ke antrean."
+                    .to_string(),
+            ),
+        };
+    }
+
+    let sink = Arc::new(TauriQueueSink::new(app.clone()));
+    let mut enqueued = Vec::with_capacity(items.len());
+
+    for (line_number, item_payload) in items {
+        let url_for_error = item_payload.url.clone();
+        match prepare_enqueue_spec(&item_payload).and_then(|spec| queue.enqueue(spec, sink.clone()))
+        {
+            Ok(task) => enqueued.push(task),
+            Err(err) => failures.push(BatchEnqueueFailure {
+                line_number,
+                url: url_for_error,
+                message: err.user_message(),
+            }),
+        }
+    }
+
+    let ok = !enqueued.is_empty();
+    let error_message = if ok {
+        None
+    } else {
+        Some("Semua tautan gagal dimasukkan ke antrean. Periksa detail kesalahan di bawah.".to_string())
+    };
+
+    EnqueueBatchResponse {
+        ok,
+        enqueued,
+        skipped_duplicates,
+        failures,
+        queue: queue.snapshot(),
+        error_message,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +591,101 @@ mod tests {
         let parsed_clear: ClearFinishedTasksResponse =
             serde_json::from_str(&clear_json).expect("deserialize ClearFinishedTasksResponse");
         assert_eq!(parsed_clear, clear_resp);
+    }
+
+    #[test]
+    fn build_batch_item_payloads_deduplicates_normalizes_and_preserves_failures() {
+        let payload = EnqueueBatchPayload {
+            urls: vec![
+                "https://youtu.be/dQw4w9WgXcQ?si=abc".to_string(),
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+                "https://www.tiktok.com/@simpan/video/7345678901234567890".to_string(),
+                "https://unsupported.example/watch/1".to_string(),
+            ],
+            output_dir: "C:/Downloads".to_string(),
+            preset: DownloadQualityPreset::P720,
+            audio_quality: None,
+            embed_subtitles: false,
+            subtitle_lang: None,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+
+        let (items, duplicates, failures) = build_batch_item_payloads(&payload);
+        assert_eq!(items.len(), 2);
+        assert_eq!(duplicates, 1);
+        assert_eq!(failures.len(), 1);
+
+        assert_eq!(items[0].0, 1);
+        assert_eq!(items[0].1.platform, Some(Platform::YouTube));
+        assert_eq!(
+            items[0].1.url,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            items[0].1.title.as_deref(),
+            Some("YouTube • dQw4w9WgXcQ")
+        );
+
+        assert_eq!(items[1].0, 3);
+        assert_eq!(items[1].1.platform, Some(Platform::TikTok));
+        assert_eq!(failures[0].line_number, 4);
+
+        let batch_resp = EnqueueBatchResponse {
+            ok: true,
+            enqueued: Vec::new(),
+            skipped_duplicates: duplicates,
+            failures,
+            queue: QueueSnapshot {
+                tasks: Vec::new(),
+                max_concurrency: 2,
+                active_count: 0,
+                queued_count: 2,
+                completed_count: 0,
+                failed_count: 0,
+                cancelled_count: 0,
+            },
+            error_message: None,
+        };
+
+        let json = serde_json::to_string(&batch_resp).expect("serialize EnqueueBatchResponse");
+        assert!(json.contains("\"skippedDuplicates\":1"));
+        assert!(json.contains("\"lineNumber\":4"));
+
+        let parsed: EnqueueBatchResponse =
+            serde_json::from_str(&json).expect("deserialize EnqueueBatchResponse");
+        assert_eq!(parsed, batch_resp);
+    }
+
+    #[test]
+    fn default_batch_task_title_falls_back_when_content_id_is_missing_or_blank() {
+        use crate::core::models::MediaKind;
+
+        let base = ParsedPlatformUrl {
+            platform: Platform::Pinterest,
+            original_url: "https://pin.it/6AbCdEf99".to_string(),
+            normalized_url: "https://pin.it/6AbCdEf99".to_string(),
+            content_id: None,
+            kind_hint: MediaKind::Video,
+            is_short_link: true,
+            has_playlist: false,
+            playlist_id: None,
+        };
+        assert_eq!(default_batch_task_title(&base), "Media Publik Pinterest");
+
+        let blank_id = ParsedPlatformUrl {
+            content_id: Some("   \t  ".to_string()),
+            ..base.clone()
+        };
+        assert_eq!(default_batch_task_title(&blank_id), "Media Publik Pinterest");
+
+        let trimmed_id = ParsedPlatformUrl {
+            content_id: Some("  6AbCdEf99  ".to_string()),
+            ..base
+        };
+        assert_eq!(
+            default_batch_task_title(&trimmed_id),
+            "Pinterest • 6AbCdEf99"
+        );
     }
 }

@@ -2,12 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
+  BatchUrlParseReport,
   ClearFinishedTasksResponse,
   DependencyHealthReport,
   DownloadDirValidation,
   DownloadProgress,
   DownloadStatusEvent,
   DownloadTask,
+  EnqueueBatchPayload,
+  EnqueueBatchResponse,
   EnqueueDownloadResponse,
   FetchMediaInfoResponse,
   PingResponse,
@@ -51,6 +54,15 @@ export async function detectPlatform(
   url: string,
 ): Promise<PlatformDetectionResponse> {
   return invoke<PlatformDetectionResponse>("detect_platform", { url });
+}
+
+/**
+ * Mem-parsing, menormalisasi, dan mendeduplikasi beberapa URL sekaligus (per baris).
+ */
+export async function detectBatchPlatforms(
+  rawText: string,
+): Promise<BatchUrlParseReport> {
+  return invoke<BatchUrlParseReport>("detect_batch_platforms", { rawText });
 }
 
 /**
@@ -102,6 +114,15 @@ export async function enqueueDownload(
   payload: StartDownloadPayload,
 ): Promise<EnqueueDownloadResponse> {
   return invoke<EnqueueDownloadResponse>("enqueue_download", { payload });
+}
+
+/**
+ * Memasukkan beberapa tautan sekaligus (batch multi-baris) ke antrean async Rust.
+ */
+export async function enqueueBatchDownloads(
+  payload: EnqueueBatchPayload,
+): Promise<EnqueueBatchResponse> {
+  return invoke<EnqueueBatchResponse>("enqueue_batch_downloads", { payload });
 }
 
 /**

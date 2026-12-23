@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
+use crate::core::platform::{
+    detect_platform_url, parse_batch_urls, BatchUrlParseReport, ParsedPlatformUrl,
+};
 
 /// Respons terstruktur untuk Tauri IPC command `detect_platform`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +31,12 @@ pub fn detect_platform(url: String) -> PlatformDetectionResponse {
             message: Some(err.message()),
         },
     }
+}
+
+/// Tauri IPC command untuk mem-parsing & mendeduplikasi daftar URL multi-baris.
+#[tauri::command]
+pub fn detect_batch_platforms(raw_text: String) -> BatchUrlParseReport {
+    parse_batch_urls(&raw_text)
 }
 
 #[cfg(test)]
@@ -92,5 +100,25 @@ mod tests {
             Some("unsupported_path")
         );
         assert!(unsupported_path.message.is_some());
+    }
+
+    #[test]
+    fn detect_batch_platforms_command_serializes_camel_case_report() {
+        let report = detect_batch_platforms(
+            "https://youtu.be/dQw4w9WgXcQ\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\nhttps://pin.it/6AbCdEf99\nhttps://bad.example/x"
+                .to_string(),
+        );
+        assert_eq!(report.valid.len(), 2);
+        assert_eq!(report.duplicate_count, 1);
+        assert_eq!(report.invalid.len(), 1);
+
+        let json = serde_json::to_string(&report).expect("serialize BatchUrlParseReport");
+        assert!(json.contains("\"duplicateCount\":1"));
+        assert!(json.contains("\"totalNonEmptyLines\":4"));
+        assert!(json.contains("\"lineNumber\":1"));
+
+        let parsed: BatchUrlParseReport =
+            serde_json::from_str(&json).expect("deserialize BatchUrlParseReport");
+        assert_eq!(parsed, report);
     }
 }

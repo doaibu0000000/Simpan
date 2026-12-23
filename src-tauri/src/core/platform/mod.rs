@@ -6,6 +6,8 @@ pub mod tiktok;
 pub mod x;
 pub mod youtube;
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -92,6 +94,82 @@ pub fn detect_platform_url(raw: &str) -> Result<ParsedPlatformUrl, PlatformDetec
     }
 
     Err(PlatformDetectionError::UnsupportedPlatform { host })
+}
+
+/// Satu tautan valid yang berhasil dideteksi dari input batch multi-baris.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchParsedItem {
+    pub line_number: usize,
+    pub parsed: ParsedPlatformUrl,
+}
+
+/// Satu baris tidak valid atau tidak didukung dari input batch multi-baris.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchInvalidItem {
+    pub line_number: usize,
+    pub raw_url: String,
+    pub error_code: String,
+    pub message: String,
+}
+
+/// Laporan hasil parsing input batch multi-baris lengkap dengan deduplikasi URL ternormalisasi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUrlParseReport {
+    pub valid: Vec<BatchParsedItem>,
+    pub invalid: Vec<BatchInvalidItem>,
+    pub duplicate_count: usize,
+    pub total_non_empty_lines: usize,
+}
+
+/// Mem-parsing input teks multi-baris (1 tautan per baris), melewati baris kosong & komentar `#`,
+/// menormalisasi 7 platform yang didukung, dan menghilangkan duplikat berdasarkan `normalized_url`.
+pub fn parse_batch_urls(raw_text: &str) -> BatchUrlParseReport {
+    let mut valid = Vec::new();
+    let mut invalid = Vec::new();
+    let mut seen_normalized = HashSet::new();
+    let mut duplicate_count = 0usize;
+    let mut total_non_empty_lines = 0usize;
+
+    for (idx, raw_line) in raw_text.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        total_non_empty_lines += 1;
+        let line_number = idx + 1;
+
+        match detect_platform_url(trimmed) {
+            Ok(parsed) => {
+                if seen_normalized.insert(parsed.normalized_url.clone()) {
+                    valid.push(BatchParsedItem {
+                        line_number,
+                        parsed,
+                    });
+                } else {
+                    duplicate_count += 1;
+                }
+            }
+            Err(err) => {
+                invalid.push(BatchInvalidItem {
+                    line_number,
+                    raw_url: trimmed.to_string(),
+                    error_code: err.code().to_string(),
+                    message: err.message(),
+                });
+            }
+        }
+    }
+
+    BatchUrlParseReport {
+        valid,
+        invalid,
+        duplicate_count,
+        total_non_empty_lines,
+    }
 }
 
 /// Mengenali apakah host termasuk salah satu dari 7 platform target meskipun path-nya bukan konten.
@@ -256,5 +334,64 @@ mod tests {
                 platform: Platform::Instagram
             })
         );
+    }
+
+    #[test]
+    fn parse_batch_urls_normalizes_deduplicates_and_reports_invalid_lines() {
+        let input = concat!(
+            "# daftar unduhan publik\n",
+            "\n",
+            "https://youtu.be/dQw4w9WgXcQ?si=track123\n",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&feature=share\n",
+            "https://www.tiktok.com/@creator/video/7345678901234567890\n",
+            "https://example.com/not-supported\n",
+            "https://x.com/rustlang/status/1800000000000000000\n",
+            "bukan-tautan\n",
+        );
+
+        let report = parse_batch_urls(input);
+        assert_eq!(report.total_non_empty_lines, 6);
+        assert_eq!(report.valid.len(), 3);
+        assert_eq!(report.duplicate_count, 1);
+        assert_eq!(report.invalid.len(), 2);
+
+        assert_eq!(report.valid[0].line_number, 3);
+        assert_eq!(report.valid[0].parsed.platform, Platform::YouTube);
+        assert_eq!(report.valid[1].line_number, 5);
+        assert_eq!(report.valid[1].parsed.platform, Platform::TikTok);
+        assert_eq!(report.valid[2].line_number, 7);
+        assert_eq!(report.valid[2].parsed.platform, Platform::X);
+
+        assert_eq!(report.invalid[0].line_number, 6);
+        assert_eq!(report.invalid[0].error_code, "unsupported_platform");
+        assert_eq!(report.invalid[1].line_number, 8);
+        assert_eq!(report.invalid[1].error_code, "invalid_url");
+    }
+
+    #[test]
+    fn parse_batch_urls_handles_comments_blank_only_and_crlf_line_endings() {
+        let comments_only = "   \r\n# catatan batch\r\n\t# komentar berindentasi\r\n   \n";
+        let empty_report = parse_batch_urls(comments_only);
+        assert!(empty_report.valid.is_empty());
+        assert!(empty_report.invalid.is_empty());
+        assert_eq!(empty_report.duplicate_count, 0);
+        assert_eq!(empty_report.total_non_empty_lines, 0);
+
+        let crlf_input = concat!(
+            "# daftar Windows CRLF\r\n",
+            "  https://youtu.be/dQw4w9WgXcQ  \r\n",
+            "\r\n",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ\r\n",
+            "https://pin.it/6AbCdEf99\r\n",
+        );
+        let report = parse_batch_urls(crlf_input);
+        assert_eq!(report.total_non_empty_lines, 3);
+        assert_eq!(report.valid.len(), 2);
+        assert_eq!(report.duplicate_count, 1);
+        assert!(report.invalid.is_empty());
+        assert_eq!(report.valid[0].line_number, 2);
+        assert_eq!(report.valid[0].parsed.platform, Platform::YouTube);
+        assert_eq!(report.valid[1].line_number, 5);
+        assert_eq!(report.valid[1].parsed.platform, Platform::Pinterest);
     }
 }

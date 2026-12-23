@@ -1,4 +1,10 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type FormEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { detectPlatformInBrowser } from "../lib/platformFallback";
 import { detectPlatform, isTauriRuntime } from "../lib/tauri";
 import {
@@ -23,11 +29,21 @@ const PLATFORM_META_MAP = new Map<Platform, PlatformMeta>(
   PLATFORM_LIST.map((item) => [item.id, item]),
 );
 
+function hasMultipleNonEmptyLines(rawText: string): boolean {
+  const nonEmptyLines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
+  return nonEmptyLines.length >= 2;
+}
+
 export interface SmartUrlInputProps {
   /** Callback saat pengguna menekan "Periksa Media" pada tautan valid (siap untuk Fase 3). */
   onInspectMedia?: (parsed: ParsedPlatformUrl) => void;
   /** Callback opsional saat platform terdeteksi berubah (mis. untuk highlight daftar platform). */
   onDetectedPlatformChange?: (platform: Platform | null) => void;
+  /** Callback opsional saat pengguna menempel >=2 baris URL agar otomatis beralih ke mode Batch. */
+  onMultiLinePaste?: (rawText: string) => void;
   /** Status loading saat metadata media sedang diambil (digunakan oleh Fase 3). */
   isInspecting?: boolean;
 }
@@ -35,6 +51,7 @@ export interface SmartUrlInputProps {
 export function SmartUrlInput({
   onInspectMedia,
   onDetectedPlatformChange,
+  onMultiLinePaste,
   isInspecting = false,
 }: SmartUrlInputProps) {
   const [rawUrl, setRawUrl] = useState("");
@@ -127,6 +144,11 @@ export function SmartUrlInput({
         return;
       }
 
+      if (onMultiLinePaste && hasMultipleNonEmptyLines(text)) {
+        onMultiLinePaste(text);
+        return;
+      }
+
       setRawUrl(text);
       inputRef.current?.focus();
     } catch {
@@ -134,6 +156,15 @@ export function SmartUrlInput({
         "Izin baca clipboard ditolak oleh browser/sistem. Silakan tempel tautan secara manual dengan Ctrl+V.",
       );
       inputRef.current?.focus();
+    }
+  }
+
+  function handleInputPaste(event: ClipboardEvent<HTMLInputElement>) {
+    if (!onMultiLinePaste) return;
+    const pasted = event.clipboardData?.getData("text") ?? "";
+    if (hasMultipleNonEmptyLines(pasted)) {
+      event.preventDefault();
+      onMultiLinePaste(pasted.trim());
     }
   }
 
@@ -186,6 +217,7 @@ export function SmartUrlInput({
               setRawUrl(event.target.value);
               if (clipboardMessage) setClipboardMessage(null);
             }}
+            onPaste={handleInputPaste}
             onKeyDown={(event) => {
               if (event.key === "Escape" && hasInput) {
                 event.preventDefault();

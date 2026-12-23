@@ -3,6 +3,7 @@ import { useDownloadEvents } from "../../hooks";
 import {
   cancelDownloadTask,
   clearFinishedTasks,
+  enqueueBatchDownloads,
   fetchMediaInfo,
   getDefaultDownloadDir,
   isTauriRuntime,
@@ -28,14 +29,26 @@ import {
   ActiveDownloadCard,
   type ActiveDownloadItem,
 } from "../ActiveDownloadCard";
+import {
+  BatchUrlInput,
+  type BatchEnqueueSubmission,
+} from "../BatchUrlInput";
 import { FormatSelector, type FormatSelection } from "../FormatSelector";
-import { AlertTriangleIcon, CloseIcon, FolderIcon } from "../Icons";
+import {
+  AlertTriangleIcon,
+  CheckCircleIcon,
+  CloseIcon,
+  FolderIcon,
+  LinkIcon,
+  ListPlusIcon,
+} from "../Icons";
 import { InspectErrorAlert } from "../InspectErrorAlert";
 import { MediaPreviewCard } from "../MediaPreviewCard";
 import { MediaPreviewSkeleton } from "../MediaPreviewSkeleton";
 import { SmartUrlInput } from "../SmartUrlInput";
 
 type IpcTone = "idle" | "success" | "warning";
+type UrlInputMode = "single" | "batch";
 
 const BROWSER_PREVIEW_DIR = "~/Downloads/Simpan";
 
@@ -231,6 +244,14 @@ export function DownloadView() {
   const [ipcStatus, setIpcStatus] = useState<string>("Belum diuji");
   const [ipcTone, setIpcTone] = useState<IpcTone>("idle");
   const [loading, setLoading] = useState(false);
+
+  const [inputMode, setInputMode] = useState<UrlInputMode>("single");
+  const [batchRawText, setBatchRawText] = useState<string>("");
+  const [batchDetectedPlatforms, setBatchDetectedPlatforms] = useState<
+    Platform[]
+  >([]);
+  const [isSubmittingBatch, setIsSubmittingBatch] = useState<boolean>(false);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
 
   const [detectedPlatform, setDetectedPlatform] = useState<Platform | null>(
     null,
@@ -785,6 +806,7 @@ export function DownloadView() {
       setDirError(null);
       setDirHint(null);
       setQueueActionError(null);
+      setBatchNotice(null);
 
       if (!isTauriRuntime()) {
         startBrowserPreviewDownload(
@@ -803,6 +825,164 @@ export function DownloadView() {
       outputDir,
       startBrowserPreviewDownload,
     ],
+  );
+
+  const handleMultiLinePaste = useCallback((rawText: string) => {
+    setBatchRawText(rawText);
+    setInputMode("batch");
+    inspectSeqRef.current += 1;
+    setIsInspecting(false);
+    setInspectedMedia(null);
+    setQualityPresets([]);
+    setInspectError(null);
+    setDetectedPlatform(null);
+    setBatchNotice(
+      "Terdeteksi beberapa tautan sekaligus — otomatis dialihkan ke mode Batch (Multi-URL).",
+    );
+  }, []);
+
+  const handleStartBatchDownload = useCallback(
+    async (submission: BatchEnqueueSubmission) => {
+      if (submission.validItems.length === 0) return;
+
+      setDirError(null);
+      setDirHint(null);
+      setQueueActionError(null);
+      setBatchNotice(null);
+
+      if (!isTauriRuntime()) {
+        const previewDir = outputDir || BROWSER_PREVIEW_DIR;
+        for (const item of submission.validItems) {
+          const sample = buildBrowserPreviewSample(item.parsed);
+          const selection: FormatSelection = {
+            mode: submission.mode,
+            preset: submission.preset,
+            label: submission.presetLabel,
+            extension: submission.extension,
+            estimatedFilesizeBytes:
+              submission.mode === "audio" ? 3_400_000 : 18_600_000,
+          };
+          startBrowserPreviewDownload(sample.media, selection, previewDir);
+        }
+
+        const extraNotes: string[] = [];
+        if (submission.duplicateCount > 0) {
+          extraNotes.push(`${submission.duplicateCount} duplikat dilewati`);
+        }
+        if (submission.invalidItems.length > 0) {
+          extraNotes.push(`${submission.invalidItems.length} baris tidak valid dilewati`);
+        }
+        const suffix = extraNotes.length > 0 ? ` (${extraNotes.join(", ")})` : "";
+        setBatchNotice(
+          `${submission.validItems.length} tautan dimasukkan ke simulasi antrean${suffix}.`,
+        );
+        setBatchRawText("");
+        setBatchDetectedPlatforms([]);
+        return;
+      }
+
+      setIsSubmittingBatch(true);
+      try {
+        let targetDir = outputDir.trim();
+        if (!targetDir) {
+          targetDir = (await getDefaultDownloadDir()).trim();
+          setOutputDir(targetDir);
+        }
+
+        if (!targetDir) {
+          setDirError("Pilih folder tujuan unduhan terlebih dahulu.");
+          return;
+        }
+
+        const validation = await validateDownloadDir(targetDir);
+        if (!validation.valid || !validation.writable) {
+          setDirError(
+            validation.message ??
+              "Folder tujuan tidak valid atau tidak dapat ditulisi.",
+          );
+          return;
+        }
+
+        const resolvedDir = validation.normalizedPath ?? targetDir;
+        if (resolvedDir !== outputDir) {
+          setOutputDir(resolvedDir);
+        }
+
+        const response = await enqueueBatchDownloads({
+          urls: submission.validItems.map((item) => item.parsed.normalizedUrl),
+          outputDir: resolvedDir,
+          preset: submission.preset,
+        });
+
+        if (response.enqueued.length > 0) {
+          const newItems: ActiveDownloadItem[] = response.enqueued.map((task) => {
+            const buffered = earlyEventsRef.current.get(task.id);
+            earlyEventsRef.current.delete(task.id);
+
+            let created: ActiveDownloadItem = {
+              taskId: task.id,
+              title: task.title ?? task.request.url,
+              platform: task.request.platform,
+              presetLabel: submission.presetLabel,
+              extension: submission.extension,
+              outputDir: task.request.outputDir,
+              outputPath: task.outputPath,
+              status: task.status,
+              progress: buffered?.progress ?? task.progress,
+              postprocessor: null,
+              errorMessage: task.errorMessage,
+              isSimulatedPreview: false,
+            };
+
+            if (buffered?.progress && created.status === "queued") {
+              created = { ...created, status: "downloading" };
+            }
+            if (buffered?.statusEvent) {
+              created = applyStatusEventToItem(created, buffered.statusEvent);
+            }
+            return created;
+          });
+
+          const newIds = new Set(newItems.map((item) => item.taskId));
+          setActiveDownloads((prev) => [
+            ...newItems.reverse(),
+            ...prev.filter((item) => !newIds.has(item.taskId)),
+          ]);
+
+          const extraNotes: string[] = [];
+          const totalDuplicates =
+            submission.duplicateCount + response.skippedDuplicates;
+          if (totalDuplicates > 0) {
+            extraNotes.push(`${totalDuplicates} duplikat dilewati`);
+          }
+          const totalFailed =
+            submission.invalidItems.length + response.failures.length;
+          if (totalFailed > 0) {
+            extraNotes.push(`${totalFailed} baris dilewati`);
+          }
+          const suffix = extraNotes.length > 0 ? ` (${extraNotes.join(", ")})` : "";
+          setBatchNotice(
+            `${response.enqueued.length} tautan dimasukkan ke antrean unduhan${suffix}.`,
+          );
+          setBatchRawText("");
+          setBatchDetectedPlatforms([]);
+        } else {
+          setQueueActionError(
+            response.errorMessage ??
+              "Gagal memasukkan daftar tautan batch ke antrean.",
+          );
+        }
+      } catch (err) {
+        setQueueActionError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan tak terduga saat memproses unduhan batch.",
+        );
+      } finally {
+        setIsSubmittingBatch(false);
+      }
+    },
+    [outputDir, startBrowserPreviewDownload],
   );
 
   const setTaskActionPending = useCallback(
@@ -1098,20 +1278,94 @@ export function DownloadView() {
     <div className="view-stack">
       <section className="card hero-card">
         <div className="hero-card-header">
-          <span className="eyebrow">Tauri v2 • Rust + React • yt-dlp + FFmpeg</span>
-          <h2>Mulai Unduhan Baru</h2>
+          <div className="hero-card-top-row">
+            <span className="eyebrow">Tauri v2 • Rust + React • yt-dlp + FFmpeg</span>
+
+            <div
+              className="url-mode-switch"
+              role="tablist"
+              aria-label="Mode input tautan"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inputMode === "single"}
+                className={`url-mode-tab${inputMode === "single" ? " is-active" : ""}`}
+                onClick={() => {
+                  setInputMode("single");
+                  setBatchNotice(null);
+                }}
+              >
+                <LinkIcon className="btn-icon-sm" />
+                <span>Tautan Tunggal</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inputMode === "batch"}
+                className={`url-mode-tab${inputMode === "batch" ? " is-active" : ""}`}
+                onClick={() => {
+                  setInputMode("batch");
+                  setBatchNotice(null);
+                }}
+              >
+                <ListPlusIcon className="btn-icon-sm" />
+                <span>Batch (Multi-URL)</span>
+              </button>
+            </div>
+          </div>
+
+          <h2>
+            {inputMode === "single"
+              ? "Mulai Unduhan Baru"
+              : "Unduhan Batch Multi-URL"}
+          </h2>
           <p className="muted">
-            Tempel tautan video atau audio publik (non-DRM) dari salah satu dari 7
-            platform yang didukung. Simpan otomatis mengenali platform dan
-            menormalisasi tautan secara real-time.
+            {inputMode === "single"
+              ? "Tempel tautan video atau audio publik (non-DRM) dari salah satu dari 7 platform yang didukung. Tempel beberapa baris sekaligus untuk otomatis beralih ke mode Batch."
+              : "Tempel beberapa tautan publik sekaligus (satu tautan per baris). Simpan otomatis memvalidasi, mendeduplikasi, dan memprosesnya melalui antrean paralel."}
           </p>
         </div>
 
-        <SmartUrlInput
-          isInspecting={isInspecting}
-          onDetectedPlatformChange={handleDetectedPlatformChange}
-          onInspectMedia={handleInspectMedia}
-        />
+        {inputMode === "single" ? (
+          <SmartUrlInput
+            isInspecting={isInspecting}
+            onDetectedPlatformChange={handleDetectedPlatformChange}
+            onInspectMedia={handleInspectMedia}
+            onMultiLinePaste={handleMultiLinePaste}
+          />
+        ) : (
+          <BatchUrlInput
+            value={batchRawText}
+            onChange={(nextValue) => {
+              setBatchRawText(nextValue);
+              if (batchNotice) setBatchNotice(null);
+            }}
+            onSubmitBatch={(submission) => {
+              void handleStartBatchDownload(submission);
+            }}
+            onDetectedPlatformsChange={setBatchDetectedPlatforms}
+            isSubmitting={isSubmittingBatch}
+            isDesktopRuntime={isDesktopRuntime}
+          />
+        )}
+
+        {batchNotice ? (
+          <div className="batch-notice-banner" role="status">
+            <div className="batch-notice-copy">
+              <CheckCircleIcon className="btn-icon-sm" />
+              <span>{batchNotice}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn active-dl-dismiss-btn"
+              onClick={() => setBatchNotice(null)}
+              aria-label="Tutup pemberitahuan batch"
+            >
+              <CloseIcon className="btn-icon-sm" />
+            </button>
+          </div>
+        ) : null}
 
         <div className="download-dir-bar" aria-label="Folder tujuan unduhan">
           <div className="download-dir-info">
@@ -1157,13 +1411,13 @@ export function DownloadView() {
         ) : null}
       </section>
 
-      {isInspecting ? (
+      {inputMode === "single" && isInspecting ? (
         <MediaPreviewSkeleton
           platform={lastInspectedUrl?.platform ?? detectedPlatform}
         />
       ) : null}
 
-      {inspectError && !isInspecting ? (
+      {inputMode === "single" && inspectError && !isInspecting ? (
         <InspectErrorAlert
           error={inspectError}
           url={lastInspectedUrl?.normalizedUrl}
@@ -1173,7 +1427,7 @@ export function DownloadView() {
         />
       ) : null}
 
-      {inspectedMedia && !isInspecting ? (
+      {inputMode === "single" && inspectedMedia && !isInspecting ? (
         <MediaPreviewCard
           media={inspectedMedia}
           presets={qualityPresets}
@@ -1274,7 +1528,10 @@ export function DownloadView() {
 
         <div className="platform-grid">
           {PLATFORM_LIST.map((platform) => {
-            const isHighlighted = detectedPlatform === platform.id;
+            const isHighlighted =
+              inputMode === "single"
+                ? detectedPlatform === platform.id
+                : batchDetectedPlatforms.includes(platform.id);
             return (
               <span
                 key={platform.id}
