@@ -184,6 +184,32 @@ export interface FetchMediaInfoResponse {
   error: MediaFetchErrorPayload | null;
 }
 
+export interface DownloadStatusEvent {
+  taskId: string;
+  status: DownloadStatus;
+  outputPath: string | null;
+  errorMessage: string | null;
+  postprocessor: string | null;
+}
+
+export interface StartDownloadPayload {
+  url: string;
+  outputDir: string;
+  preset: DownloadQualityPreset;
+  customFilenameStem?: string | null;
+  embedSubtitles?: boolean;
+  subtitleLang?: string | null;
+  embedMetadata?: boolean;
+  embedThumbnail?: boolean;
+}
+
+export interface StartDownloadResponse {
+  ok: boolean;
+  taskId: string | null;
+  status: DownloadStatus;
+  errorMessage: string | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;

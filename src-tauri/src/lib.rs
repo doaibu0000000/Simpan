@@ -9,7 +9,8 @@ pub fn run() {
             commands::ping,
             commands::dependencies::check_dependencies,
             commands::platform::detect_platform,
-            commands::media::fetch_media_info
+            commands::media::fetch_media_info,
+            commands::download::start_download
         ])
         .run(tauri::generate_context!())
         .expect("error while running Simpan Tauri application");
