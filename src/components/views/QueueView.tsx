@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useDownloadEvents } from "../../hooks";
 import {
   cancelDownloadTask,
@@ -332,6 +339,7 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const simTimersRef = useRef<Map<string, number>>(new Map());
+  const concurrencyBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const clearAllSimTimers = useCallback(() => {
     for (const timerId of simTimersRef.current.values()) {
@@ -806,22 +814,33 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
           window.clearInterval(timerId);
           simTimersRef.current.delete(taskId);
         }
-        setSnapshot((prev) => {
-          const nextTasks = prev.tasks.filter((task) => task.id !== taskId);
-          return recalculateSnapshot(nextTasks, prev.maxConcurrency);
-        });
-        return;
-      }
+      setSnapshot((prev) => {
+        const nextTasks = prev.tasks.filter((task) => task.id !== taskId);
+        return recalculateSnapshot(nextTasks, prev.maxConcurrency);
+      });
+      setPostprocessorMap((prev) => {
+        if (!(taskId in prev)) return prev;
+        const { [taskId]: _removed, ...rest } = prev;
+        return rest;
+      });
+      return;
+    }
 
-      setTaskPending(taskId, true);
-      try {
-        const response = await removeDownloadTask(taskId);
-        setSnapshot(response.queue);
-        if (!response.ok) {
-          setActionError(
-            response.errorMessage ?? "Gagal menghapus tugas dari antrean.",
-          );
-        }
+    setTaskPending(taskId, true);
+    try {
+      const response = await removeDownloadTask(taskId);
+      setSnapshot(response.queue);
+      if (response.ok) {
+        setPostprocessorMap((prev) => {
+          if (!(taskId in prev)) return prev;
+          const { [taskId]: _removed, ...rest } = prev;
+          return rest;
+        });
+      } else {
+        setActionError(
+          response.errorMessage ?? "Gagal menghapus tugas dari antrean.",
+        );
+      }
       } catch (err) {
         setActionError(
           err instanceof Error
@@ -839,10 +858,12 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
     setActionError(null);
 
     if (!isDesktopRuntime) {
+      const removedIds = new Set<string>();
       setSnapshot((prev) => {
         const remaining: DownloadTask[] = [];
         for (const task of prev.tasks) {
           if (isTerminalStatus(task.status)) {
+            removedIds.add(task.id);
             const timerId = simTimersRef.current.get(task.id);
             if (timerId != null) {
               window.clearInterval(timerId);
@@ -854,6 +875,15 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
         }
         return recalculateSnapshot(remaining, prev.maxConcurrency);
       });
+      if (removedIds.size > 0) {
+        setPostprocessorMap((prev) => {
+          const next: Record<string, string> = {};
+          for (const [key, value] of Object.entries(prev)) {
+            if (!removedIds.has(key)) next[key] = value;
+          }
+          return next;
+        });
+      }
       return;
     }
 
@@ -861,6 +891,14 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
     try {
       const response = await clearFinishedTasks();
       setSnapshot(response.queue);
+      const remainingIds = new Set(response.queue.tasks.map((task) => task.id));
+      setPostprocessorMap((prev) => {
+        const next: Record<string, string> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          if (remainingIds.has(key)) next[key] = value;
+        }
+        return next;
+      });
     } catch (err) {
       setActionError(
         err instanceof Error
@@ -871,6 +909,33 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
       setIsClearingFinished(false);
     }
   }, [isDesktopRuntime]);
+
+  const handleConcurrencyKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+      if (isUpdatingConcurrency) return;
+      let nextIndex: number | null = null;
+
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+        nextIndex = (currentIndex + 1) % CONCURRENCY_OPTIONS.length;
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+        nextIndex =
+          (currentIndex - 1 + CONCURRENCY_OPTIONS.length) %
+          CONCURRENCY_OPTIONS.length;
+      } else if (event.key === "Home") {
+        nextIndex = 0;
+      } else if (event.key === "End") {
+        nextIndex = CONCURRENCY_OPTIONS.length - 1;
+      }
+
+      if (nextIndex !== null) {
+        event.preventDefault();
+        const nextLimit = CONCURRENCY_OPTIONS[nextIndex];
+        concurrencyBtnRefs.current[nextIndex]?.focus();
+        void handleChangeConcurrency(nextLimit);
+      }
+    },
+    [handleChangeConcurrency, isUpdatingConcurrency],
+  );
 
   const handleResetBrowserPreview = useCallback(() => {
     clearAllSimTimers();
@@ -1020,16 +1085,21 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
             role="radiogroup"
             aria-label="Pilih jumlah unduhan paralel maksimum"
           >
-            {CONCURRENCY_OPTIONS.map((limit) => {
+            {CONCURRENCY_OPTIONS.map((limit, index) => {
               const isSelected = snapshot.maxConcurrency === limit;
               return (
                 <button
                   key={limit}
+                  ref={(el) => {
+                    concurrencyBtnRefs.current[index] = el;
+                  }}
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
+                  tabIndex={isSelected ? 0 : -1}
                   className={`queue-concurrency-pill${isSelected ? " is-selected" : ""}`}
                   onClick={() => void handleChangeConcurrency(limit)}
+                  onKeyDown={(event) => handleConcurrencyKeyDown(event, index)}
                   disabled={isUpdatingConcurrency}
                 >
                   {limit}
