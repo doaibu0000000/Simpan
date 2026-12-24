@@ -75,13 +75,18 @@ function presetKey(preset: DownloadQualityPreset): string {
   return preset.type === "custom" ? `custom:${preset.formatId}` : preset.type;
 }
 
-function buildFallbackPresets(mode: FormatSelectionMode): QualityPresetOption[] {
+function buildFallbackPresets(
+  mode: FormatSelectionMode,
+  isTikTok: boolean,
+): QualityPresetOption[] {
   if (mode === "audio") {
     return [
       {
         preset: { type: "audio_m4a" },
-        label: "Audio M4A",
-        description: "Ekstrak audio saja ke format M4A (AAC)",
+        label: isTikTok ? "Sound TikTok M4A" : "Audio M4A",
+        description: isTikTok
+          ? "Ekstrak sound publik TikTok ke M4A (AAC) dengan metadata & cover"
+          : "Ekstrak audio saja ke format M4A (AAC)",
         resolution: null,
         extension: "m4a",
         isAudioOnly: true,
@@ -90,8 +95,10 @@ function buildFallbackPresets(mode: FormatSelectionMode): QualityPresetOption[] 
       },
       {
         preset: { type: "audio_mp3" },
-        label: "Audio MP3",
-        description: "Ekstrak audio saja ke format MP3 via FFmpeg",
+        label: isTikTok ? "Sound TikTok MP3" : "Audio MP3",
+        description: isTikTok
+          ? "Ekstrak sound publik TikTok ke MP3 dengan metadata & penamaan rapi"
+          : "Ekstrak audio saja ke format MP3 via FFmpeg",
         resolution: null,
         extension: "mp3",
         isAudioOnly: true,
@@ -104,8 +111,10 @@ function buildFallbackPresets(mode: FormatSelectionMode): QualityPresetOption[] 
   return [
     {
       preset: { type: "best" },
-      label: "Kualitas Terbaik",
-      description: "Otomatis memilih video & audio kualitas tertinggi",
+      label: isTikTok ? "Terbaik Vertikal TikTok" : "Kualitas Terbaik",
+      description: isTikTok
+        ? "Video vertikal TikTok kualitas tertinggi (MP4 H.264)"
+        : "Otomatis memilih video & audio kualitas tertinggi",
       resolution: null,
       extension: "mp4",
       isAudioOnly: false,
@@ -122,15 +131,17 @@ export function FormatSelector({
   confirmLabel = "Mulai Unduhan",
   onConfirmSelection,
 }: FormatSelectorProps) {
+  const isTikTok = media.platform === "tiktok";
+
   const videoPresets = useMemo(() => {
     const filtered = presets.filter((item) => !item.isAudioOnly);
-    return filtered.length > 0 ? filtered : buildFallbackPresets("video");
-  }, [presets]);
+    return filtered.length > 0 ? filtered : buildFallbackPresets("video", isTikTok);
+  }, [presets, isTikTok]);
 
   const audioPresets = useMemo(() => {
     const filtered = presets.filter((item) => item.isAudioOnly);
-    return filtered.length > 0 ? filtered : buildFallbackPresets("audio");
-  }, [presets]);
+    return filtered.length > 0 ? filtered : buildFallbackPresets("audio", isTikTok);
+  }, [presets, isTikTok]);
 
   const videoFormats = useMemo(
     () => media.formats.filter((item) => !item.isAudioOnly),
@@ -296,9 +307,22 @@ export function FormatSelector({
     <div className="format-selector" aria-label="Pemilih kualitas dan format unduhan">
       <div className="format-selector-header">
         <div>
-          <h4 className="format-selector-title">Pilih Kualitas &amp; Format</h4>
+          <div className="format-selector-title-row">
+            <h4 className="format-selector-title">Pilih Kualitas &amp; Format</h4>
+            {isTikTok ? (
+              <span className="format-platform-hint-chip">
+                {mode === "audio"
+                  ? "Sound Publik TikTok • Penamaan Rapi"
+                  : "Vertikal 9:16 • MP4 H.264"}
+              </span>
+            ) : null}
+          </div>
           <p className="format-selector-sub">
-            Pilih mode Video (MP4/WebM) atau Audio Saja (MP3/M4A) sebelum mengunduh.
+            {isTikTok
+              ? mode === "audio"
+                ? "Ekstrak sound publik TikTok ke MP3/M4A lengkap dengan metadata kreator dan nama file rapi."
+                : "Preset dioptimalkan untuk rasio vertikal TikTok (9:16) agar tetap tajam dalam MP4 H.264."
+              : "Pilih mode Video (MP4/WebM) atau Audio Saja (MP3/M4A) sebelum mengunduh."}
           </p>
         </div>
 

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
 use crate::core::engine::formats::{
-    build_quality_presets, normalize_media_info, QualityPresetOption,
+    build_quality_presets_for_platform, normalize_media_info, QualityPresetOption,
 };
 use crate::core::engine::metadata::{fetch_raw_metadata_with_binary, DEFAULT_METADATA_TIMEOUT};
 use crate::core::engine::playlist::{
@@ -95,7 +95,7 @@ pub async fn fetch_media_info_with_binary(
     match fetch_raw_metadata_with_binary(binary, &parsed_url.normalized_url, timeout).await {
         Ok(raw_meta) => {
             let media = normalize_media_info(&raw_meta, &parsed_url);
-            let presets = build_quality_presets(&media.formats);
+            let presets = build_quality_presets_for_platform(&media.formats, media.platform);
 
             FetchMediaInfoResponse {
                 ok: true,

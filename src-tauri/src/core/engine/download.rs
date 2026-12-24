@@ -4,7 +4,13 @@ use crate::core::engine::audio::{
     audio_options_for_preset, build_audio_extraction_args, is_audio_preset, AudioQuality,
 };
 use crate::core::engine::EngineError;
-use crate::core::models::{DownloadQualityPreset, DownloadRequest, SubtitleDownloadMode};
+use crate::core::models::{
+    DownloadQualityPreset, DownloadRequest, Platform, SubtitleDownloadMode,
+};
+use crate::core::platform::tiktok::{
+    build_tiktok_filename_stem, build_tiktok_video_format_selector, extract_tiktok_handle,
+    TIKTOK_SOUND_OUTPUT_TEMPLATE, TIKTOK_VIDEO_OUTPUT_TEMPLATE, TIKTOK_VIDEO_SORT_SPEC,
+};
 use crate::core::platform::detect_platform_url;
 
 /// Prefiks baris progress terstruktur yang dipancarkan `yt-dlp` (diparsing oleh PR #20).
@@ -195,10 +201,26 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         });
     }
 
+    let is_tiktok = parsed_url.platform == Platform::TikTok;
+    let is_audio = is_audio_preset(&options.preset);
+
     let output_template = match options.custom_filename_stem.as_deref() {
         Some(stem) if !stem.trim().is_empty() => {
-            format!("{}.%(ext)s", sanitize_filename_stem(stem))
+            let effective_stem = if is_tiktok {
+                let handle = extract_tiktok_handle(&parsed_url.normalized_url);
+                build_tiktok_filename_stem(
+                    Some(stem),
+                    handle.as_deref(),
+                    parsed_url.content_id.as_deref(),
+                    is_audio,
+                )
+            } else {
+                stem.to_string()
+            };
+            format!("{}.%(ext)s", sanitize_filename_stem(&effective_stem))
         }
+        _ if is_tiktok && is_audio => TIKTOK_SOUND_OUTPUT_TEMPLATE.to_string(),
+        _ if is_tiktok => TIKTOK_VIDEO_OUTPUT_TEMPLATE.to_string(),
         _ => DEFAULT_OUTPUT_TEMPLATE.to_string(),
     };
 
@@ -241,7 +263,7 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
     if let Some(audio_opts) = audio_mode {
         args.extend(build_audio_extraction_args(&audio_opts));
     } else {
-        append_video_format_args(&mut args, &options.preset)?;
+        append_video_format_args(&mut args, &options.preset, parsed_url.platform)?;
 
         let effective_sub_mode = options.effective_subtitle_mode();
         if effective_sub_mode != SubtitleDownloadMode::None {
@@ -292,7 +314,22 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
 fn append_video_format_args(
     args: &mut Vec<String>,
     preset: &DownloadQualityPreset,
+    platform: Platform,
 ) -> Result<(), EngineError> {
+    if platform == Platform::TikTok {
+        if let Some(tiktok_selector) = build_tiktok_video_format_selector(preset) {
+            args.extend([
+                "-f".to_string(),
+                tiktok_selector,
+                "-S".to_string(),
+                TIKTOK_VIDEO_SORT_SPEC.to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+            ]);
+            return Ok(());
+        }
+    }
+
     match preset {
         DownloadQualityPreset::Best => {
             args.extend([
@@ -504,11 +541,51 @@ mod tests {
 
         let opts = DownloadCommandOptions::from(&req);
         let args = build_download_args(&opts).expect("build args from DownloadRequest");
-        assert!(args.contains(&"bv*[height<=720]+ba/b[height<=720]/b".to_string()));
+        assert!(args.contains(
+            &"bv*[width<=720]+ba/bv*[height<=720]+ba/b[width<=720]/b[height<=720]/b".to_string()
+        ));
+        assert!(args.contains(&"-S".to_string()));
+        assert!(args.contains(&TIKTOK_VIDEO_SORT_SPEC.to_string()));
+        assert!(args.contains(&TIKTOK_VIDEO_OUTPUT_TEMPLATE.to_string()));
         assert_eq!(
             args.last().map(String::as_str),
             Some("https://www.tiktok.com/@creator/video/7345678901234567890")
         );
+    }
+
+    #[test]
+    fn build_download_args_refines_tiktok_vertical_video_and_sound_naming() {
+        let mut video_opts = base_options(DownloadQualityPreset::P1080);
+        video_opts.url = "https://www.tiktok.com/@kreator.id/video/7345678901234567890".to_string();
+        video_opts.custom_filename_stem = Some("Vibe Senja Bandung #fyp #viral".to_string());
+
+        let video_args = build_download_args(&video_opts).expect("build TikTok vertical video args");
+        assert!(video_args.contains(
+            &"bv*[width<=1080]+ba/bv*[height<=1080]+ba/b[width<=1080]/b[height<=1080]/b".to_string()
+        ));
+        assert!(video_args.contains(&TIKTOK_VIDEO_SORT_SPEC.to_string()));
+        assert!(video_args.contains(&"@kreator.id - Vibe Senja Bandung.%(ext)s".to_string()));
+
+        // Ekstraksi sound publik TikTok dengan custom stem mendapat penamaan rapi `(Sound TikTok)`
+        let mut sound_opts = base_options(DownloadQualityPreset::AudioMp3);
+        sound_opts.url = "https://www.tiktok.com/@kreator.id/video/7345678901234567890".to_string();
+        sound_opts.custom_filename_stem = Some("Gitar Akustik Pagi #fyp".to_string());
+        sound_opts.embed_metadata = true;
+        sound_opts.embed_thumbnail = true;
+
+        let sound_args = build_download_args(&sound_opts).expect("build TikTok sound args");
+        assert!(sound_args.contains(&"--audio-format".to_string()));
+        assert!(sound_args.contains(&"mp3".to_string()));
+        assert!(sound_args
+            .contains(&"@kreator.id - Gitar Akustik Pagi (Sound TikTok).%(ext)s".to_string()));
+        assert!(!sound_args.contains(&TIKTOK_VIDEO_SORT_SPEC.to_string()));
+
+        // Ekstraksi sound TikTok tanpa custom stem memakai template TIKTOK_SOUND_OUTPUT_TEMPLATE
+        let mut default_sound_opts = base_options(DownloadQualityPreset::AudioM4a);
+        default_sound_opts.url = "https://vm.tiktok.com/ZM8abc123/".to_string();
+        let default_sound_args =
+            build_download_args(&default_sound_opts).expect("build default TikTok sound args");
+        assert!(default_sound_args.contains(&TIKTOK_SOUND_OUTPUT_TEMPLATE.to_string()));
     }
 
     #[test]

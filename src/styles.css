@@ -4117,3 +4117,26 @@ code {
     width: 100%;
   }
 }
+
+/* ==========================================================================
+   PR #33: TikTok Vertical Video & Public Sound Hint Chip
+   ========================================================================== */
+
+.format-selector-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.format-platform-hint-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 680;
+}
