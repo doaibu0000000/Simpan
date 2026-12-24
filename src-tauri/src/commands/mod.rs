@@ -11,7 +11,10 @@ pub use filesystem::{
     get_default_download_dir, open_downloaded_file, reveal_in_folder, validate_download_dir,
     DownloadDirValidation, OpenActionResponse,
 };
-pub use media::{fetch_media_info, FetchMediaInfoResponse, MediaFetchErrorPayload};
+pub use media::{
+    fetch_media_info, fetch_playlist_info, FetchMediaInfoResponse, FetchPlaylistInfoResponse,
+    MediaFetchErrorPayload,
+};
 pub use platform::{detect_batch_platforms, detect_platform, PlatformDetectionResponse};
 pub use queue::{
     cancel_download_task, clear_finished_tasks, enqueue_batch_downloads, enqueue_download,

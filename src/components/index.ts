@@ -35,6 +35,11 @@ export {
   MediaPreviewSkeleton,
   type MediaPreviewSkeletonProps,
 } from "./MediaPreviewSkeleton";
+export {
+  PlaylistPicker,
+  type PlaylistDownloadSubmission,
+  type PlaylistPickerProps,
+} from "./PlaylistPicker";
 export { Sidebar, type SidebarProps } from "./Sidebar";
 export { SmartUrlInput, type SmartUrlInputProps } from "./SmartUrlInput";
 export { ThemeToggle, type ThemeToggleProps } from "./ThemeToggle";

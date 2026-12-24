@@ -234,6 +234,34 @@ export interface FetchMediaInfoResponse {
   error: MediaFetchErrorPayload | null;
 }
 
+export interface PlaylistEntry {
+  id: string;
+  title: string;
+  url: string;
+  uploader: string | null;
+  durationSeconds: number | null;
+  thumbnailUrl: string | null;
+  index: number;
+  isAvailable: boolean;
+}
+
+export interface PlaylistInfo {
+  id: string;
+  title: string;
+  url: string;
+  uploader: string | null;
+  totalCount: number;
+  availableCount: number;
+  entries: PlaylistEntry[];
+}
+
+export interface FetchPlaylistInfoResponse {
+  ok: boolean;
+  playlist: PlaylistInfo | null;
+  parsedUrl: ParsedPlatformUrl | null;
+  error: MediaFetchErrorPayload | null;
+}
+
 export interface DownloadStatusEvent {
   taskId: string;
   status: DownloadStatus;

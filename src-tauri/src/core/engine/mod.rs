@@ -2,6 +2,7 @@ pub mod audio;
 pub mod download;
 pub mod formats;
 pub mod metadata;
+pub mod playlist;
 pub mod progress;
 pub mod runner;
 

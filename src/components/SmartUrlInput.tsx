@@ -42,6 +42,8 @@ export interface SmartUrlInputProps {
   onInspectMedia?: (parsed: ParsedPlatformUrl) => void;
   /** Callback opsional saat platform terdeteksi berubah (mis. untuk highlight daftar platform). */
   onDetectedPlatformChange?: (platform: Platform | null) => void;
+  /** Callback opsional saat hasil parsing URL lengkap berubah (mis. mendeteksi parameter playlist). */
+  onDetectedParsedChange?: (parsed: ParsedPlatformUrl | null) => void;
   /** Callback opsional saat pengguna menempel >=2 baris URL agar otomatis beralih ke mode Batch. */
   onMultiLinePaste?: (rawText: string) => void;
   /** Status loading saat metadata media sedang diambil (digunakan oleh Fase 3). */
@@ -51,6 +53,7 @@ export interface SmartUrlInputProps {
 export function SmartUrlInput({
   onInspectMedia,
   onDetectedPlatformChange,
+  onDetectedParsedChange,
   onMultiLinePaste,
   isInspecting = false,
 }: SmartUrlInputProps) {
@@ -72,6 +75,7 @@ export function SmartUrlInput({
       setIsDetecting(false);
       setUsedFallback(false);
       onDetectedPlatformChange?.(null);
+      onDetectedParsedChange?.(null);
       return;
     }
 
@@ -84,19 +88,20 @@ export function SmartUrlInput({
           if (requestSeq !== requestSeqRef.current) return;
           setDetection(response);
           setUsedFallback(false);
-          onDetectedPlatformChange?.(
-            response.supported && response.parsed ? response.parsed.platform : null,
-          );
+          const resolved = response.supported && response.parsed ? response.parsed : null;
+          onDetectedPlatformChange?.(resolved ? resolved.platform : null);
+          onDetectedParsedChange?.(resolved);
         } else {
           const fallbackResponse = detectPlatformInBrowser(trimmed);
           if (requestSeq !== requestSeqRef.current) return;
           setDetection(fallbackResponse);
           setUsedFallback(true);
-          onDetectedPlatformChange?.(
+          const resolved =
             fallbackResponse.supported && fallbackResponse.parsed
-              ? fallbackResponse.parsed.platform
-              : null,
-          );
+              ? fallbackResponse.parsed
+              : null;
+          onDetectedPlatformChange?.(resolved ? resolved.platform : null);
+          onDetectedParsedChange?.(resolved);
         }
       } catch {
         // Jika IPC gagal tak terduga, tetap beri feedback lewat fallback lokal.
@@ -104,11 +109,12 @@ export function SmartUrlInput({
         if (requestSeq !== requestSeqRef.current) return;
         setDetection(fallbackResponse);
         setUsedFallback(true);
-        onDetectedPlatformChange?.(
+        const resolved =
           fallbackResponse.supported && fallbackResponse.parsed
-            ? fallbackResponse.parsed.platform
-            : null,
-        );
+            ? fallbackResponse.parsed
+            : null;
+        onDetectedPlatformChange?.(resolved ? resolved.platform : null);
+        onDetectedParsedChange?.(resolved);
       } finally {
         if (requestSeq === requestSeqRef.current) {
           setIsDetecting(false);
@@ -117,7 +123,7 @@ export function SmartUrlInput({
     }, DETECT_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [rawUrl, onDetectedPlatformChange]);
+  }, [rawUrl, onDetectedPlatformChange, onDetectedParsedChange]);
 
   async function handlePasteClick() {
     setClipboardMessage(null);
@@ -175,6 +181,7 @@ export function SmartUrlInput({
     setIsDetecting(false);
     setUsedFallback(false);
     onDetectedPlatformChange?.(null);
+    onDetectedParsedChange?.(null);
     inputRef.current?.focus();
   }
 

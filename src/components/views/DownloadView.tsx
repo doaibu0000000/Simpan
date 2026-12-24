@@ -5,6 +5,7 @@ import {
   clearFinishedTasks,
   enqueueBatchDownloads,
   fetchMediaInfo,
+  fetchPlaylistInfo,
   getDefaultDownloadDir,
   isTauriRuntime,
   openDownloadedFile,
@@ -25,6 +26,7 @@ import {
   type MediaInfo,
   type ParsedPlatformUrl,
   type Platform,
+  type PlaylistInfo,
   type QualityPresetOption,
 } from "../../types";
 import {
@@ -47,6 +49,10 @@ import {
 import { InspectErrorAlert } from "../InspectErrorAlert";
 import { MediaPreviewCard } from "../MediaPreviewCard";
 import { MediaPreviewSkeleton } from "../MediaPreviewSkeleton";
+import {
+  PlaylistPicker,
+  type PlaylistDownloadSubmission,
+} from "../PlaylistPicker";
 import { SmartUrlInput } from "../SmartUrlInput";
 
 type IpcTone = "idle" | "success" | "warning";
@@ -249,6 +255,72 @@ function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
   return { media, presets };
 }
 
+function buildBrowserPreviewPlaylist(parsed: ParsedPlatformUrl): PlaylistInfo {
+  const listId = parsed.playlistId ?? parsed.contentId ?? "PLSimpanPreview01";
+  const playlistUrl = `https://www.youtube.com/playlist?list=${listId}`;
+
+  return {
+    id: listId,
+    title: `Contoh Playlist Publik YouTube (${listId})`,
+    url: playlistUrl,
+    uploader: "Simpan Academy",
+    totalCount: 5,
+    availableCount: 4,
+    entries: [
+      {
+        id: "dQw4w9WgXcQ",
+        title: "Bagian 1 — Pengenalan Tauri v2 & Rust",
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        uploader: "Simpan Academy",
+        durationSeconds: 312,
+        thumbnailUrl: null,
+        index: 1,
+        isAvailable: true,
+      },
+      {
+        id: "jNQXAC9IVRw",
+        title: "Bagian 2 — Manajemen Antrean Async Tokio Semaphore",
+        url: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        uploader: "Simpan Academy",
+        durationSeconds: 485,
+        thumbnailUrl: null,
+        index: 2,
+        isAvailable: true,
+      },
+      {
+        id: "unavailable-3",
+        title: "[Private video]",
+        url: "",
+        uploader: null,
+        durationSeconds: null,
+        thumbnailUrl: null,
+        index: 3,
+        isAvailable: false,
+      },
+      {
+        id: "aqz-KE-bpKQ",
+        title: "Bagian 4 — Ekstraksi Audio MP3/M4A & Subtitle SRT",
+        url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+        uploader: "Simpan Academy",
+        durationSeconds: 268,
+        thumbnailUrl: null,
+        index: 4,
+        isAvailable: true,
+      },
+      {
+        id: "jfKfPfyJRdk",
+        title: "Bagian 5 — Optimasi Pengemasan Aplikasi Desktop",
+        url: "https://www.youtube.com/watch?v=jfKfPfyJRdk",
+        uploader: "Simpan Academy",
+        durationSeconds: 540,
+        thumbnailUrl: null,
+        index: 5,
+        isAvailable: true,
+      },
+    ],
+  };
+}
+
 export function DownloadView() {
   const isDesktopRuntime = isTauriRuntime();
   const { pushToast } = useToast();
@@ -268,14 +340,23 @@ export function DownloadView() {
   const [detectedPlatform, setDetectedPlatform] = useState<Platform | null>(
     null,
   );
+  const [detectedParsedUrl, setDetectedParsedUrl] =
+    useState<ParsedPlatformUrl | null>(null);
   const [lastInspectedUrl, setLastInspectedUrl] =
     useState<ParsedPlatformUrl | null>(null);
+  const [lastInspectMode, setLastInspectMode] = useState<"media" | "playlist">(
+    "media",
+  );
   const [isInspecting, setIsInspecting] = useState(false);
   const [inspectedMedia, setInspectedMedia] = useState<MediaInfo | null>(null);
   const [qualityPresets, setQualityPresets] = useState<QualityPresetOption[]>(
     [],
   );
   const [isSimulatedPreview, setIsSimulatedPreview] = useState(false);
+  const [inspectedPlaylist, setInspectedPlaylist] =
+    useState<PlaylistInfo | null>(null);
+  const [isPlaylistSimulated, setIsPlaylistSimulated] = useState(false);
+  const [isSubmittingPlaylist, setIsSubmittingPlaylist] = useState(false);
   const [inspectError, setInspectError] =
     useState<MediaFetchErrorPayload | null>(null);
 
@@ -405,65 +486,69 @@ export function DownloadView() {
       setDetectedPlatform(platform);
       if (!platform) {
         inspectSeqRef.current += 1;
+        setDetectedParsedUrl(null);
         setLastInspectedUrl(null);
         setIsInspecting(false);
         setInspectedMedia(null);
         setQualityPresets([]);
         setIsSimulatedPreview(false);
+        setInspectedPlaylist(null);
+        setIsPlaylistSimulated(false);
         setInspectError(null);
       }
     },
     [],
   );
 
-  const handleInspectMedia = useCallback(async (parsed: ParsedPlatformUrl) => {
+  const handleInspectPlaylist = useCallback(async (parsed: ParsedPlatformUrl) => {
     const requestSeq = ++inspectSeqRef.current;
     setLastInspectedUrl(parsed);
+    setLastInspectMode("playlist");
     setIsInspecting(true);
     setInspectError(null);
+    setInspectedMedia(null);
+    setQualityPresets([]);
+    setIsSimulatedPreview(false);
+    setInspectedPlaylist(null);
 
     if (!isTauriRuntime()) {
-      const sample = buildBrowserPreviewSample(parsed);
+      const samplePlaylist = buildBrowserPreviewPlaylist(parsed);
       if (requestSeq !== inspectSeqRef.current) return;
-      setInspectedMedia(sample.media);
-      setQualityPresets(sample.presets);
-      setIsSimulatedPreview(true);
+      setInspectedPlaylist(samplePlaylist);
+      setIsPlaylistSimulated(true);
       setIsInspecting(false);
       return;
     }
 
     try {
-      const response = await fetchMediaInfo(parsed.normalizedUrl);
+      const response = await fetchPlaylistInfo(parsed.normalizedUrl);
       if (requestSeq !== inspectSeqRef.current) return;
 
-      if (response.ok && response.media) {
-        setInspectedMedia(response.media);
-        setQualityPresets(response.presets);
-        setIsSimulatedPreview(false);
+      if (response.ok && response.playlist) {
+        setInspectedPlaylist(response.playlist);
+        setIsPlaylistSimulated(false);
         setInspectError(null);
       } else {
-        setInspectedMedia(null);
-        setQualityPresets([]);
-        setIsSimulatedPreview(false);
+        setInspectedPlaylist(null);
+        setIsPlaylistSimulated(false);
         setInspectError(
           response.error ?? {
             code: "process_failed",
-            message: "Gagal mengambil metadata media dari yt-dlp.",
+            message: "Gagal memuat daftar video dari playlist YouTube.",
             isRetryable: true,
           },
         );
       }
     } catch (err) {
       if (requestSeq !== inspectSeqRef.current) return;
-      setInspectedMedia(null);
-      setQualityPresets([]);
-      setIsSimulatedPreview(false);
+      setInspectedPlaylist(null);
+      setIsPlaylistSimulated(false);
       setInspectError({
         code: "process_failed",
         message:
           err instanceof Error
             ? err.message
-            : "Terjadi kesalahan saat menghubungi backend inspeksi media.",
+            : "Terjadi kesalahan saat mengambil daftar playlist YouTube.",
         isRetryable: true,
       });
     } finally {
@@ -473,11 +558,88 @@ export function DownloadView() {
     }
   }, []);
 
+  const handleInspectMedia = useCallback(
+    async (parsed: ParsedPlatformUrl) => {
+      if (parsed.platform === "youtube" && parsed.kindHint === "playlist") {
+        await handleInspectPlaylist(parsed);
+        return;
+      }
+
+      const requestSeq = ++inspectSeqRef.current;
+      setLastInspectedUrl(parsed);
+      setLastInspectMode("media");
+      setIsInspecting(true);
+      setInspectError(null);
+      setInspectedPlaylist(null);
+      setIsPlaylistSimulated(false);
+
+      if (!isTauriRuntime()) {
+        const sample = buildBrowserPreviewSample(parsed);
+        if (requestSeq !== inspectSeqRef.current) return;
+        setInspectedMedia(sample.media);
+        setQualityPresets(sample.presets);
+        setIsSimulatedPreview(true);
+        setIsInspecting(false);
+        return;
+      }
+
+      try {
+        const response = await fetchMediaInfo(parsed.normalizedUrl);
+        if (requestSeq !== inspectSeqRef.current) return;
+
+        if (response.ok && response.media) {
+          setInspectedMedia(response.media);
+          setQualityPresets(response.presets);
+          setIsSimulatedPreview(false);
+          setInspectError(null);
+        } else {
+          setInspectedMedia(null);
+          setQualityPresets([]);
+          setIsSimulatedPreview(false);
+          setInspectError(
+            response.error ?? {
+              code: "process_failed",
+              message: "Gagal mengambil metadata media dari yt-dlp.",
+              isRetryable: true,
+            },
+          );
+        }
+      } catch (err) {
+        if (requestSeq !== inspectSeqRef.current) return;
+        setInspectedMedia(null);
+        setQualityPresets([]);
+        setIsSimulatedPreview(false);
+        setInspectError({
+          code: "process_failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Terjadi kesalahan saat menghubungi backend inspeksi media.",
+          isRetryable: true,
+        });
+      } finally {
+        if (requestSeq === inspectSeqRef.current) {
+          setIsInspecting(false);
+        }
+      }
+    },
+    [handleInspectPlaylist],
+  );
+
   const handleRetryInspect = useCallback(() => {
-    if (lastInspectedUrl && !isInspecting) {
+    if (!lastInspectedUrl || isInspecting) return;
+    if (lastInspectMode === "playlist") {
+      void handleInspectPlaylist(lastInspectedUrl);
+    } else {
       void handleInspectMedia(lastInspectedUrl);
     }
-  }, [lastInspectedUrl, isInspecting, handleInspectMedia]);
+  }, [
+    lastInspectedUrl,
+    lastInspectMode,
+    isInspecting,
+    handleInspectMedia,
+    handleInspectPlaylist,
+  ]);
 
   const handleDismissError = useCallback(() => {
     setInspectError(null);
@@ -898,12 +1060,187 @@ export function DownloadView() {
     setIsInspecting(false);
     setInspectedMedia(null);
     setQualityPresets([]);
+    setInspectedPlaylist(null);
+    setIsPlaylistSimulated(false);
     setInspectError(null);
     setDetectedPlatform(null);
+    setDetectedParsedUrl(null);
     setBatchNotice(
       "Terdeteksi beberapa tautan sekaligus — otomatis dialihkan ke mode Batch (Multi-URL).",
     );
   }, []);
+
+  const handleStartPlaylistDownload = useCallback(
+    async (submission: PlaylistDownloadSubmission) => {
+      if (submission.entries.length === 0) return;
+
+      setDirError(null);
+      setDirHint(null);
+      setQueueActionError(null);
+      setBatchNotice(null);
+
+      if (!isTauriRuntime()) {
+        const previewDir = outputDir || BROWSER_PREVIEW_DIR;
+        for (const entry of submission.entries) {
+          const media: MediaInfo = {
+            id: entry.id,
+            url: entry.url,
+            platform: "youtube",
+            kind: "video",
+            title: entry.title,
+            uploader: entry.uploader,
+            durationSeconds: entry.durationSeconds,
+            thumbnailUrl: entry.thumbnailUrl,
+            formats: [],
+            subtitles: [],
+          };
+          const selection: FormatSelection = {
+            mode: submission.mode,
+            preset: submission.preset,
+            label: submission.presetLabel,
+            extension: submission.extension,
+            estimatedFilesizeBytes:
+              submission.mode === "audio" ? 3_400_000 : 18_600_000,
+            subtitleMode: "none",
+            subtitleLang: null,
+            includeAutoSubtitles: false,
+          };
+          startBrowserPreviewDownload(media, selection, previewDir);
+        }
+
+        const summary = `${submission.entries.length} video dari playlist "${submission.playlistTitle}" dimasukkan ke simulasi antrean.`;
+        setBatchNotice(summary);
+        pushToast({
+          tone: "success",
+          title: "Playlist Masuk Antrean",
+          message: summary,
+          dedupeKey: "playlist-enqueued",
+        });
+        return;
+      }
+
+      setIsSubmittingPlaylist(true);
+      try {
+        let targetDir = outputDir.trim();
+        if (!targetDir) {
+          targetDir = (await getDefaultDownloadDir()).trim();
+          setOutputDir(targetDir);
+        }
+
+        if (!targetDir) {
+          setDirError("Pilih folder tujuan unduhan terlebih dahulu.");
+          return;
+        }
+
+        const validation = await validateDownloadDir(targetDir);
+        if (!validation.valid || !validation.writable) {
+          setDirError(
+            validation.message ??
+              "Folder tujuan tidak valid atau tidak dapat ditulisi.",
+          );
+          return;
+        }
+
+        const resolvedDir = validation.normalizedPath ?? targetDir;
+        if (resolvedDir !== outputDir) {
+          setOutputDir(resolvedDir);
+        }
+
+        const titleByUrl = new Map(
+          submission.entries.map((entry) => [entry.url, entry.title]),
+        );
+
+        const response = await enqueueBatchDownloads({
+          urls: submission.entries.map((entry) => entry.url),
+          outputDir: resolvedDir,
+          preset: submission.preset,
+        });
+
+        if (response.enqueued.length > 0) {
+          const newItems: ActiveDownloadItem[] = response.enqueued.map(
+            (task) => {
+              const buffered = earlyEventsRef.current.get(task.id);
+              earlyEventsRef.current.delete(task.id);
+
+              let created: ActiveDownloadItem = {
+                taskId: task.id,
+                title:
+                  titleByUrl.get(task.request.url) ??
+                  task.title ??
+                  task.request.url,
+                platform: task.request.platform,
+                presetLabel: submission.presetLabel,
+                extension: submission.extension,
+                outputDir: task.request.outputDir,
+                outputPath: task.outputPath,
+                status: task.status,
+                progress: buffered?.progress ?? task.progress,
+                postprocessor: null,
+                errorMessage: task.errorMessage,
+                isSimulatedPreview: false,
+              };
+
+              if (buffered?.progress && created.status === "queued") {
+                created = { ...created, status: "downloading" };
+              }
+              if (buffered?.statusEvent) {
+                created = applyStatusEventToItem(created, buffered.statusEvent);
+              }
+              return created;
+            },
+          );
+
+          const newIds = new Set(newItems.map((item) => item.taskId));
+          setActiveDownloads((prev) => [
+            ...newItems.reverse(),
+            ...prev.filter((item) => !newIds.has(item.taskId)),
+          ]);
+
+          const extraNotes: string[] = [];
+          if (response.skippedDuplicates > 0) {
+            extraNotes.push(`${response.skippedDuplicates} duplikat dilewati`);
+          }
+          if (response.failures.length > 0) {
+            extraNotes.push(`${response.failures.length} item gagal`);
+          }
+          const suffix =
+            extraNotes.length > 0 ? ` (${extraNotes.join(", ")})` : "";
+          const summary = `${response.enqueued.length} video dari playlist "${submission.playlistTitle}" dimasukkan ke antrean${suffix}.`;
+          setBatchNotice(summary);
+          pushToast({
+            tone: "success",
+            title: "Playlist Masuk Antrean",
+            message: summary,
+            dedupeKey: "playlist-enqueued",
+          });
+        } else {
+          const errMessage =
+            response.errorMessage ??
+            "Gagal memasukkan video playlist ke antrean.";
+          setQueueActionError(errMessage);
+          pushToast({
+            tone: "error",
+            title: "Playlist Gagal Diantrekan",
+            message: errMessage,
+          });
+        }
+      } catch (err) {
+        const errMessage =
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat memasukkan video playlist ke antrean.";
+        setQueueActionError(errMessage);
+        pushToast({
+          tone: "error",
+          title: "Playlist Gagal Diantrekan",
+          message: errMessage,
+        });
+      } finally {
+        setIsSubmittingPlaylist(false);
+      }
+    },
+    [outputDir, pushToast, startBrowserPreviewDownload],
+  );
 
   const handleStartBatchDownload = useCallback(
     async (submission: BatchEnqueueSubmission) => {
@@ -1572,12 +1909,48 @@ export function DownloadView() {
         </div>
 
         {inputMode === "single" ? (
-          <SmartUrlInput
-            isInspecting={isInspecting}
-            onDetectedPlatformChange={handleDetectedPlatformChange}
-            onInspectMedia={handleInspectMedia}
-            onMultiLinePaste={handleMultiLinePaste}
-          />
+          <>
+            <SmartUrlInput
+              isInspecting={isInspecting}
+              onDetectedPlatformChange={handleDetectedPlatformChange}
+              onDetectedParsedChange={setDetectedParsedUrl}
+              onInspectMedia={handleInspectMedia}
+              onMultiLinePaste={handleMultiLinePaste}
+            />
+
+            {detectedParsedUrl &&
+            detectedParsedUrl.platform === "youtube" &&
+            detectedParsedUrl.hasPlaylist &&
+            detectedParsedUrl.kindHint !== "playlist" &&
+            !inspectedPlaylist ? (
+              <div className="playlist-quick-banner" role="status">
+                <div className="playlist-quick-copy">
+                  <ListPlusIcon className="playlist-quick-icon" />
+                  <div>
+                    <strong>Tautan ini bagian dari playlist YouTube</strong>
+                    <p>
+                      Anda bisa mengunduh video tunggal ini atau memuat seluruh
+                      daftar video untuk memilih item tertentu.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="secondary-btn inline-btn playlist-quick-btn"
+                  onClick={() => void handleInspectPlaylist(detectedParsedUrl)}
+                  disabled={isInspecting}
+                >
+                  <ListPlusIcon className="btn-icon-sm" />
+                  <span>
+                    {isInspecting && lastInspectMode === "playlist"
+                      ? "Memuat Playlist..."
+                      : "Muat Daftar Playlist"}
+                  </span>
+                </button>
+              </div>
+            ) : null}
+          </>
         ) : (
           <BatchUrlInput
             value={batchRawText}
@@ -1668,6 +2041,21 @@ export function DownloadView() {
           onRetry={lastInspectedUrl ? handleRetryInspect : undefined}
           onDismiss={handleDismissError}
           disabled={isInspecting}
+        />
+      ) : null}
+
+      {inputMode === "single" && inspectedPlaylist && !isInspecting ? (
+        <PlaylistPicker
+          playlist={inspectedPlaylist}
+          isSimulatedPreview={isPlaylistSimulated}
+          isSubmitting={isSubmittingPlaylist}
+          onSubmitSelection={(submission) => {
+            void handleStartPlaylistDownload(submission);
+          }}
+          onClose={() => {
+            setInspectedPlaylist(null);
+            setIsPlaylistSimulated(false);
+          }}
         />
       ) : null}
 
