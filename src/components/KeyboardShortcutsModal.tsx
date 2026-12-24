@@ -142,6 +142,15 @@ export function KeyboardShortcutsModal({
         return;
       }
 
+      if (
+        ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === "/") ||
+        (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === "?")
+      ) {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+
       if (event.key === "Tab" && dialogRef.current) {
         const focusables = Array.from(
           dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),

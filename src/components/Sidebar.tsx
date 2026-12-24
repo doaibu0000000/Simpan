@@ -61,7 +61,12 @@ export function Sidebar({
         </div>
       </div>
 
-      <nav className="sidebar-nav" role="tablist" aria-label="Menu utama">
+      <nav
+        className="sidebar-nav"
+        role="tablist"
+        aria-label="Menu utama"
+        aria-orientation="vertical"
+      >
         {APP_NAV_TABS.map((tab, index) => {
           const isActive = tab.id === activeTab;
           const showBadge = tab.id === "queue" && queueCount > 0;
@@ -73,6 +78,7 @@ export function Sidebar({
               type="button"
               role="tab"
               id={`nav-tab-${tab.id}`}
+              tabIndex={isActive ? 0 : -1}
               aria-selected={isActive}
               aria-controls={`tab-panel-${tab.id}`}
               aria-keyshortcuts={`Control+${shortcutNumber} Meta+${shortcutNumber}`}
