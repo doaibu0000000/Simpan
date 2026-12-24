@@ -27,6 +27,7 @@ import {
   AlertTriangleIcon,
   ClockIcon,
   CloseIcon,
+  CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
   FilmIcon,
@@ -221,6 +222,11 @@ interface HistoryThumbnailProps {
 
 function HistoryThumbnail({ entry, platformColor }: HistoryThumbnailProps) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [entry.thumbnailUrl]);
+
   const audioMode = isAudioPreset(entry.preset);
   const showImage = Boolean(entry.thumbnailUrl) && !imgFailed;
 
@@ -362,6 +368,38 @@ export function HistoryView({
 
   const hasActiveFilters =
     searchInput.trim().length > 0 || selectedPlatform !== "all";
+
+  useEffect(() => {
+    if (activeResult.totalCount === 0 && confirmClearOpen) {
+      setConfirmClearOpen(false);
+    }
+  }, [activeResult.totalCount, confirmClearOpen]);
+
+  const handleCopyEntryUrl = useCallback(
+    async (entry: HistoryEntry) => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(entry.url);
+          pushToast({
+            tone: "info",
+            title: "URL Sumber Disalin",
+            message: entry.url,
+            durationMs: 2800,
+          });
+          return;
+        }
+      } catch {
+        // Fallback pesan di bawah bila izin clipboard ditolak.
+      }
+      pushToast({
+        tone: "warning",
+        title: "Clipboard Tidak Tersedia",
+        message: "Gagal menyalin URL otomatis. Gunakan Unduh Ulang untuk memuat URL.",
+        durationMs: 3200,
+      });
+    },
+    [pushToast],
+  );
 
   const handleResetFilters = useCallback(() => {
     setSearchInput("");
@@ -946,6 +984,19 @@ export function HistoryView({
                     >
                       <DownloadIcon className="btn-icon-sm" />
                       <span>Unduh Ulang</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="icon-btn history-copy-btn"
+                      onClick={() => {
+                        void handleCopyEntryUrl(entry);
+                      }}
+                      disabled={isDeleting}
+                      aria-label={`Salin URL sumber ${entry.title}`}
+                      title="Salin URL sumber"
+                    >
+                      <CopyIcon className="btn-icon-sm" />
                     </button>
 
                     <button
