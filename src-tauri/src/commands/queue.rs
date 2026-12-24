@@ -11,13 +11,14 @@ use crate::core::engine::runner::{
 };
 use crate::core::engine::EngineError;
 use crate::core::models::{
-    DownloadProgress, DownloadQualityPreset, DownloadRequest, DownloadTask, Platform,
-    SubtitleDownloadMode,
+    DownloadProgress, DownloadQualityPreset, DownloadRequest, DownloadStatus, DownloadTask,
+    Platform, SubtitleDownloadMode,
 };
 use crate::core::platform::{parse_batch_urls, parse_supported_url, ParsedPlatformUrl};
 use crate::core::queue::{
     DownloadQueueManager, EnqueueTaskSpec, QueueEventSink, QueueSnapshot, EVENT_QUEUE_UPDATED,
 };
+use crate::core::storage::history::{HistoryEntry, HistoryStore};
 
 /// Respons terstruktur dari command IPC `enqueue_download`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,12 +160,37 @@ impl TauriQueueSink {
     }
 }
 
+/// Merekam tugas unduhan yang baru selesai (`DownloadStatus::Completed`) ke `HistoryStore`,
+/// sekaligus membaca ukuran berkas aktual dari disk bila `output_path` tersedia.
+pub fn record_completed_task_history(
+    task: &DownloadTask,
+    event_output_path: Option<&str>,
+    history: &HistoryStore,
+) -> Result<HistoryEntry, String> {
+    let entry = HistoryEntry::from_completed_task(task, event_output_path);
+    history.record(entry)
+}
+
 impl DownloadEventSink for TauriQueueSink {
     fn on_progress(&self, progress: DownloadProgress) {
         let _ = self.app.emit(EVENT_DOWNLOAD_PROGRESS, progress);
     }
 
     fn on_status(&self, event: DownloadStatusEvent) {
+        if event.status == DownloadStatus::Completed {
+            if let (Some(queue), Some(history)) = (
+                self.app.try_state::<DownloadQueueManager>(),
+                self.app.try_state::<HistoryStore>(),
+            ) {
+                if let Some(task) = queue.get_task(&event.task_id) {
+                    let _ = record_completed_task_history(
+                        &task,
+                        event.output_path.as_deref(),
+                        &history,
+                    );
+                }
+            }
+        }
         let _ = self.app.emit(EVENT_DOWNLOAD_STATUS, event);
     }
 }
@@ -706,5 +732,55 @@ mod tests {
             default_batch_task_title(&trimmed_id),
             "Pinterest • 6AbCdEf99"
         );
+    }
+
+    #[test]
+    fn record_completed_task_history_persists_entry_with_real_file_size() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "simpan_queue_history_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp test dir");
+
+        let media_path = temp_dir.join("simpan-demo.mp4");
+        std::fs::write(&media_path, vec![7u8; 2048]).expect("write temp media file");
+
+        let history_path = temp_dir.join("history.json");
+        let store = HistoryStore::load_from_path(history_path);
+
+        let task = DownloadTask {
+            id: "task-history-1".to_string(),
+            request: DownloadRequest {
+                url: "https://www.tiktok.com/@kreator.id/video/7345678901234567890".to_string(),
+                platform: Platform::TikTok,
+                output_dir: temp_dir.to_string_lossy().into_owned(),
+                preset: DownloadQualityPreset::Best,
+                embed_subtitles: false,
+                subtitle_lang: None,
+            },
+            title: Some("Video TikTok Publik".to_string()),
+            thumbnail_url: None,
+            status: DownloadStatus::Completed,
+            progress: None,
+            output_path: None,
+            error_message: None,
+            created_at_epoch_ms: 1_700_000_000_000,
+            updated_at_epoch_ms: 1_700_000_001_000,
+        };
+
+        let recorded = record_completed_task_history(
+            &task,
+            Some(&media_path.to_string_lossy()),
+            &store,
+        )
+        .expect("record completed task in history");
+
+        assert_eq!(recorded.platform, Platform::TikTok);
+        assert_eq!(recorded.title, "Video TikTok Publik");
+        assert_eq!(recorded.filesize_bytes, Some(2048));
+        assert_eq!(store.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

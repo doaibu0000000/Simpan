@@ -15,6 +15,9 @@ import type {
   EnqueueDownloadResponse,
   FetchMediaInfoResponse,
   FetchPlaylistInfoResponse,
+  HistoryActionResponse,
+  HistoryFilter,
+  HistoryQueryResult,
   OpenActionResponse,
   PingResponse,
   PlatformDetectionResponse,
@@ -267,6 +270,34 @@ export async function updateAppSettings(
  */
 export async function resetAppSettings(): Promise<SettingsResponse> {
   return invoke<SettingsResponse>("reset_app_settings");
+}
+
+/**
+ * Mengambil daftar riwayat unduhan lokal dengan filter pencarian teks,
+ * filter 7 platform, dan batas jumlah entri opsional.
+ */
+export async function getDownloadHistory(
+  filter?: HistoryFilter,
+): Promise<HistoryQueryResult> {
+  return invoke<HistoryQueryResult>("get_download_history", {
+    filter: filter ?? null,
+  });
+}
+
+/**
+ * Menghapus satu entri riwayat unduhan lokal berdasarkan `entryId`.
+ */
+export async function deleteHistoryEntry(
+  entryId: string,
+): Promise<HistoryActionResponse> {
+  return invoke<HistoryActionResponse>("delete_history_entry", { entryId });
+}
+
+/**
+ * Menghapus seluruh entri riwayat unduhan lokal dari `history.json`.
+ */
+export async function clearDownloadHistory(): Promise<HistoryActionResponse> {
+  return invoke<HistoryActionResponse>("clear_download_history");
 }
 
 /**

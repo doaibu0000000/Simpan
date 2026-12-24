@@ -375,6 +375,41 @@ export interface SettingsResponse {
   errorMessage: string | null;
 }
 
+export interface HistoryEntry {
+  id: string;
+  url: string;
+  platform: Platform;
+  title: string;
+  uploader: string | null;
+  thumbnailUrl: string | null;
+  preset: DownloadQualityPreset;
+  outputDir: string;
+  outputPath: string | null;
+  filesizeBytes: number | null;
+  downloadedAtEpochMs: number;
+}
+
+export interface HistoryFilter {
+  query?: string | null;
+  platform?: Platform | null;
+  limit?: number | null;
+}
+
+export interface HistoryQueryResult {
+  entries: HistoryEntry[];
+  totalCount: number;
+  filteredCount: number;
+  platformCounts: Record<Platform, number>;
+}
+
+export interface HistoryActionResponse {
+  ok: boolean;
+  removedCount: number;
+  totalCount: number;
+  historyPath: string;
+  errorMessage: string | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;

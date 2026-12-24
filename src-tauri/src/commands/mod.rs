@@ -1,6 +1,7 @@
 pub mod dependencies;
 pub mod download;
 pub mod filesystem;
+pub mod history;
 pub mod media;
 pub mod platform;
 pub mod queue;
@@ -11,6 +12,9 @@ pub use download::{start_download, StartDownloadPayload, StartDownloadResponse};
 pub use filesystem::{
     get_default_download_dir, open_downloaded_file, reveal_in_folder, validate_download_dir,
     DownloadDirValidation, OpenActionResponse,
+};
+pub use history::{
+    clear_download_history, delete_history_entry, get_download_history, HistoryActionResponse,
 };
 pub use media::{
     fetch_media_info, fetch_playlist_info, FetchMediaInfoResponse, FetchPlaylistInfoResponse,
