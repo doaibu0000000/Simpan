@@ -537,4 +537,60 @@ mod tests {
             preferred_dir.join(SETTINGS_FILENAME)
         );
     }
+
+    #[test]
+    fn validate_settings_normalizes_system_theme_blank_subtitle_and_rejects_oversized_template() {
+        let normalized = validate_settings(AppSettings {
+            default_download_dir: Some("   ".to_string()),
+            default_subtitle_lang: "   ".to_string(),
+            theme: Some("  System  ".to_string()),
+            filename_template: "a".repeat(MAX_FILENAME_TEMPLATE_CHARS),
+            ..AppSettings::default()
+        })
+        .expect("system theme, blank subtitle lang, and 200-char template should be valid");
+
+        assert_eq!(normalized.default_download_dir, None);
+        assert_eq!(normalized.default_subtitle_lang, DEFAULT_SUBTITLE_LANG);
+        assert_eq!(normalized.theme, None);
+        assert_eq!(
+            normalized.filename_template.chars().count(),
+            MAX_FILENAME_TEMPLATE_CHARS
+        );
+
+        let oversized = AppSettings {
+            filename_template: "a".repeat(MAX_FILENAME_TEMPLATE_CHARS + 1),
+            ..AppSettings::default()
+        };
+        assert!(validate_settings(oversized).is_err());
+    }
+
+    #[test]
+    fn failed_settings_update_preserves_existing_valid_state_in_memory_and_on_disk() {
+        let guard = TempConfigGuard::new("failed_update_preserves");
+        let file_path = guard.settings_file();
+
+        let store = SettingsStore::load_from_path(file_path.clone());
+        let valid_saved = store
+            .update(AppSettings {
+                default_download_dir: Some("/home/simpan/Videos".to_string()),
+                max_concurrent_downloads: 3,
+                theme: Some("dark".to_string()),
+                ..AppSettings::default()
+            })
+            .expect("save initial valid settings");
+
+        let invalid_attempt = AppSettings {
+            default_download_dir: Some("/tmp/other".to_string()),
+            max_concurrent_downloads: 5,
+            filename_template: "../invalid.%(ext)s".to_string(),
+            theme: Some("light".to_string()),
+            ..AppSettings::default()
+        };
+        assert!(store.update(invalid_attempt).is_err());
+
+        // Memori maupun file JSON di disk harus tetap menyimpan konfigurasi valid sebelumnya.
+        assert_eq!(store.get(), valid_saved);
+        let reloaded = SettingsStore::load_from_path(file_path);
+        assert_eq!(reloaded.get(), valid_saved);
+    }
 }
