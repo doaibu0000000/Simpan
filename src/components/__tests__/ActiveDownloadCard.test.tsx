@@ -196,4 +196,68 @@ describe("ActiveDownloadCard", () => {
     );
     expect(onRetry).toHaveBeenCalledWith("task-fail");
   });
+
+  it("merender status cancelled dengan tombol Coba Lagi & Hapus, serta menonaktifkan aksi saat isActionPending=true", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const onDismiss = vi.fn();
+
+    const cancelledItem: ActiveDownloadItem = {
+      ...BASE_ITEM,
+      taskId: "task-cancel",
+      status: "cancelled",
+      errorMessage: null,
+      progress: {
+        taskId: "task-cancel",
+        percent: 40,
+        downloadedBytes: 9_600_000,
+        totalBytes: 24_000_000,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+      },
+    };
+
+    const { rerender } = render(
+      <ActiveDownloadCard
+        item={cancelledItem}
+        onRetry={onRetry}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    expect(screen.getByText("Dibatalkan")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", {
+        name: /coba lagi unduhan dokumenter alam nusantara 1080p/i,
+      }),
+    );
+    expect(onRetry).toHaveBeenCalledWith("task-cancel");
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /hapus kartu unduhan dokumenter alam nusantara 1080p/i,
+      }),
+    );
+    expect(onDismiss).toHaveBeenCalledWith("task-cancel");
+
+    // Saat isActionPending=true tombol aksi terminal harus nonaktif
+    rerender(
+      <ActiveDownloadCard
+        item={cancelledItem}
+        isActionPending={true}
+        onRetry={onRetry}
+        onDismiss={onDismiss}
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /coba lagi unduhan dokumenter alam nusantara 1080p/i,
+      }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", {
+        name: /hapus kartu unduhan dokumenter alam nusantara 1080p/i,
+      }),
+    ).toBeDisabled();
+  });
 });
