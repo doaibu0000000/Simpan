@@ -639,4 +639,34 @@ mod tests {
         .expect_err("missing binary must return YtDlpNotFound");
         assert_eq!(missing_err, EngineError::YtDlpNotFound);
     }
+
+    #[tokio::test]
+    async fn parse_playlist_handles_empty_entries_and_binary_maps_private_stderr() {
+        let empty_info = parse_playlist_json(
+            r#"{"entries":[]}"#,
+            "https://www.youtube.com/playlist?list=PLEmpty99",
+        )
+        .expect("empty playlist JSON should parse cleanly");
+        assert_eq!(empty_info.id, "PLEmpty99");
+        assert_eq!(empty_info.title, "Playlist YouTube");
+        assert_eq!(empty_info.total_count, 0);
+        assert_eq!(empty_info.available_count, 0);
+
+        let dir = TempDirGuard::new("mock_private");
+        let mock_bin = write_mock_script(
+            &dir.path,
+            "mock-ytdlp-private-pl",
+            "echo 'ERROR: This playlist is private. Sign in to confirm.' >&2\nexit 1",
+            "echo ERROR: This playlist is private. Sign in to confirm. 1>&2\r\nexit /b 1",
+        );
+
+        let err = fetch_playlist_with_binary(
+            &mock_bin,
+            "https://www.youtube.com/playlist?list=PLPriv01",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("private playlist must fail with PrivateOrAuthRequired");
+        assert_eq!(err, EngineError::PrivateOrAuthRequired);
+    }
 }

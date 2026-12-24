@@ -245,9 +245,18 @@ export function PlaylistPicker({
     });
   }
 
+  const filteredAvailableEntries = useMemo(
+    () => filteredEntries.filter((entry) => entry.isAvailable),
+    [filteredEntries],
+  );
+
   const allAvailableSelected =
     availableEntries.length > 0 &&
     selectedEntries.length === availableEntries.length;
+
+  const allFilteredAvailableSelected =
+    filteredAvailableEntries.length > 0 &&
+    filteredAvailableEntries.every((entry) => selectedIds.has(entry.id));
 
   return (
     <section
@@ -347,11 +356,18 @@ export function PlaylistPicker({
             disabled={
               isSubmitting ||
               availableEntries.length === 0 ||
-              (!normalizedQuery && allAvailableSelected)
+              (normalizedQuery
+                ? filteredAvailableEntries.length === 0 ||
+                  allFilteredAvailableSelected
+                : allAvailableSelected)
             }
           >
             <CheckCircleIcon className="btn-icon-sm" />
-            <span>Pilih Semua</span>
+            <span>
+              {normalizedQuery
+                ? `Pilih Hasil (${filteredAvailableEntries.length})`
+                : "Pilih Semua"}
+            </span>
           </button>
 
           <button
