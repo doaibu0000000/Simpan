@@ -5,6 +5,7 @@ import {
   DownloadView,
   PlatformMatrixModal,
   QueueView,
+  SettingsView,
   TabPlaceholderView,
   ThemeToggle,
   ToastProvider,
@@ -18,13 +19,19 @@ import {
   type ToastAction,
 } from "./hooks";
 import {
+  getAppSettings,
   getDownloadQueue,
   isTauriRuntime,
   listenQueueUpdated,
   openDownloadedFile,
   revealInFolder,
 } from "./lib/tauri";
-import type { DownloadStatus, DownloadStatusEvent, QueueSnapshot } from "./types";
+import type {
+  AppSettings,
+  DownloadStatus,
+  DownloadStatusEvent,
+  QueueSnapshot,
+} from "./types";
 
 interface CachedTaskMeta {
   title: string;
@@ -48,7 +55,8 @@ function AppContent() {
     url: string;
     seq: number;
   } | null>(null);
-  const { theme, toggleTheme } = useTheme();
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+  const { theme, applyThemePreference, toggleTheme } = useTheme();
   const { pushToast } = useToast();
   const isDesktopRuntime = isTauriRuntime();
 
@@ -109,6 +117,31 @@ function AppContent() {
       }
     };
   }, [isDesktopRuntime, syncTaskMetaFromSnapshot]);
+
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+
+    let disposed = false;
+    async function hydrateSavedSettings() {
+      try {
+        const resp = await getAppSettings();
+        if (!disposed) {
+          setAppSettings(resp.settings);
+          if (resp.settings.theme) {
+            applyThemePreference(resp.settings.theme);
+          }
+        }
+      } catch {
+        // Abaikan bila backend belum siap saat startup awal.
+      }
+    }
+
+    void hydrateSavedSettings();
+
+    return () => {
+      disposed = true;
+    };
+  }, [applyThemePreference, isDesktopRuntime]);
 
   const handleGlobalDownloadStatus = useCallback(
     (event: DownloadStatusEvent) => {
@@ -270,6 +303,7 @@ function AppContent() {
           <DownloadView
             onOpenPlatformGuide={() => setIsPlatformGuideOpen(true)}
             exampleUrlRequest={exampleUrlRequest}
+            preferredDownloadDir={appSettings?.defaultDownloadDir ?? null}
           />
         );
       case "queue":
@@ -293,17 +327,10 @@ function AppContent() {
         );
       case "settings":
         return (
-          <TabPlaceholderView
-            tabId="settings"
-            headline="Pengaturan lokal segera hadir"
-            summary="Halaman ini akan menghubungkan preferensi aplikasi seperti folder simpan default, preset kualitas, dan jumlah unduhan paralel ke konfigurasi lokal."
-            roadmapHint="Fase 7 • PR #37 & #39"
-            highlights={[
-              "Pemilihan folder tujuan default dengan dialog sistem",
-              "Preset kualitas default (Best, 1080p, 720p, Audio MP3/M4A)",
-              "Pengaturan batas paralelisme, kecepatan, dan tema tampilan",
-            ]}
-            onGoToDownload={() => setActiveTab("download")}
+          <SettingsView
+            activeTheme={theme}
+            onApplyThemePreference={applyThemePreference}
+            onSettingsChanged={setAppSettings}
           />
         );
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export type ThemeMode = "dark" | "light";
 
@@ -61,16 +61,22 @@ export function applyThemeToDocument(theme: ThemeMode): void {
 }
 
 /**
- * Hook pengelolaan tema terang/gelap dengan persistensi `localStorage`.
+ * Hook pengelolaan tema terang/gelap dengan persistensi `localStorage`
+ * serta dukungan mode otomatis mengikuti sistem (`null`).
  */
 export function useTheme() {
   const [theme, setThemeState] = useState<ThemeMode>(() => resolveInitialTheme());
+  const followsSystemRef = useRef<boolean>(readStoredTheme() === null);
 
   useEffect(() => {
     applyThemeToDocument(theme);
 
     try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      if (followsSystemRef.current) {
+        window.localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      }
     } catch {
       // Abaikan jika penyimpanan lokal dibatasi oleh lingkungan runtime.
     }
@@ -78,8 +84,13 @@ export function useTheme() {
 
   useEffect(() => {
     function handleStorage(event: StorageEvent) {
-      if (event.key === THEME_STORAGE_KEY && isValidThemeMode(event.newValue)) {
+      if (event.key !== THEME_STORAGE_KEY) return;
+      if (isValidThemeMode(event.newValue)) {
+        followsSystemRef.current = false;
         setThemeState(event.newValue);
+      } else if (event.newValue === null) {
+        followsSystemRef.current = true;
+        setThemeState(detectPreferredTheme());
       }
     }
 
@@ -87,11 +98,50 @@ export function useTheme() {
     return () => window.removeEventListener("storage", handleStorage);
   }, []);
 
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: light)");
+    const handleSystemChange = (event: MediaQueryListEvent) => {
+      if (followsSystemRef.current) {
+        setThemeState(event.matches ? "light" : "dark");
+      }
+    };
+
+    mediaQuery.addEventListener?.("change", handleSystemChange);
+    return () => {
+      mediaQuery.removeEventListener?.("change", handleSystemChange);
+    };
+  }, []);
+
   const setTheme = useCallback((nextTheme: ThemeMode) => {
+    followsSystemRef.current = false;
     setThemeState(nextTheme);
   }, []);
 
+  const applyThemePreference = useCallback((pref: ThemeMode | null) => {
+    if (pref === null) {
+      followsSystemRef.current = true;
+      try {
+        window.localStorage.removeItem(THEME_STORAGE_KEY);
+      } catch {
+        // Abaikan bila storage terbatas.
+      }
+      setThemeState(detectPreferredTheme());
+      return;
+    }
+
+    followsSystemRef.current = false;
+    setThemeState(pref);
+  }, []);
+
   const toggleTheme = useCallback(() => {
+    followsSystemRef.current = false;
     setThemeState((current) => (current === "dark" ? "light" : "dark"));
   }, []);
 
@@ -100,6 +150,7 @@ export function useTheme() {
     isDark: theme === "dark",
     isLight: theme === "light",
     setTheme,
+    applyThemePreference,
     toggleTheme,
   };
 }
