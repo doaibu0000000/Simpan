@@ -319,4 +319,37 @@ mod tests {
         assert!(args.contains(&"srt".to_string()));
         assert!(!args.contains(&"--embed-subs".to_string()));
     }
+
+    #[test]
+    fn build_options_preserves_legacy_embed_subtitles_fallback_when_subtitle_mode_is_none() {
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::Best,
+            platform: Some(Platform::YouTube),
+            title: None,
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: true,
+            subtitle_mode: None,
+            subtitle_lang: Some("id".to_string()),
+            include_auto_subtitles: false,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+
+        let opts = build_options_from_payload(&payload, None);
+        assert_eq!(opts.subtitle_mode, SubtitleDownloadMode::Embed);
+        assert_eq!(opts.effective_subtitle_mode(), SubtitleDownloadMode::Embed);
+        assert!(opts.embed_subtitles);
+        assert!(!opts.include_auto_subtitles);
+
+        let args = build_download_args(&opts).expect("build legacy embed subtitle args");
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"id".to_string()));
+        assert!(!args.contains(&"--write-auto-subs".to_string()));
+        assert!(!args.contains(&"--convert-subs".to_string()));
+    }
 }

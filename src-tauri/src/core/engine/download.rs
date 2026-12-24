@@ -581,4 +581,23 @@ mod tests {
         assert!(!audio_args.contains(&"--write-subs".to_string()));
         assert!(!audio_args.contains(&"--convert-subs".to_string()));
     }
+
+    #[test]
+    fn build_download_args_omits_auto_subs_for_manual_srt_and_defaults_blank_lang() {
+        let mut opts = base_options(DownloadQualityPreset::P720);
+        opts.subtitle_mode = SubtitleDownloadMode::SrtFile;
+        opts.include_auto_subtitles = false;
+        opts.subtitle_lang = Some("   ".to_string());
+
+        let args = build_download_args(&opts).expect("build manual SRT args");
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--sub-format".to_string()));
+        assert!(args.contains(&"srt/best".to_string()));
+        assert!(args.contains(&"--convert-subs".to_string()));
+        assert!(args.contains(&"srt".to_string()));
+        assert!(args.contains(&"--sub-langs".to_string()));
+        assert!(args.contains(&"id,en".to_string()));
+        assert!(!args.contains(&"--write-auto-subs".to_string()));
+        assert!(!args.contains(&"--embed-subs".to_string()));
+    }
 }
