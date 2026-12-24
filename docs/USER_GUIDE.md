@@ -1,4 +1,4 @@
-# Panduan Pengguna Simpan v1.0.0
+# Panduan Pengguna Simpan v1.0.1
 
 Selamat datang di **Simpan** — aplikasi desktop lintas platform (**Windows, macOS, dan Linux**) untuk mengunduh video dan audio **publik (non-DRM)** dari 7 platform media sosial dengan antarmuka bersih, cepat, dan sepenuhnya lokal.
 
@@ -158,6 +158,7 @@ Pintasan global otomatis dijeda saat Anda mengetik di kolom input/textarea atau 
 - **Error `Konten Dilindungi DRM` atau `Konten Privat / Butuh Login`:** Simpan memang tidak mendukung pembobolan DRM atau akun privat/berbayar. Pastikan tautan dapat dibuka secara publik di mode penyamaran (incognito) browser.
 - **Error `Rate Limited (HTTP 429)` atau `Timeout`:** Tunggu beberapa saat lalu klik **Coba Lagi**, kurangi batas unduhan paralel ke `1–2`, atau periksa pengaturan proxy Anda.
 - **Izin clipboard ditolak:** Browser/OS membatasi pembacaan clipboard otomatis. Anda tetap dapat menempel secara manual menggunakan `Ctrl+V` / `⌘+V` langsung pada kolom URL.
+- **Menyalin Info Diagnostik untuk Laporan Masalah:** Buka tab **Pengaturan** (`Ctrl+4` / `⌘+4`) lalu klik **Salin Info Diagnostik** di bagian bawah kartu kanan. Simpan akan menyusun ringkasan versi aplikasi, OS, status `yt-dlp`/`FFmpeg`, dan pengaturan secara aman — kredensial proxy (`user:pass@`) otomatis disamarkan menjadi `***@host:port` dan path folder pribadi maupun riwayat tidak pernah disertakan.
 
 ---
 

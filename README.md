@@ -1,4 +1,4 @@
-# Simpan v1.0.0
+# Simpan v1.0.1
 
 Aplikasi desktop lintas platform (**Tauri v2: Rust + React/TypeScript**) untuk mengunduh video dan audio **publik (non-DRM)** dari **7 platform media sosial** menggunakan `yt-dlp` dan `FFmpeg` — cepat, ringan, dan 100% lokal tanpa akun maupun cloud.
 
@@ -23,7 +23,7 @@ Aplikasi desktop lintas platform (**Tauri v2: Rust + React/TypeScript**) untuk m
 - **Riwayat & Pengaturan Lokal Persisten:** Disimpan atomik ke `history.json` (pencarian instan + filter 7 platform + Unduh Ulang) dan `settings.json` (folder default, template nama file, preset kualitas, tema Gelap/Terang/Sistem, clipboard watcher **opt-in**, batas kecepatan `--limit-rate`, dan `--proxy`).
 - **Dependency Doctor & Updater `yt-dlp`:** Deteksi otomatis `yt-dlp` & `FFmpeg`, panduan instalasi lintas OS, pengecekan usia versi `yt-dlp`, dan pembaruan langsung dari aplikasi.
 - **Pintasan Keyboard & Aksesibilitas:** Pintasan global (`Ctrl/⌘+1..4`, `Ctrl/⌘+V`, `Ctrl/⌘+K`/`/`, `Ctrl/⌘+/`/`?`, `Ctrl/⌘+S`, `Esc`), tautan *skip-to-content*, navigasi keyboard WAI-ARIA, serta modal **Matriks 7 Platform & Panduan Penggunaan**.
-- **Teruji & Siap Dikemas:** 228+ pengujian Rust (unit & integration), 18 pengujian frontend Vitest + Testing Library, ikon kustom lintas OS, dan konfigurasi bundler Tauri v2 (`NSIS`, `MSI`, `DMG`, `DEB`, `AppImage`).
+- **Teruji & Siap Dikemas:** 228+ pengujian Rust (unit & integration), 58+ pengujian frontend Vitest + Testing Library di 14 file, tombol **Salin Info Diagnostik** ramah privasi di Pengaturan, ikon kustom lintas OS, dan konfigurasi bundler Tauri v2 (`NSIS`, `MSI`, `DMG`, `DEB`, `AppImage`).
 
 ---
 

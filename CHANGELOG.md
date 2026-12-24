@@ -6,6 +6,20 @@ Format catatan mengacu pada [Keep a Changelog](https://keepachangelog.com/id-ID/
 
 ---
 
+## [1.0.1] - 2026-12-24
+
+Rilis pemeliharaan **Simpan v1.0.1** berfokus pada diagnostik ramah privasi, kompatibilitas lingkungan pengujian Node.js modern, serta perluasan menyeluruh pengujian otomatis frontend.
+
+### Ditambahkan
+- **Info Diagnostik Sistem Ramah Privasi (`src/lib/diagnostics.ts` & `SettingsView`):** Tombol **Salin Info Diagnostik** di tab Pengaturan yang menghasilkan ringkasan Markdown versi aplikasi, OS, status `yt-dlp`/`FFmpeg`, dan konfigurasi jaringan dengan penyamaran otomatis kredensial proxy (`***@host:port`) serta tanpa menyertakan path direktori pribadi maupun riwayat.
+- **Perluasan Suite Pengujian Frontend (58 Vitest Tests di 14 File):** Menambahkan cakupan komprehensif untuk `HistoryView`, `SettingsView`, `QueueView`, `PlatformMatrixModal`, `PlaylistPicker`, `MultiMediaPicker`, `BatchUrlInput`, `ActiveDownloadCard`, `ClipboardWatcherToggle`, `ClipboardSuggestionBanner`, `KeyboardShortcutsModal`, `useKeyboardShortcuts`, dan `diagnostics`.
+
+### Diperbaiki
+- **Kompatibilitas `localStorage` pada Node.js 25+ & jsdom (`src/test/setup.ts`):** Menambahkan fallback in-memory `Storage` aman saat global `localStorage` eksperimental Node.js belum diinisialisasi sehingga seluruh suite Vitest deterministik lintas versi Node.
+- **Dokumentasi Pemecahan Masalah (`docs/USER_GUIDE.md`):** Menambahkan panduan penggunaan fitur **Salin Info Diagnostik** saat melaporkan kendala.
+
+---
+
 ## [1.0.0] - 2026-12-24
 
 Rilis publik perdana **Simpan v1.0.0** — aplikasi desktop lintas platform (**Windows, macOS, dan Linux**) berbasis **Tauri v2 (Rust + React/TypeScript)** dengan engine `yt-dlp` dan `FFmpeg` untuk mengunduh video serta audio **publik (non-DRM)** dari 7 platform media sosial.
@@ -67,4 +81,5 @@ Rilis publik perdana **Simpan v1.0.0** — aplikasi desktop lintas platform (**W
 - Simpan secara tegas hanya mendukung konten **publik dan non-DRM**. Tidak ada fitur pembobolan DRM (Widevine/FairPlay/PlayReady), paywall, akun privat tanpa otorisasi, maupun bypass CAPTCHA/anti-bot.
 - Seluruh konfigurasi dan riwayat disimpan lokal di perangkat pengguna tanpa telemetri, akun, atau layanan cloud.
 
+[1.0.1]: https://github.com/doaibu0000000/Simpan/releases/tag/v1.0.1
 [1.0.0]: https://github.com/doaibu0000000/Simpan/releases/tag/v1.0.0
