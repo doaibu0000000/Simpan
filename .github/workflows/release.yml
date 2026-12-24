@@ -11,6 +11,10 @@ on:
         required: false
         default: "v1.1.0"
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -44,7 +48,7 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
 
-  publish-tauri:
+  build-windows-linux:
     name: Build Desktop (${{ matrix.label }})
     needs: verify
     strategy:
@@ -53,16 +57,8 @@ jobs:
         include:
           - label: Windows (x64 NSIS/MSI)
             platform: windows-latest
-            args: ""
-          - label: macOS (Apple Silicon DMG)
-            platform: macos-latest
-            args: "--target aarch64-apple-darwin"
-          - label: macOS (Intel DMG)
-            platform: macos-latest
-            args: "--target x86_64-apple-darwin"
           - label: Linux (x64 DEB/AppImage)
             platform: ubuntu-22.04
-            args: ""
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -74,8 +70,6 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -90,7 +84,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Tauri bundles & upload to GitHub Draft Release
+      - name: Build & upload desktop installers
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -103,19 +97,18 @@ jobs:
             Minimalist, privacy-first downloader for **public, non-DRM** video and audio across 7 platforms: **TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, and Threads**.
 
             ### Downloads
-            - **Windows (x64):** `.exe` (NSIS installer) or `.msi`
-            - **macOS:** `.dmg` (Apple Silicon `aarch64` or Intel `x64`)
-            - **Linux (x64):** `.AppImage` or `.deb`
+            - **Windows (x64):** `Simpan_*_x64-setup.exe` (recommended) or `Simpan_*_x64_en-US.msi`
             - **Android (7.0+):** `Simpan-*-android.apk` *(includes bundled `yt-dlp` & `FFmpeg` — install directly on your phone!)*
+            - **Linux (x64):** `.AppImage` or `.deb`
+            - **macOS (Universal):** `.dmg` *(Apple Silicon & Intel — attached automatically when macOS runner completes)*
 
-            ### Desktop Prerequisites
+            ### Prerequisites
             Desktop builds use local `yt-dlp` and `FFmpeg` on your system `PATH`. Android APK bundles both automatically.
 
             ### Changelog
             See [`CHANGELOG.md`](CHANGELOG.md) for the complete list of changes.
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
 
   build-android:
     name: Build Android APK
@@ -164,9 +157,9 @@ jobs:
           name: simpan-android-apk
           path: release-android/*.apk
 
-  finalize-release:
-    name: Attach Android APK & Publish Release
-    needs: [publish-tauri, build-android]
+  publish-release:
+    name: Publish Release (Windows, Linux & Android)
+    needs: [build-windows-linux, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -184,3 +177,38 @@ jobs:
         run: |
           gh release upload "$TAG_NAME" release-android/*.apk --clobber
           gh release edit "$TAG_NAME" --draft=false --latest
+
+  build-macos:
+    name: Build macOS Universal DMG (non-blocking)
+    needs: publish-release
+    continue-on-error: true
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build macOS Universal DMG & attach to published Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
+          releaseName: "Simpan ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}"
+          releaseDraft: false
+          prerelease: false
+          args: "--target universal-apple-darwin"
