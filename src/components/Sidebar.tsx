@@ -55,7 +55,7 @@ export function Sidebar({
         <div className="brand-text">
           <div className="brand-title-row">
             <span className="brand-name">Simpan</span>
-            <span className="version-pill">v0.1</span>
+            <span className="version-pill">v1.0</span>
           </div>
           <span className="brand-tagline">Public Media Downloader</span>
         </div>

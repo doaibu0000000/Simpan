@@ -1,7 +1,7 @@
 {
   "name": "simpan",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Aplikasi desktop Tauri v2 untuk mengunduh video publik dari TikTok, YouTube, Instagram, Facebook, X, Pinterest, dan Threads.",
   "type": "module",
   "scripts": {
