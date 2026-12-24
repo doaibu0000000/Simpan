@@ -3,10 +3,10 @@ import {
   AppShell,
   DependencyDoctorBanner,
   DownloadView,
+  HistoryView,
   PlatformMatrixModal,
   QueueView,
   SettingsView,
-  TabPlaceholderView,
   ThemeToggle,
   ToastProvider,
   type AppTabId,
@@ -296,6 +296,25 @@ function AppContent() {
     [pushToast],
   );
 
+  const handleRedownloadFromHistory = useCallback(
+    (url: string, title?: string) => {
+      setActiveTab("download");
+      setExampleUrlRequest((prev) => ({
+        url,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      pushToast({
+        tone: "info",
+        title: "Siap Diunduh Ulang",
+        message: title
+          ? `"${title}" dimasukkan ke kolom Download. Klik Periksa Media untuk memilih format.`
+          : "URL dari riwayat dimasukkan ke kolom Download. Klik Periksa Media untuk memulai.",
+        durationMs: 4000,
+      });
+    },
+    [pushToast],
+  );
+
   function renderActiveView() {
     switch (activeTab) {
       case "download":
@@ -312,17 +331,9 @@ function AppContent() {
         );
       case "history":
         return (
-          <TabPlaceholderView
-            tabId="history"
-            headline="Riwayat unduhan masih kosong"
-            summary="Daftar video dan audio yang selesai diunduh akan tersimpan secara lokal lengkap dengan pencarian judul dan filter 7 platform."
-            roadmapHint="Fase 7 • PR #38 & #40"
-            highlights={[
-              "Pencarian instan berdasarkan judul & filter per platform",
-              "Aksi cepat buka file, tampilkan di folder, atau unduh ulang",
-              "Penyimpanan lokal persisten tanpa cloud atau akun",
-            ]}
-            onGoToDownload={() => setActiveTab("download")}
+          <HistoryView
+            onRedownloadUrl={handleRedownloadFromHistory}
+            onNavigateToDownload={() => setActiveTab("download")}
           />
         );
       case "settings":

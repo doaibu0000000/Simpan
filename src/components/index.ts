@@ -61,6 +61,11 @@ export {
 } from "./navigation";
 export { DownloadView, type DownloadViewProps } from "./views/DownloadView";
 export {
+  HistoryView,
+  type HistoryPlatformFilter,
+  type HistoryViewProps,
+} from "./views/HistoryView";
+export {
   QueueView,
   type QueueFilterId,
   type QueueViewProps,
