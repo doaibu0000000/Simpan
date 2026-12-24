@@ -32,10 +32,12 @@ import {
   AlertTriangleIcon,
   CheckCircleIcon,
   ClipboardIcon,
+  CloseIcon,
   CopyIcon,
   ExternalLinkIcon,
   FolderIcon,
   GaugeIcon,
+  GlobeIcon,
   InfoCircleIcon,
   MonitorIcon,
   MoonIcon,
@@ -63,6 +65,15 @@ export interface SettingsViewProps {
 const DEFAULT_OUTPUT_TEMPLATE = "%(title).120B [%(id)s].%(ext)s";
 const DEFAULT_SUBTITLE_LANG = "id,en";
 const MAX_FILENAME_TEMPLATE_CHARS = 200;
+const MAX_RATE_LIMIT_CHARS = 24;
+const MAX_PROXY_URL_CHARS = 512;
+const ALLOWED_PROXY_SCHEMES = new Set([
+  "http",
+  "https",
+  "socks4",
+  "socks5",
+  "socks5h",
+]);
 const BROWSER_PREVIEW_DIR = "~/Downloads/Simpan";
 const BROWSER_PREVIEW_CONFIG_PATH = "~/.config/simpan/settings.json (Preview)";
 const PREVIEW_STORAGE_KEY = "simpan-preview-settings-v1";
@@ -79,7 +90,21 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   embedThumbnail: true,
   clipboardWatcherEnabled: false,
   theme: null,
+  downloadRateLimit: null,
+  proxyUrl: null,
 };
+
+const RATE_LIMIT_CHIPS: ReadonlyArray<{
+  label: string;
+  value: string | null;
+}> = [
+  { label: "Tanpa Batas", value: null },
+  { label: "500K", value: "500K" },
+  { label: "1M", value: "1M" },
+  { label: "2M", value: "2M" },
+  { label: "5M", value: "5M" },
+  { label: "10M", value: "10M" },
+];
 
 interface QualityPresetChoice {
   preset: DownloadQualityPreset;
@@ -275,6 +300,84 @@ function validateSubtitleLangClient(raw: string): string | null {
   return null;
 }
 
+function normalizeRateLimitClient(raw: string | null): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)([bkmgBKMG])?$/);
+  if (!match) return trimmed;
+  return `${match[1]}${match[2] ? match[2].toUpperCase() : ""}`;
+}
+
+function validateRateLimitClient(raw: string | null): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.length > MAX_RATE_LIMIT_CHARS) {
+    return `Format batas kecepatan terlalu panjang (maksimal ${MAX_RATE_LIMIT_CHARS} karakter).`;
+  }
+  if (trimmed.startsWith("-")) {
+    return "Batas kecepatan tidak boleh diawali tanda '-'.";
+  }
+  if (/[\s\u0000-\u001F\u007F]/.test(trimmed) || !/^[\x20-\x7E]+$/.test(trimmed)) {
+    return "Batas kecepatan tidak boleh mengandung spasi atau karakter ilegal. Contoh: 500K, 2M, 5.5M.";
+  }
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)([BKMG])?$/i);
+  if (!match) {
+    return "Format batas kecepatan tidak valid. Gunakan angka positif dengan satuan B/K/M/G (contoh: 500K, 2M, 5.5M).";
+  }
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) {
+    return "Batas kecepatan harus lebih besar dari 0 (kosongkan untuk tanpa batas).";
+  }
+  return null;
+}
+
+function normalizeProxyUrlClient(raw: string | null): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return null;
+  const match = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/);
+  if (!match) return trimmed;
+  return `${match[1].toLowerCase()}://${match[2]}`;
+}
+
+function validateProxyUrlClient(raw: string | null): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.length > MAX_PROXY_URL_CHARS) {
+    return `URL proxy terlalu panjang (maksimal ${MAX_PROXY_URL_CHARS} karakter).`;
+  }
+  if (trimmed.startsWith("-")) {
+    return "URL proxy tidak boleh diawali tanda '-'.";
+  }
+  if (/[\s\u0000-\u001F\u007F]/.test(trimmed)) {
+    return "URL proxy tidak boleh mengandung spasi atau baris baru.";
+  }
+  const match = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/);
+  if (!match) {
+    return "Format URL proxy tidak valid. Contoh: http://127.0.0.1:8080 atau socks5://127.0.0.1:1080.";
+  }
+  const scheme = match[1].toLowerCase();
+  if (!ALLOWED_PROXY_SCHEMES.has(scheme)) {
+    return `Skema proxy '${scheme}://' tidak didukung. Gunakan http://, https://, socks4://, socks5://, atau socks5h://.`;
+  }
+  const rest = match[2];
+  if (!rest) {
+    return "URL proxy harus menyertakan alamat host yang valid.";
+  }
+  try {
+    const parsed = new URL(`http://${rest}`);
+    if (!parsed.hostname) {
+      return "URL proxy harus menyertakan alamat host yang valid.";
+    }
+  } catch {
+    return "Format URL proxy tidak valid. Contoh: http://127.0.0.1:8080 atau socks5://127.0.0.1:1080.";
+  }
+  return null;
+}
+
 function presetsEqual(
   a: DownloadQualityPreset,
   b: DownloadQualityPreset,
@@ -299,7 +402,10 @@ function areSettingsEqual(a: AppSettings, b: AppSettings): boolean {
     a.embedMetadata === b.embedMetadata &&
     a.embedThumbnail === b.embedThumbnail &&
     a.clipboardWatcherEnabled === b.clipboardWatcherEnabled &&
-    (a.theme ?? null) === (b.theme ?? null)
+    (a.theme ?? null) === (b.theme ?? null) &&
+    normalizeRateLimitClient(a.downloadRateLimit) ===
+      normalizeRateLimitClient(b.downloadRateLimit) &&
+    normalizeProxyUrlClient(a.proxyUrl) === normalizeProxyUrlClient(b.proxyUrl)
   );
 }
 
@@ -347,6 +453,10 @@ export function SettingsView({
   const concurrencySliderId = useId();
   const subtitleLangInputId = useId();
   const subtitleLangErrorId = useId();
+  const rateLimitInputId = useId();
+  const rateLimitErrorId = useId();
+  const proxyUrlInputId = useId();
+  const proxyUrlErrorId = useId();
 
   const [savedSettings, setSavedSettings] =
     useState<AppSettings>(DEFAULT_APP_SETTINGS);
@@ -591,8 +701,18 @@ export function SettingsView({
     () => validateSubtitleLangClient(draft.defaultSubtitleLang),
     [draft.defaultSubtitleLang],
   );
+  const rateLimitError = useMemo(
+    () => validateRateLimitClient(draft.downloadRateLimit),
+    [draft.downloadRateLimit],
+  );
+  const proxyUrlError = useMemo(
+    () => validateProxyUrlClient(draft.proxyUrl),
+    [draft.proxyUrl],
+  );
 
-  const hasValidationError = Boolean(filenameError || subtitleLangError);
+  const hasValidationError = Boolean(
+    filenameError || subtitleLangError || rateLimitError || proxyUrlError,
+  );
   const isDirty = useMemo(
     () => !areSettingsEqual(draft, savedSettings),
     [draft, savedSettings],
@@ -728,6 +848,8 @@ export function SettingsView({
           6,
           Math.max(1, Math.round(draft.maxConcurrentDownloads)),
         ),
+        downloadRateLimit: normalizeRateLimitClient(draft.downloadRateLimit),
+        proxyUrl: normalizeProxyUrlClient(draft.proxyUrl),
       };
 
       if (!isDesktopRuntime) {
@@ -1852,6 +1974,210 @@ export function SettingsView({
                       </button>
                     </div>
                   </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 5. Jaringan Lanjutan (Batas Kecepatan & Proxy) */}
+          <section className="card settings-section-card is-full-width">
+            <header className="settings-card-header">
+              <span className="settings-section-icon" aria-hidden="true">
+                <GlobeIcon />
+              </span>
+              <div>
+                <h4>Jaringan Lanjutan (Batas Kecepatan &amp; Proxy)</h4>
+                <p>
+                  Batasi bandwidth unduhan agar koneksi tetap lega, atau rutekan
+                  permintaan inspeksi &amp; unduhan publik melalui proxy lokal
+                  Anda.
+                </p>
+              </div>
+            </header>
+
+            <div className="settings-network-grid">
+              <div className="settings-field-group">
+                <div className="settings-field-label-row">
+                  <label
+                    htmlFor={rateLimitInputId}
+                    className="settings-field-label"
+                  >
+                    Batas Kecepatan Unduhan (<code>--limit-rate</code>)
+                  </label>
+                  <span
+                    className={
+                      draft.downloadRateLimit?.trim()
+                        ? "settings-origin-tag is-custom"
+                        : "settings-origin-tag"
+                    }
+                  >
+                    {draft.downloadRateLimit?.trim()
+                      ? `${normalizeRateLimitClient(draft.downloadRateLimit)}/s`
+                      : "Tanpa Batas"}
+                  </span>
+                </div>
+
+                <div className="settings-input-with-clear">
+                  <input
+                    id={rateLimitInputId}
+                    type="text"
+                    className={
+                      rateLimitError
+                        ? "settings-text-input is-mono is-invalid"
+                        : "settings-text-input is-mono"
+                    }
+                    value={draft.downloadRateLimit ?? ""}
+                    onChange={(event) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        downloadRateLimit: event.target.value || null,
+                      }))
+                    }
+                    placeholder="Kosongkan untuk tanpa batas (contoh: 2M, 500K, 5.5M)"
+                    aria-invalid={Boolean(rateLimitError)}
+                    aria-describedby={
+                      rateLimitError ? rateLimitErrorId : undefined
+                    }
+                    spellCheck={false}
+                  />
+                  {draft.downloadRateLimit ? (
+                    <button
+                      type="button"
+                      className="btn-secondary settings-inline-clear-btn"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          downloadRateLimit: null,
+                        }))
+                      }
+                      aria-label="Hapus batas kecepatan unduhan"
+                      title="Tanpa batas"
+                    >
+                      <CloseIcon className="settings-btn-icon" />
+                    </button>
+                  ) : null}
+                </div>
+
+                <div
+                  className="settings-chip-row"
+                  aria-label="Preset batas kecepatan unduhan"
+                >
+                  {RATE_LIMIT_CHIPS.map((chip) => {
+                    const active =
+                      normalizeRateLimitClient(draft.downloadRateLimit) ===
+                      chip.value;
+                    return (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        className={
+                          active ? "settings-chip is-active" : "settings-chip"
+                        }
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            downloadRateLimit: chip.value,
+                          }))
+                        }
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {rateLimitError ? (
+                  <p
+                    id={rateLimitErrorId}
+                    className="settings-field-error"
+                    role="alert"
+                  >
+                    {rateLimitError}
+                  </p>
+                ) : (
+                  <p className="settings-field-hint">
+                    Mendukung angka positif dengan satuan <code>B</code>,{" "}
+                    <code>K</code>, <code>M</code>, atau <code>G</code> per
+                    detik (mis. <code>500K</code>, <code>2M</code>,{" "}
+                    <code>5.5M</code>). Kosongkan untuk kecepatan penuh.
+                  </p>
+                )}
+              </div>
+
+              <div className="settings-field-group">
+                <div className="settings-field-label-row">
+                  <label
+                    htmlFor={proxyUrlInputId}
+                    className="settings-field-label"
+                  >
+                    URL Proxy Opsional (<code>--proxy</code>)
+                  </label>
+                  <span
+                    className={
+                      draft.proxyUrl?.trim()
+                        ? "settings-origin-tag is-custom"
+                        : "settings-origin-tag"
+                    }
+                  >
+                    {draft.proxyUrl?.trim() ? "Proxy Aktif" : "Koneksi Langsung"}
+                  </span>
+                </div>
+
+                <div className="settings-input-with-clear">
+                  <input
+                    id={proxyUrlInputId}
+                    type="text"
+                    className={
+                      proxyUrlError
+                        ? "settings-text-input is-mono is-invalid"
+                        : "settings-text-input is-mono"
+                    }
+                    value={draft.proxyUrl ?? ""}
+                    onChange={(event) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        proxyUrl: event.target.value || null,
+                      }))
+                    }
+                    placeholder="http://127.0.0.1:8080 atau socks5://127.0.0.1:1080"
+                    aria-invalid={Boolean(proxyUrlError)}
+                    aria-describedby={proxyUrlError ? proxyUrlErrorId : undefined}
+                    spellCheck={false}
+                  />
+                  {draft.proxyUrl ? (
+                    <button
+                      type="button"
+                      className="btn-secondary settings-inline-clear-btn"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          proxyUrl: null,
+                        }))
+                      }
+                      aria-label="Bersihkan URL proxy"
+                      title="Bersihkan"
+                    >
+                      <CloseIcon className="settings-btn-icon" />
+                      <span>Bersihkan</span>
+                    </button>
+                  ) : null}
+                </div>
+
+                {proxyUrlError ? (
+                  <p
+                    id={proxyUrlErrorId}
+                    className="settings-field-error"
+                    role="alert"
+                  >
+                    {proxyUrlError}
+                  </p>
+                ) : (
+                  <p className="settings-field-hint">
+                    Mendukung skema <code>http://</code>, <code>https://</code>,{" "}
+                    <code>socks4://</code>, <code>socks5://</code>, dan{" "}
+                    <code>socks5h://</code> untuk inspeksi metadata, playlist,
+                    dan unduhan konten publik non-DRM.
+                  </p>
                 )}
               </div>
             </div>

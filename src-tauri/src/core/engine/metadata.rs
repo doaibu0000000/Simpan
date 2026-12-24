@@ -9,6 +9,7 @@ use tokio::process::Command;
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
 use crate::core::engine::EngineError;
 use crate::core::platform::detect_platform_url;
+use crate::core::storage::settings::validate_proxy_url;
 
 /// Batas waktu default untuk menjalankan `yt-dlp --dump-json`.
 pub const DEFAULT_METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -139,6 +140,24 @@ pub fn build_metadata_args(url: &str) -> Vec<String> {
     ]
 }
 
+/// Menyusun argumen aman `yt-dlp --dump-json` dengan dukungan `--proxy <url>` opsional.
+pub fn build_metadata_args_with_proxy(
+    url: &str,
+    proxy_url: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
+    let mut args = vec![
+        "--dump-json".to_string(),
+        "--no-playlist".to_string(),
+        "--skip-download".to_string(),
+        "--no-warnings".to_string(),
+        "--no-color".to_string(),
+    ];
+    append_optional_proxy_arg(&mut args, proxy_url)?;
+    args.push("--".to_string());
+    args.push(url.trim().to_string());
+    Ok(args)
+}
+
 /// Menyusun argumen aman untuk inspeksi postingan multi-media (Instagram Carousel & Threads)
 /// memakai `--dump-single-json` tanpa `--no-playlist` agar seluruh klip dalam `entries` terdeteksi.
 pub fn build_multi_media_metadata_args(url: &str) -> Vec<String> {
@@ -150,6 +169,36 @@ pub fn build_multi_media_metadata_args(url: &str) -> Vec<String> {
         "--".to_string(),
         url.trim().to_string(),
     ]
+}
+
+/// Menyusun argumen aman inspeksi multi-media dengan dukungan `--proxy <url>` opsional.
+pub fn build_multi_media_metadata_args_with_proxy(
+    url: &str,
+    proxy_url: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--skip-download".to_string(),
+        "--no-warnings".to_string(),
+        "--no-color".to_string(),
+    ];
+    append_optional_proxy_arg(&mut args, proxy_url)?;
+    args.push("--".to_string());
+    args.push(url.trim().to_string());
+    Ok(args)
+}
+
+fn append_optional_proxy_arg(
+    args: &mut Vec<String>,
+    proxy_url: Option<&str>,
+) -> Result<(), EngineError> {
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_proxy_url(raw_proxy)
+            .map_err(|message| EngineError::InvalidOrUnsupportedUrl { message })?;
+        args.push("--proxy".to_string());
+        args.push(valid);
+    }
+    Ok(())
 }
 
 /// Memetakan pesan error `stderr` dari `yt-dlp` menjadi kategori `EngineError` terstruktur.
@@ -321,10 +370,21 @@ pub async fn fetch_raw_metadata_with_binary_mode(
     allow_multi_media: bool,
     timeout: Duration,
 ) -> Result<RawYtDlpMetadata, EngineError> {
+    fetch_raw_metadata_with_binary_options(binary, url, allow_multi_media, None, timeout).await
+}
+
+/// Menjalankan inspeksi metadata `yt-dlp` secara async dengan dukungan `proxy_url` opsional.
+pub async fn fetch_raw_metadata_with_binary_options(
+    binary: &Path,
+    url: &str,
+    allow_multi_media: bool,
+    proxy_url: Option<&str>,
+    timeout: Duration,
+) -> Result<RawYtDlpMetadata, EngineError> {
     let args = if allow_multi_media {
-        build_multi_media_metadata_args(url)
+        build_multi_media_metadata_args_with_proxy(url, proxy_url)?
     } else {
-        build_metadata_args(url)
+        build_metadata_args_with_proxy(url, proxy_url)?
     };
     let child = spawn_with_etxtbsy_retry(binary, &args).await?;
 
@@ -729,5 +789,32 @@ mod tests {
         assert_eq!(parsed.entries.len(), 2);
         assert_eq!(parsed.entries[0].as_ref().unwrap().id, "clip1");
         assert_eq!(parsed.entries[1].as_ref().unwrap().id, "clip2");
+    }
+
+    #[test]
+    fn metadata_args_with_proxy_append_validated_proxy_before_separator() {
+        let args = build_metadata_args_with_proxy(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            Some("http://127.0.0.1:8080"),
+        )
+        .expect("build metadata args with proxy");
+        let proxy_idx = args.iter().position(|a| a == "--proxy").expect("--proxy");
+        let sep_idx = args.iter().position(|a| a == "--").expect("--");
+        assert_eq!(args.get(proxy_idx + 1).map(String::as_str), Some("http://127.0.0.1:8080"));
+        assert!(proxy_idx < sep_idx);
+
+        let multi = build_multi_media_metadata_args_with_proxy(
+            "https://www.instagram.com/p/Cx9AbC12345/",
+            Some("socks5h://127.0.0.1:9050"),
+        )
+        .expect("build multi-media args with proxy");
+        assert!(multi.contains(&"--proxy".to_string()));
+        assert!(multi.contains(&"socks5h://127.0.0.1:9050".to_string()));
+
+        assert!(build_metadata_args_with_proxy(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            Some("ftp://127.0.0.1:21"),
+        )
+        .is_err());
     }
 }

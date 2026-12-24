@@ -61,6 +61,8 @@ const DEFAULT_FALLBACK_SETTINGS: AppSettings = {
   embedThumbnail: true,
   clipboardWatcherEnabled: false,
   theme: null,
+  downloadRateLimit: null,
+  proxyUrl: null,
 };
 
 function readPreviewAppSettings(): AppSettings {

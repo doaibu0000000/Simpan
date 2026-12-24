@@ -416,6 +416,8 @@ export interface AppSettings {
   embedThumbnail: boolean;
   clipboardWatcherEnabled: boolean;
   theme: "dark" | "light" | null;
+  downloadRateLimit: string | null;
+  proxyUrl: string | null;
 }
 
 export interface SettingsResponse {

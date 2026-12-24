@@ -11,6 +11,7 @@ use crate::core::engine::EngineError;
 use crate::core::models::{MediaKind, Platform};
 use crate::core::platform::youtube::parse_youtube_url;
 use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
+use crate::core::storage::settings::validate_proxy_url;
 
 /// Batas waktu default untuk mengambil daftar entri playlist YouTube via `yt-dlp --flat-playlist`.
 pub const DEFAULT_PLAYLIST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -137,6 +138,29 @@ pub fn build_playlist_args(playlist_url: &str) -> Vec<String> {
         "--".to_string(),
         playlist_url.trim().to_string(),
     ]
+}
+
+/// Merakit argumen CLI aman inspeksi playlist dengan dukungan `--proxy <url>` opsional.
+pub fn build_playlist_args_with_proxy(
+    playlist_url: &str,
+    proxy_url: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
+    let mut args = vec![
+        "--flat-playlist".to_string(),
+        "--dump-single-json".to_string(),
+        "--no-warnings".to_string(),
+        "--no-color".to_string(),
+        "--skip-download".to_string(),
+    ];
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_proxy_url(raw_proxy)
+            .map_err(|message| EngineError::InvalidOrUnsupportedUrl { message })?;
+        args.push("--proxy".to_string());
+        args.push(valid);
+    }
+    args.push("--".to_string());
+    args.push(playlist_url.trim().to_string());
+    Ok(args)
 }
 
 fn clean_optional(value: Option<String>) -> Option<String> {
@@ -356,7 +380,17 @@ pub async fn fetch_playlist_with_binary(
     playlist_url: &str,
     timeout: Duration,
 ) -> Result<PlaylistInfo, EngineError> {
-    let args = build_playlist_args(playlist_url);
+    fetch_playlist_with_binary_and_proxy(binary, playlist_url, None, timeout).await
+}
+
+/// Menjalankan `yt-dlp --flat-playlist --dump-single-json` secara async dengan `proxy_url` opsional.
+pub async fn fetch_playlist_with_binary_and_proxy(
+    binary: &Path,
+    playlist_url: &str,
+    proxy_url: Option<&str>,
+    timeout: Duration,
+) -> Result<PlaylistInfo, EngineError> {
+    let args = build_playlist_args_with_proxy(playlist_url, proxy_url)?;
     let child = spawn_with_etxtbsy_retry(binary, &args).await?;
 
     let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
@@ -668,5 +702,24 @@ mod tests {
         .await
         .expect_err("private playlist must fail with PrivateOrAuthRequired");
         assert_eq!(err, EngineError::PrivateOrAuthRequired);
+    }
+
+    #[test]
+    fn playlist_args_with_proxy_append_validated_proxy_and_reject_unsafe_scheme() {
+        let args = build_playlist_args_with_proxy(
+            "https://www.youtube.com/playlist?list=PLDemo44",
+            Some("socks5://127.0.0.1:1080"),
+        )
+        .expect("build playlist args with proxy");
+        let proxy_idx = args.iter().position(|a| a == "--proxy").expect("--proxy");
+        let sep_idx = args.iter().position(|a| a == "--").expect("--");
+        assert_eq!(args.get(proxy_idx + 1).map(String::as_str), Some("socks5://127.0.0.1:1080"));
+        assert!(proxy_idx < sep_idx);
+
+        assert!(build_playlist_args_with_proxy(
+            "https://www.youtube.com/playlist?list=PLDemo44",
+            Some("--exec=calc"),
+        )
+        .is_err());
     }
 }

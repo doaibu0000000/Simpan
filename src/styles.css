@@ -6751,3 +6751,44 @@ code {
 .settings-ytdlp-feedback.is-warn {
   color: var(--warning);
 }
+
+/* ==========================================================================
+   Advanced Network Settings — Rate Limit & Proxy (PR #44)
+   ========================================================================== */
+
+.settings-section-card.is-full-width {
+  grid-column: 1 / -1;
+}
+
+.settings-network-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.settings-input-with-clear {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-input-with-clear .settings-text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-inline-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+@media (max-width: 860px) {
+  .settings-network-grid {
+    grid-template-columns: 1fr;
+  }
+}

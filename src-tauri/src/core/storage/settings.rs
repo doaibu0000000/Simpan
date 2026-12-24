@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::core::engine::audio::AudioQuality;
 use crate::core::engine::download::{validate_subtitle_lang, DEFAULT_OUTPUT_TEMPLATE};
@@ -18,6 +19,10 @@ pub const SETTINGS_FILENAME: &str = "settings.json";
 pub const DEFAULT_SUBTITLE_LANG: &str = "id,en";
 
 const MAX_FILENAME_TEMPLATE_CHARS: usize = 200;
+const MAX_RATE_LIMIT_CHARS: usize = 24;
+const MAX_PROXY_URL_CHARS: usize = 512;
+
+const ALLOWED_PROXY_SCHEMES: [&str; 5] = ["http", "https", "socks4", "socks5", "socks5h"];
 
 static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -89,6 +94,12 @@ pub struct AppSettings {
     /// Preferensi tema tersimpan (`"dark"` | `"light"` | `None` mengikuti sistem).
     #[serde(default)]
     pub theme: Option<String>,
+    /// Batas kecepatan unduhan opsional `yt-dlp --limit-rate` (mis. `"500K"`, `"2M"`, `"5.5M"`, `None` = tanpa batas).
+    #[serde(default)]
+    pub download_rate_limit: Option<String>,
+    /// URL proxy opsional `yt-dlp --proxy` (`http://`, `https://`, `socks4://`, `socks5://`, `socks5h://`).
+    #[serde(default)]
+    pub proxy_url: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -105,6 +116,8 @@ impl Default for AppSettings {
             embed_thumbnail: true,
             clipboard_watcher_enabled: false,
             theme: None,
+            download_rate_limit: None,
+            proxy_url: None,
         }
     }
 }
@@ -182,6 +195,140 @@ pub fn validate_filename_template(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Memvalidasi dan menormalisasi batas kecepatan `yt-dlp --limit-rate` (mis. `"500K"`, `"2M"`,
+/// `"5.5M"`, `"10M"`, atau angka byte positif seperti `"100000"`).
+/// Menolak awalan `-` (flag injection), spasi, karakter ilegal, suffix tak dikenal, dan nilai `0`.
+pub fn validate_rate_limit(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Batas kecepatan tidak boleh kosong.".to_string());
+    }
+
+    if trimmed.len() > MAX_RATE_LIMIT_CHARS {
+        return Err(format!(
+            "Format batas kecepatan terlalu panjang (maksimal {MAX_RATE_LIMIT_CHARS} karakter)."
+        ));
+    }
+
+    if trimmed.starts_with('-') {
+        return Err("Batas kecepatan tidak boleh diawali tanda '-'.".to_string());
+    }
+
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || !c.is_ascii())
+    {
+        return Err(
+            "Batas kecepatan tidak boleh mengandung spasi atau karakter ilegal. Contoh: 500K, 2M, 5.5M."
+                .to_string(),
+        );
+    }
+
+    let bytes = trimmed.as_bytes();
+    let (num_part, unit_suffix) = match bytes.last().copied() {
+        Some(last) if last.is_ascii_alphabetic() => {
+            let unit = (last as char).to_ascii_uppercase();
+            if !matches!(unit, 'B' | 'K' | 'M' | 'G') {
+                return Err(
+                    "Satuan batas kecepatan tidak dikenali. Gunakan satuan B, K, M, atau G (contoh: 500K, 2M, 5.5M)."
+                        .to_string(),
+                );
+            }
+            (&trimmed[..trimmed.len() - 1], Some(unit))
+        }
+        _ => (trimmed, None),
+    };
+
+    if num_part.is_empty()
+        || num_part.starts_with('.')
+        || num_part.ends_with('.')
+        || num_part.matches('.').count() > 1
+        || !num_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return Err(
+            "Format batas kecepatan tidak valid. Gunakan angka positif dengan satuan opsional K/M/G (contoh: 500K, 2M, 5.5M)."
+                .to_string(),
+        );
+    }
+
+    let value = num_part.parse::<f64>().map_err(|_| {
+        "Angka batas kecepatan tidak valid. Contoh yang valid: 500K, 2M, 5.5M.".to_string()
+    })?;
+
+    if !value.is_finite() || value <= 0.0 {
+        return Err("Batas kecepatan harus lebih besar dari 0 (kosongkan untuk tanpa batas).".to_string());
+    }
+
+    match unit_suffix {
+        Some(unit) => Ok(format!("{num_part}{unit}")),
+        None => Ok(num_part.to_string()),
+    }
+}
+
+/// Memvalidasi URL proxy opsional untuk `yt-dlp --proxy`.
+/// Hanya mengizinkan skema `http://`, `https://`, `socks4://`, `socks5://`, dan `socks5h://`
+/// dengan host valid serta menolak awalan `-`, spasi/newline, dan karakter kontrol.
+pub fn validate_proxy_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL proxy tidak boleh kosong.".to_string());
+    }
+
+    if trimmed.len() > MAX_PROXY_URL_CHARS {
+        return Err(format!(
+            "URL proxy terlalu panjang (maksimal {MAX_PROXY_URL_CHARS} karakter)."
+        ));
+    }
+
+    if trimmed.starts_with('-') {
+        return Err("URL proxy tidak boleh diawali tanda '-'.".to_string());
+    }
+
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("URL proxy tidak boleh mengandung spasi atau baris baru.".to_string());
+    }
+
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        "Format URL proxy tidak valid. Contoh: http://127.0.0.1:8080 atau socks5://127.0.0.1:1080."
+            .to_string()
+    })?;
+
+    let scheme = parsed.scheme();
+    if !ALLOWED_PROXY_SCHEMES.contains(&scheme) {
+        return Err(format!(
+            "Skema proxy '{scheme}://' tidak didukung. Gunakan http://, https://, socks4://, socks5://, atau socks5h://."
+        ));
+    }
+
+    let host = parsed.host_str().unwrap_or("").trim();
+    if host.is_empty() {
+        return Err("URL proxy harus menyertakan alamat host yang valid.".to_string());
+    }
+
+    // Normalisasi skema ke huruf kecil sembari menjaga format host/port pengguna tetap bersih.
+    if let Some((_, rest)) = trimmed.split_once("://") {
+        Ok(format!("{scheme}://{rest}"))
+    } else {
+        Ok(parsed.to_string())
+    }
+}
+
+fn validate_optional_rate_limit(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    validate_rate_limit(&value).map(Some)
+}
+
+fn validate_optional_proxy_url(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    validate_proxy_url(&value).map(Some)
+}
+
 /// Memvalidasi dan menormalisasi `AppSettings` secara ketat sebelum disimpan oleh pengguna.
 pub fn validate_settings(mut settings: AppSettings) -> Result<AppSettings, String> {
     settings.default_download_dir = settings
@@ -201,6 +348,8 @@ pub fn validate_settings(mut settings: AppSettings) -> Result<AppSettings, Strin
     }
 
     settings.theme = normalize_theme(settings.theme)?;
+    settings.download_rate_limit = validate_optional_rate_limit(settings.download_rate_limit)?;
+    settings.proxy_url = validate_optional_proxy_url(settings.proxy_url)?;
 
     Ok(settings)
 }
@@ -228,6 +377,9 @@ pub fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     };
 
     settings.theme = normalize_theme(settings.theme).unwrap_or(None);
+    settings.download_rate_limit =
+        validate_optional_rate_limit(settings.download_rate_limit).unwrap_or(None);
+    settings.proxy_url = validate_optional_proxy_url(settings.proxy_url).unwrap_or(None);
 
     settings
 }
@@ -414,12 +566,16 @@ mod tests {
         assert!(defaults.embed_thumbnail);
         assert!(!defaults.clipboard_watcher_enabled);
         assert_eq!(defaults.theme, None);
+        assert_eq!(defaults.download_rate_limit, None);
+        assert_eq!(defaults.proxy_url, None);
 
         let json = serde_json::to_string(&defaults).expect("serialize AppSettings");
         assert!(json.contains("\"defaultDownloadDir\":null"));
         assert!(json.contains("\"maxConcurrentDownloads\":2"));
         assert!(json.contains("\"filenameTemplate\""));
         assert!(json.contains("\"clipboardWatcherEnabled\":false"));
+        assert!(json.contains("\"downloadRateLimit\":null"));
+        assert!(json.contains("\"proxyUrl\":null"));
 
         let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize AppSettings");
         assert_eq!(parsed, defaults);
@@ -474,11 +630,15 @@ mod tests {
             embed_thumbnail: false,
             clipboard_watcher_enabled: true,
             theme: Some("dark".to_string()),
+            download_rate_limit: Some("2.5m".to_string()),
+            proxy_url: Some("socks5://127.0.0.1:1080".to_string()),
         };
 
         let saved = store.update(custom).expect("save custom settings");
         assert_eq!(saved.default_download_dir.as_deref(), Some("D:/Media/Simpan"));
         assert_eq!(saved.max_concurrent_downloads, 4);
+        assert_eq!(saved.download_rate_limit.as_deref(), Some("2.5M"));
+        assert_eq!(saved.proxy_url.as_deref(), Some("socks5://127.0.0.1:1080"));
         assert!(file_path.is_file());
 
         // Reload dari disk ke instance baru -> semua preferensi tetap utuh
@@ -592,5 +752,100 @@ mod tests {
         assert_eq!(store.get(), valid_saved);
         let reloaded = SettingsStore::load_from_path(file_path);
         assert_eq!(reloaded.get(), valid_saved);
+    }
+
+    #[test]
+    fn validate_rate_limit_and_proxy_url_normalize_valid_and_reject_unsafe_inputs() {
+        // Rate limit valid & normalisasi satuan ke huruf kapital
+        assert_eq!(validate_rate_limit("500k").as_deref(), Ok("500K"));
+        assert_eq!(validate_rate_limit(" 2M ").as_deref(), Ok("2M"));
+        assert_eq!(validate_rate_limit("5.5m").as_deref(), Ok("5.5M"));
+        assert_eq!(validate_rate_limit("1g").as_deref(), Ok("1G"));
+        assert_eq!(validate_rate_limit("1048576").as_deref(), Ok("1048576"));
+
+        // Rate limit ilegal / zero / flag injection harus ditolak
+        for bad_rate in [
+            "",
+            "   ",
+            "0",
+            "0K",
+            "0.0M",
+            "-5M",
+            "--exec=calc",
+            "2 M",
+            "5MB",
+            ".5M",
+            "5.M",
+            "1..2M",
+            "2M;whoami",
+        ] {
+            assert!(
+                validate_rate_limit(bad_rate).is_err(),
+                "expected rate limit '{bad_rate}' to be rejected"
+            );
+        }
+
+        // Proxy URL valid untuk semua skema yang diizinkan
+        assert_eq!(
+            validate_proxy_url("HTTP://127.0.0.1:8080").as_deref(),
+            Ok("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            validate_proxy_url("https://proxy.example.com:8443").as_deref(),
+            Ok("https://proxy.example.com:8443")
+        );
+        assert_eq!(
+            validate_proxy_url("socks4://127.0.0.1:1080").as_deref(),
+            Ok("socks4://127.0.0.1:1080")
+        );
+        assert_eq!(
+            validate_proxy_url("socks5://user:pass@127.0.0.1:1080").as_deref(),
+            Ok("socks5://user:pass@127.0.0.1:1080")
+        );
+        assert_eq!(
+            validate_proxy_url("socks5h://127.0.0.1:9050").as_deref(),
+            Ok("socks5h://127.0.0.1:9050")
+        );
+
+        // Proxy ilegal / flag injection / skema tak diizinkan harus ditolak
+        for bad_proxy in [
+            "",
+            "   ",
+            "--exec=calc",
+            "file:///etc/passwd",
+            "ftp://127.0.0.1:21",
+            "javascript:alert(1)",
+            "http://127.0.0.1:8080 --exec=calc",
+            "http://127.0.0.1:8080\n--version",
+            "http://",
+            "socks5://:1080",
+            "not-a-url",
+        ] {
+            assert!(
+                validate_proxy_url(bad_proxy).is_err(),
+                "expected proxy '{bad_proxy}' to be rejected"
+            );
+        }
+
+        // normalize_settings membersihkan nilai rusak dari disk tanpa gagal startup
+        let normalized = normalize_settings(AppSettings {
+            download_rate_limit: Some("--exec=bad".to_string()),
+            proxy_url: Some("file:///etc/passwd".to_string()),
+            ..AppSettings::default()
+        });
+        assert_eq!(normalized.download_rate_limit, None);
+        assert_eq!(normalized.proxy_url, None);
+
+        // validate_settings menolak tegas bila input jaringan tidak valid
+        assert!(validate_settings(AppSettings {
+            download_rate_limit: Some("0M".to_string()),
+            ..AppSettings::default()
+        })
+        .is_err());
+        assert!(validate_settings(AppSettings {
+            proxy_url: Some("ftp://127.0.0.1:21".to_string()),
+            ..AppSettings::default()
+        })
+        .is_err());
     }
 }

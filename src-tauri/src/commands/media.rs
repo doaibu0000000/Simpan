@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
 
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
 use crate::core::engine::carousel::{
@@ -12,15 +13,16 @@ use crate::core::engine::formats::{
     build_quality_presets_for_platform, normalize_media_info, QualityPresetOption,
 };
 use crate::core::engine::metadata::{
-    fetch_raw_metadata_with_binary_mode, DEFAULT_METADATA_TIMEOUT,
+    fetch_raw_metadata_with_binary_options, DEFAULT_METADATA_TIMEOUT,
 };
 use crate::core::engine::playlist::{
-    fetch_playlist_with_binary, resolve_youtube_playlist_url, PlaylistInfo,
+    fetch_playlist_with_binary_and_proxy, resolve_youtube_playlist_url, PlaylistInfo,
     DEFAULT_PLAYLIST_TIMEOUT,
 };
 use crate::core::engine::EngineError;
 use crate::core::models::{MediaInfo, MediaKind};
 use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
+use crate::core::storage::settings::SettingsStore;
 
 /// Payload error terstruktur yang dikirim ke frontend saat inspeksi metadata gagal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +86,16 @@ pub async fn fetch_media_info_with_binary(
     raw_url: &str,
     timeout: Duration,
 ) -> FetchMediaInfoResponse {
+    fetch_media_info_with_binary_and_proxy(binary, raw_url, None, timeout).await
+}
+
+/// Helper testable untuk alur lengkap inspeksi media dengan dukungan `proxy_url` opsional.
+pub async fn fetch_media_info_with_binary_and_proxy(
+    binary: &Path,
+    raw_url: &str,
+    proxy_url: Option<&str>,
+    timeout: Duration,
+) -> FetchMediaInfoResponse {
     let parsed_url = match detect_platform_url(raw_url) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -103,10 +115,11 @@ pub async fn fetch_media_info_with_binary(
 
     let allow_multi_media = supports_multi_media_inspection(&parsed_url);
 
-    match fetch_raw_metadata_with_binary_mode(
+    match fetch_raw_metadata_with_binary_options(
         binary,
         &parsed_url.normalized_url,
         allow_multi_media,
+        proxy_url,
         timeout,
     )
     .await
@@ -146,17 +159,37 @@ pub async fn fetch_media_info_with_binary(
 }
 
 /// Tauri async IPC command untuk mengambil metadata publik, daftar format, dan preset kualitas.
+/// Secara otomatis meneruskan `proxy_url` tersimpan di `SettingsStore` bila dikonfigurasi.
 #[tauri::command]
-pub async fn fetch_media_info(url: String) -> FetchMediaInfoResponse {
+pub async fn fetch_media_info(app: AppHandle, url: String) -> FetchMediaInfoResponse {
     let binary =
         find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-    fetch_media_info_with_binary(&binary, &url, DEFAULT_METADATA_TIMEOUT).await
+    let proxy_url = app
+        .try_state::<SettingsStore>()
+        .and_then(|store| store.get().proxy_url);
+    fetch_media_info_with_binary_and_proxy(
+        &binary,
+        &url,
+        proxy_url.as_deref(),
+        DEFAULT_METADATA_TIMEOUT,
+    )
+    .await
 }
 
 /// Helper testable untuk alur inspeksi playlist publik YouTube memakai `--flat-playlist`.
 pub async fn fetch_playlist_info_with_binary(
     binary: &Path,
     raw_url: &str,
+    timeout: Duration,
+) -> FetchPlaylistInfoResponse {
+    fetch_playlist_info_with_binary_and_proxy(binary, raw_url, None, timeout).await
+}
+
+/// Helper testable untuk alur inspeksi playlist publik YouTube dengan dukungan `proxy_url` opsional.
+pub async fn fetch_playlist_info_with_binary_and_proxy(
+    binary: &Path,
+    raw_url: &str,
+    proxy_url: Option<&str>,
     timeout: Duration,
 ) -> FetchPlaylistInfoResponse {
     let parsed_url = match detect_platform_url(raw_url) {
@@ -186,7 +219,7 @@ pub async fn fetch_playlist_info_with_binary(
         }
     };
 
-    match fetch_playlist_with_binary(binary, &playlist_url, timeout).await {
+    match fetch_playlist_with_binary_and_proxy(binary, &playlist_url, proxy_url, timeout).await {
         Ok(playlist) => FetchPlaylistInfoResponse {
             ok: true,
             playlist: Some(playlist),
@@ -203,11 +236,21 @@ pub async fn fetch_playlist_info_with_binary(
 }
 
 /// Tauri async IPC command untuk mengambil daftar video dalam playlist publik YouTube.
+/// Secara otomatis meneruskan `proxy_url` tersimpan di `SettingsStore` bila dikonfigurasi.
 #[tauri::command]
-pub async fn fetch_playlist_info(url: String) -> FetchPlaylistInfoResponse {
+pub async fn fetch_playlist_info(app: AppHandle, url: String) -> FetchPlaylistInfoResponse {
     let binary =
         find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-    fetch_playlist_info_with_binary(&binary, &url, DEFAULT_PLAYLIST_TIMEOUT).await
+    let proxy_url = app
+        .try_state::<SettingsStore>()
+        .and_then(|store| store.get().proxy_url);
+    fetch_playlist_info_with_binary_and_proxy(
+        &binary,
+        &url,
+        proxy_url.as_deref(),
+        DEFAULT_PLAYLIST_TIMEOUT,
+    )
+    .await
 }
 
 #[cfg(test)]

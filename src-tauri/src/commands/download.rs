@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::commands::queue::{prepare_enqueue_spec, TauriQueueSink};
+use crate::commands::queue::{prepare_enqueue_spec_with_settings, TauriQueueSink};
 use crate::core::engine::audio::{is_audio_preset, AudioQuality};
 use crate::core::engine::download::DownloadCommandOptions;
 use crate::core::filesystem::{expected_extension_for_preset, resolve_unique_filename_stem};
@@ -12,6 +12,7 @@ use crate::core::models::{
     DownloadQualityPreset, DownloadStatus, Platform, SubtitleDownloadMode,
 };
 use crate::core::queue::DownloadQueueManager;
+use crate::core::storage::settings::{AppSettings, SettingsStore};
 
 /// Payload IPC untuk memulai atau memasukkan satu unduhan ke antrean async Rust.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +109,22 @@ pub fn build_options_from_payload(
         embed_thumbnail: payload.embed_thumbnail.unwrap_or(is_audio),
         allow_playlist: has_playlist_items,
         playlist_items: payload.playlist_items.clone(),
+        rate_limit: None,
+        proxy_url: None,
+    }
+}
+
+/// Menerapkan konfigurasi jaringan lanjutan (`download_rate_limit` dan `proxy_url`)
+/// dari `AppSettings` tersimpan ke `DownloadCommandOptions` bila belum terisi.
+pub fn apply_network_settings_to_options(
+    options: &mut DownloadCommandOptions,
+    settings: &AppSettings,
+) {
+    if options.rate_limit.is_none() {
+        options.rate_limit = settings.download_rate_limit.clone();
+    }
+    if options.proxy_url.is_none() {
+        options.proxy_url = settings.proxy_url.clone();
     }
 }
 
@@ -120,7 +137,8 @@ pub async fn start_download(
     payload: StartDownloadPayload,
 ) -> StartDownloadResponse {
     let queue = app.state::<DownloadQueueManager>();
-    let spec = match prepare_enqueue_spec(&payload) {
+    let saved_settings = app.try_state::<SettingsStore>().map(|s| s.get());
+    let spec = match prepare_enqueue_spec_with_settings(&payload, saved_settings.as_ref()) {
         Ok(spec) => spec,
         Err(err) => {
             return StartDownloadResponse {

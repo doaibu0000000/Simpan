@@ -503,6 +503,8 @@ mod tests {
             embed_thumbnail: false,
             allow_playlist: false,
             playlist_items: None,
+            rate_limit: None,
+            proxy_url: None,
         }
     }
 
