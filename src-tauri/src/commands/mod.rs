@@ -4,6 +4,7 @@ pub mod filesystem;
 pub mod media;
 pub mod platform;
 pub mod queue;
+pub mod settings;
 
 pub use dependencies::{check_dependencies, DependencyHealthReport};
 pub use download::{start_download, StartDownloadPayload, StartDownloadResponse};
@@ -21,6 +22,9 @@ pub use queue::{
     get_download_queue, get_download_task, remove_download_task, retry_download_task,
     set_queue_concurrency, BatchEnqueueFailure, ClearFinishedTasksResponse, EnqueueBatchPayload,
     EnqueueBatchResponse, EnqueueDownloadResponse, QueueActionResponse,
+};
+pub use settings::{
+    get_app_settings, reset_app_settings, update_app_settings, SettingsResponse,
 };
 
 use serde::Serialize;

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
+  AppSettings,
   BatchUrlParseReport,
   ClearFinishedTasksResponse,
   DependencyHealthReport,
@@ -19,6 +20,7 @@ import type {
   PlatformDetectionResponse,
   QueueActionResponse,
   QueueSnapshot,
+  SettingsResponse,
   StartDownloadPayload,
   StartDownloadResponse,
 } from "../types";
@@ -242,6 +244,29 @@ export async function revealInFolder(
     path: path ?? null,
     fallbackDir: fallbackDir ?? null,
   });
+}
+
+/**
+ * Mengambil pengaturan aplikasi Simpan dari penyimpanan lokal `settings.json`.
+ */
+export async function getAppSettings(): Promise<SettingsResponse> {
+  return invoke<SettingsResponse>("get_app_settings");
+}
+
+/**
+ * Memvalidasi dan menyimpan pengaturan aplikasi Simpan ke `settings.json` lokal.
+ */
+export async function updateAppSettings(
+  settings: AppSettings,
+): Promise<SettingsResponse> {
+  return invoke<SettingsResponse>("update_app_settings", { settings });
+}
+
+/**
+ * Mengembalikan seluruh pengaturan aplikasi Simpan ke nilai bawaan.
+ */
+export async function resetAppSettings(): Promise<SettingsResponse> {
+  return invoke<SettingsResponse>("reset_app_settings");
 }
 
 /**
