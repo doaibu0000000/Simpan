@@ -51,6 +51,8 @@ export interface SettingsViewProps {
   onApplyThemePreference?: (theme: "dark" | "light" | null) => void;
   /** Callback saat pengaturan berhasil dimuat, disimpan, atau direset. */
   onSettingsChanged?: (settings: AppSettings) => void;
+  /** Sinkronisasi live ketika detektor clipboard diubah dari toggle cepat di header. */
+  externalClipboardWatcherEnabled?: boolean;
 }
 
 const DEFAULT_OUTPUT_TEMPLATE = "%(title).120B [%(id)s].%(ext)s";
@@ -330,6 +332,7 @@ export function SettingsView({
   activeTheme,
   onApplyThemePreference,
   onSettingsChanged,
+  externalClipboardWatcherEnabled,
 }: SettingsViewProps) {
   const isDesktopRuntime = isTauriRuntime();
   const { pushToast } = useToast();
@@ -405,6 +408,23 @@ export function SettingsView({
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  // Sinkronkan toggle clipboard jika pengguna mengubahnya lewat tombol cepat di header.
+  useEffect(() => {
+    if (typeof externalClipboardWatcherEnabled !== "boolean" || isLoading) {
+      return;
+    }
+    setSavedSettings((prev) =>
+      prev.clipboardWatcherEnabled === externalClipboardWatcherEnabled
+        ? prev
+        : { ...prev, clipboardWatcherEnabled: externalClipboardWatcherEnabled },
+    );
+    setDraft((prev) =>
+      prev.clipboardWatcherEnabled === externalClipboardWatcherEnabled
+        ? prev
+        : { ...prev, clipboardWatcherEnabled: externalClipboardWatcherEnabled },
+    );
+  }, [externalClipboardWatcherEnabled, isLoading]);
 
   const filenameError = useMemo(
     () => validateFilenameTemplateClient(draft.filenameTemplate),
@@ -1496,9 +1516,10 @@ export function SettingsView({
                   <span className="settings-privacy-pill">Opsional</span>
                 </div>
                 <p>
-                  Mati secara default demi privasi. Saat aktif, Simpan akan
-                  menawarkan auto-fill ketika Anda menyalin tautan publik dari 7
-                  platform yang didukung (aktif penuh di PR #41).
+                  Mati secara default demi privasi. Saat aktif dan jendela
+                  fokus, Simpan menawarkan auto-fill ketika Anda menyalin tautan
+                  publik dari 7 platform yang didukung (tersinkronisasi dengan
+                  tombol <strong>Clipboard</strong> di header).
                 </p>
               </div>
               <button

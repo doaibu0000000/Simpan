@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppShell,
+  ClipboardSuggestionBanner,
+  ClipboardWatcherToggle,
   DependencyDoctorBanner,
   DownloadView,
   HistoryView,
@@ -13,6 +15,7 @@ import {
 } from "./components";
 import { HelpCircleIcon } from "./components/Icons";
 import {
+  useClipboardWatcher,
   useDownloadEvents,
   useTheme,
   useToast,
@@ -25,6 +28,7 @@ import {
   listenQueueUpdated,
   openDownloadedFile,
   revealInFolder,
+  updateAppSettings,
 } from "./lib/tauri";
 import type {
   AppSettings,
@@ -37,6 +41,51 @@ interface CachedTaskMeta {
   title: string;
   outputDir: string;
   outputPath: string | null;
+}
+
+const PREVIEW_SETTINGS_STORAGE_KEY = "simpan-preview-settings-v1";
+
+const DEFAULT_FALLBACK_SETTINGS: AppSettings = {
+  defaultDownloadDir: null,
+  defaultQualityPreset: { type: "best" },
+  defaultAudioQuality: "best",
+  maxConcurrentDownloads: 2,
+  filenameTemplate: "%(title).120B [%(id)s].%(ext)s",
+  defaultSubtitleMode: "none",
+  defaultSubtitleLang: "id,en",
+  embedMetadata: true,
+  embedThumbnail: true,
+  clipboardWatcherEnabled: false,
+  theme: null,
+};
+
+function readPreviewAppSettings(): AppSettings {
+  if (typeof window === "undefined") {
+    return DEFAULT_FALLBACK_SETTINGS;
+  }
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_FALLBACK_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_FALLBACK_SETTINGS,
+      ...parsed,
+    };
+  } catch {
+    return DEFAULT_FALLBACK_SETTINGS;
+  }
+}
+
+function writePreviewAppSettings(settings: AppSettings): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      PREVIEW_SETTINGS_STORAGE_KEY,
+      JSON.stringify(settings),
+    );
+  } catch {
+    // Abaikan jika penyimpanan lokal dibatasi browser.
+  }
 }
 
 function extractFilenameFromPath(path: string | null | undefined): string | null {
@@ -55,10 +104,28 @@ function AppContent() {
     url: string;
     seq: number;
   } | null>(null);
-  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(() =>
+    isTauriRuntime() ? null : readPreviewAppSettings(),
+  );
+  const [isTogglingClipboard, setIsTogglingClipboard] = useState(false);
+  const [clipboardNoticeDismissed, setClipboardNoticeDismissed] =
+    useState(false);
   const { theme, applyThemePreference, toggleTheme } = useTheme();
   const { pushToast } = useToast();
   const isDesktopRuntime = isTauriRuntime();
+
+  const clipboardWatcherEnabled = Boolean(appSettings?.clipboardWatcherEnabled);
+  const {
+    suggestion: clipboardSuggestion,
+    permissionState: clipboardPermissionState,
+    isChecking: isCheckingClipboard,
+    dismissSuggestion: dismissClipboardSuggestion,
+    acceptSuggestion: acceptClipboardSuggestion,
+    checkNow: checkClipboardNow,
+  } = useClipboardWatcher({
+    enabled: clipboardWatcherEnabled,
+    ignoreUrl: exampleUrlRequest?.url ?? null,
+  });
 
   const taskMetaRef = useRef<Map<string, CachedTaskMeta>>(new Map());
   const lastNotifiedStatusRef = useRef<Map<string, DownloadStatus>>(new Map());
@@ -277,6 +344,113 @@ function AppContent() {
     enabled: isDesktopRuntime,
   });
 
+  const handleToggleClipboardWatcher = useCallback(
+    async (explicitNext?: boolean) => {
+      if (isTogglingClipboard) return;
+
+      const currentSettings =
+        appSettings ??
+        (isDesktopRuntime ? DEFAULT_FALLBACK_SETTINGS : readPreviewAppSettings());
+      const nextEnabled =
+        typeof explicitNext === "boolean"
+          ? explicitNext
+          : !currentSettings.clipboardWatcherEnabled;
+
+      if (nextEnabled === currentSettings.clipboardWatcherEnabled) {
+        return;
+      }
+
+      setClipboardNoticeDismissed(false);
+
+      if (!isDesktopRuntime) {
+        const updated: AppSettings = {
+          ...currentSettings,
+          clipboardWatcherEnabled: nextEnabled,
+        };
+        writePreviewAppSettings(updated);
+        setAppSettings(updated);
+        pushToast({
+          tone: "info",
+          title: nextEnabled
+            ? "Detektor Clipboard Aktif"
+            : "Detektor Clipboard Dimatikan",
+          message: nextEnabled
+            ? "Salin tautan dari 7 platform publik saat jendela aktif untuk mendapatkan saran auto-fill cepat."
+            : "Simpan tidak lagi memantau clipboard Anda.",
+          durationMs: 3600,
+        });
+        return;
+      }
+
+      setIsTogglingClipboard(true);
+      try {
+        let baseSettings = appSettings;
+        if (!baseSettings) {
+          const loaded = await getAppSettings().catch(() => null);
+          baseSettings = loaded?.settings ?? DEFAULT_FALLBACK_SETTINGS;
+        }
+
+        const resp = await updateAppSettings({
+          ...baseSettings,
+          clipboardWatcherEnabled: nextEnabled,
+        });
+
+        if (!resp.ok) {
+          pushToast({
+            tone: "error",
+            title: "Gagal Mengubah Detektor Clipboard",
+            message:
+              resp.errorMessage ??
+              "Pengaturan detektor clipboard gagal disimpan.",
+          });
+          return;
+        }
+
+        setAppSettings(resp.settings);
+        pushToast({
+          tone: nextEnabled ? "success" : "info",
+          title: nextEnabled
+            ? "Detektor Clipboard Aktif"
+            : "Detektor Clipboard Dimatikan",
+          message: nextEnabled
+            ? "Simpan akan menawarkan auto-fill saat Anda menyalin tautan publik dari 7 platform yang didukung."
+            : "Simpan berhenti membaca clipboard Anda (pengaturan tersimpan di settings.json).",
+          durationMs: 3800,
+        });
+      } catch (err) {
+        pushToast({
+          tone: "error",
+          title: "Gagal Mengubah Detektor Clipboard",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Terjadi kesalahan saat menyimpan preferensi clipboard.",
+        });
+      } finally {
+        setIsTogglingClipboard(false);
+      }
+    },
+    [appSettings, isDesktopRuntime, isTogglingClipboard, pushToast],
+  );
+
+  const handleUseClipboardSuggestion = useCallback(() => {
+    const accepted = acceptClipboardSuggestion();
+    if (!accepted) return;
+
+    setActiveTab("download");
+    setExampleUrlRequest((prev) => ({
+      url: accepted.parsed.normalizedUrl,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    pushToast({
+      tone: "info",
+      title: "Tautan Clipboard Dimuat",
+      message:
+        "URL dimasukkan ke kolom Download. Klik Periksa Media untuk melihat format & kualitas.",
+      durationMs: 3600,
+    });
+  }, [acceptClipboardSuggestion, pushToast]);
+
   const handleTryExampleUrl = useCallback(
     (url: string) => {
       setActiveTab("download");
@@ -342,6 +516,7 @@ function AppContent() {
             activeTheme={theme}
             onApplyThemePreference={applyThemePreference}
             onSettingsChanged={setAppSettings}
+            externalClipboardWatcherEnabled={clipboardWatcherEnabled}
           />
         );
     }
@@ -356,6 +531,14 @@ function AppContent() {
         queueCount={queueBadgeCount}
         headerActions={
           <div className="header-actions-group">
+            <ClipboardWatcherToggle
+              enabled={clipboardWatcherEnabled}
+              permissionState={clipboardPermissionState}
+              busy={isTogglingClipboard}
+              onToggle={() => {
+                void handleToggleClipboardWatcher();
+              }}
+            />
             <button
               type="button"
               className="header-help-btn"
@@ -372,7 +555,30 @@ function AppContent() {
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
           </div>
         }
-        bannerSlot={<DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />}
+        bannerSlot={
+          <>
+            <DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />
+            <ClipboardSuggestionBanner
+              enabled={clipboardWatcherEnabled}
+              suggestion={clipboardSuggestion}
+              permissionState={clipboardPermissionState}
+              isChecking={isCheckingClipboard}
+              permissionNoticeDismissed={clipboardNoticeDismissed}
+              onUseSuggestion={handleUseClipboardSuggestion}
+              onDismissSuggestion={dismissClipboardSuggestion}
+              onRetryPermission={() => {
+                setClipboardNoticeDismissed(false);
+                void checkClipboardNow({ force: true, requireFocus: false });
+              }}
+              onDismissPermissionNotice={() =>
+                setClipboardNoticeDismissed(true)
+              }
+              onDisableWatcher={() => {
+                void handleToggleClipboardWatcher(false);
+              }}
+            />
+          </>
+        }
       >
         {renderActiveView()}
       </AppShell>

@@ -10,6 +10,14 @@ export {
   type BatchUrlInputProps,
 } from "./BatchUrlInput";
 export {
+  ClipboardSuggestionBanner,
+  type ClipboardSuggestionBannerProps,
+} from "./ClipboardSuggestionBanner";
+export {
+  ClipboardWatcherToggle,
+  type ClipboardWatcherToggleProps,
+} from "./ClipboardWatcherToggle";
+export {
   DependencyDoctorBanner,
   type DependencyDoctorBannerProps,
 } from "./DependencyDoctorBanner";
