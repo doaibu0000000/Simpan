@@ -847,5 +847,23 @@ mod tests {
             ..AppSettings::default()
         })
         .is_err());
+
+        // Whitespace kosong untuk rate limit & proxy dinormalisasi ke None
+        let cleared_network = validate_settings(AppSettings {
+            download_rate_limit: Some("   ".to_string()),
+            proxy_url: Some("  \t  ".to_string()),
+            ..AppSettings::default()
+        })
+        .expect("blank optional network fields normalize to None");
+        assert_eq!(cleared_network.download_rate_limit, None);
+        assert_eq!(cleared_network.proxy_url, None);
+
+        // Batas panjang maksimum rate limit & proxy URL ditegakkan
+        assert!(validate_rate_limit(&format!("{}M", "9".repeat(MAX_RATE_LIMIT_CHARS))).is_err());
+        assert!(validate_proxy_url(&format!(
+            "http://example.com/{}",
+            "a".repeat(MAX_PROXY_URL_CHARS)
+        ))
+        .is_err());
     }
 }

@@ -419,4 +419,52 @@ mod tests {
         assert!(args.contains(&"1,3".to_string()));
         assert!(!args.contains(&"--no-playlist".to_string()));
     }
+
+    #[test]
+    fn apply_network_settings_to_options_fills_missing_fields_and_preserves_explicit_overrides() {
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::P720,
+            platform: Some(Platform::YouTube),
+            title: None,
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: false,
+            subtitle_mode: None,
+            subtitle_lang: None,
+            include_auto_subtitles: false,
+            embed_metadata: None,
+            embed_thumbnail: None,
+            playlist_items: None,
+        };
+
+        let settings = AppSettings {
+            download_rate_limit: Some("2M".to_string()),
+            proxy_url: Some("socks5://127.0.0.1:1080".to_string()),
+            ..AppSettings::default()
+        };
+
+        let mut opts = build_options_from_payload(&payload, None);
+        apply_network_settings_to_options(&mut opts, &settings);
+        assert_eq!(opts.rate_limit.as_deref(), Some("2M"));
+        assert_eq!(opts.proxy_url.as_deref(), Some("socks5://127.0.0.1:1080"));
+
+        let args = build_download_args(&opts).expect("build args with applied network settings");
+        let rate_idx = args.iter().position(|a| a == "--limit-rate").expect("--limit-rate");
+        let proxy_idx = args.iter().position(|a| a == "--proxy").expect("--proxy");
+        let sep_idx = args.iter().position(|a| a == "--").expect("--");
+        assert_eq!(args.get(rate_idx + 1).map(String::as_str), Some("2M"));
+        assert_eq!(args.get(proxy_idx + 1).map(String::as_str), Some("socks5://127.0.0.1:1080"));
+        assert!(rate_idx < sep_idx && proxy_idx < sep_idx);
+
+        // Nilai eksplisit yang sudah ada di options tidak boleh tertimpa oleh settings
+        let mut overridden = build_options_from_payload(&payload, None);
+        overridden.rate_limit = Some("500K".to_string());
+        overridden.proxy_url = Some("http://127.0.0.1:8080".to_string());
+        apply_network_settings_to_options(&mut overridden, &settings);
+        assert_eq!(overridden.rate_limit.as_deref(), Some("500K"));
+        assert_eq!(overridden.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+    }
 }
