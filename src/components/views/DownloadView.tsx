@@ -209,31 +209,38 @@ function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
     ],
   };
 
+  const isTikTok = parsed.platform === "tiktok";
   const presets: QualityPresetOption[] = [
     {
       preset: { type: "best" },
-      label: "Kualitas Terbaik (1080p)",
-      description: "Otomatis memilih video & audio kualitas tertinggi",
+      label: isTikTok ? "Terbaik Vertikal (1080p)" : "Kualitas Terbaik (1080p)",
+      description: isTikTok
+        ? "Video vertikal TikTok kualitas tertinggi (MP4 H.264)"
+        : "Otomatis memilih video & audio kualitas tertinggi",
       resolution: "1080p",
       extension: "mp4",
       isAudioOnly: false,
-      estimatedFilesizeBytes: 27_900_000,
+      estimatedFilesizeBytes: isTikTok ? 9_400_000 : 27_900_000,
       matchedFormatId: "137",
     },
     {
       preset: { type: "p720" },
-      label: "720p HD",
-      description: "Video 720p HD (MP4)",
+      label: isTikTok ? "720p Vertikal" : "720p HD",
+      description: isTikTok
+        ? "Video vertikal 9:16 (720x1280) hemat kuota (MP4)"
+        : "Video 720p HD (MP4)",
       resolution: "720p",
       extension: "mp4",
       isAudioOnly: false,
-      estimatedFilesizeBytes: 14_200_000,
+      estimatedFilesizeBytes: isTikTok ? 5_200_000 : 14_200_000,
       matchedFormatId: "22",
     },
     {
       preset: { type: "audio_mp3" },
-      label: "Audio MP3",
-      description: "Ekstrak audio saja ke format MP3 via FFmpeg",
+      label: isTikTok ? "Sound TikTok MP3" : "Audio MP3",
+      description: isTikTok
+        ? "Ekstrak sound publik TikTok ke MP3 dengan metadata & penamaan rapi"
+        : "Ekstrak audio saja ke format MP3 via FFmpeg",
       resolution: null,
       extension: "mp3",
       isAudioOnly: true,
@@ -242,8 +249,10 @@ function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
     },
     {
       preset: { type: "audio_m4a" },
-      label: "Audio M4A",
-      description: "Ekstrak audio saja ke format M4A (AAC)",
+      label: isTikTok ? "Sound TikTok M4A" : "Audio M4A",
+      description: isTikTok
+        ? "Ekstrak sound publik TikTok ke M4A (AAC) dengan metadata & cover"
+        : "Ekstrak audio saja ke format M4A (AAC)",
       resolution: null,
       extension: "m4a",
       isAudioOnly: true,

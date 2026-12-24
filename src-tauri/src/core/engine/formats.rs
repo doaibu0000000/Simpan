@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::core::engine::metadata::{RawYtDlpFormat, RawYtDlpMetadata, RawYtDlpSubtitleTrack};
-use crate::core::models::{DownloadQualityPreset, FormatOption, MediaInfo, MediaKind, SubtitleTrack};
+use crate::core::models::{
+    DownloadQualityPreset, FormatOption, MediaInfo, MediaKind, Platform, SubtitleTrack,
+};
+use crate::core::platform::tiktok::{extract_tiktok_handle, format_tiktok_clean_title};
 use crate::core::platform::ParsedPlatformUrl;
 
 const NON_MEDIA_EXTENSIONS: [&str; 9] = [
@@ -42,12 +45,23 @@ pub fn normalize_media_info(
     let url = non_empty_trimmed(raw.webpage_url.as_deref())
         .unwrap_or_else(|| parsed_url.normalized_url.clone());
 
-    let title = non_empty_trimmed(raw.title.as_deref())
-        .unwrap_or_else(|| format!("Media {}", parsed_url.platform.display_name()));
-
     let uploader = non_empty_trimmed(raw.uploader.as_deref())
         .or_else(|| non_empty_trimmed(raw.channel.as_deref()))
-        .or_else(|| non_empty_trimmed(raw.creator.as_deref()));
+        .or_else(|| non_empty_trimmed(raw.creator.as_deref()))
+        .or_else(|| {
+            if parsed_url.platform == Platform::TikTok {
+                extract_tiktok_handle(&parsed_url.normalized_url)
+            } else {
+                None
+            }
+        });
+
+    let title = if parsed_url.platform == Platform::TikTok {
+        format_tiktok_clean_title(raw.title.as_deref(), uploader.as_deref(), Some(&id))
+    } else {
+        non_empty_trimmed(raw.title.as_deref())
+            .unwrap_or_else(|| format!("Media {}", parsed_url.platform.display_name()))
+    };
 
     let duration_seconds = normalize_duration(raw.duration);
     let thumbnail_url = non_empty_trimmed(raw.thumbnail.as_deref());
@@ -230,6 +244,60 @@ pub fn build_quality_presets(formats: &[FormatOption]) -> Vec<QualityPresetOptio
             estimated_filesize_bytes: best_m4a.and_then(|a| a.filesize_bytes),
             matched_format_id: best_m4a.map(|a| a.format_id.clone()),
         });
+    }
+
+    presets
+}
+
+/// Versi sadar-platform dari `build_quality_presets` untuk menyempurnakan label dan deskripsi
+/// khusus platform (seperti preset vertikal 9:16 dan ekstraksi Sound publik TikTok).
+pub fn build_quality_presets_for_platform(
+    formats: &[FormatOption],
+    platform: Platform,
+) -> Vec<QualityPresetOption> {
+    let mut presets = build_quality_presets(formats);
+
+    if platform == Platform::TikTok {
+        for option in &mut presets {
+            match option.preset {
+                DownloadQualityPreset::Best => {
+                    option.label = match option.resolution.as_deref() {
+                        Some(res) => format!("Terbaik Vertikal ({res})"),
+                        None => "Terbaik Vertikal TikTok".to_string(),
+                    };
+                    option.description =
+                        "Video vertikal TikTok kualitas tertinggi (MP4 H.264)".to_string();
+                }
+                DownloadQualityPreset::P1080 => {
+                    option.label = "1080p Vertikal HD".to_string();
+                    option.description =
+                        "Video vertikal 9:16 (1080x1920) format MP4 H.264".to_string();
+                }
+                DownloadQualityPreset::P720 => {
+                    option.label = "720p Vertikal".to_string();
+                    option.description =
+                        "Video vertikal 9:16 (720x1280) hemat kuota (MP4)".to_string();
+                }
+                DownloadQualityPreset::P480 => {
+                    option.label = "SD Vertikal (480p/576p)".to_string();
+                    option.description =
+                        "Video vertikal ukuran ringan untuk berbagi cepat (MP4)".to_string();
+                }
+                DownloadQualityPreset::AudioMp3 => {
+                    option.label = "Sound TikTok MP3".to_string();
+                    option.description =
+                        "Ekstrak sound publik TikTok ke MP3 dengan metadata & penamaan rapi"
+                            .to_string();
+                }
+                DownloadQualityPreset::AudioM4a => {
+                    option.label = "Sound TikTok M4A".to_string();
+                    option.description =
+                        "Ekstrak sound publik TikTok ke M4A (AAC) dengan metadata & cover"
+                            .to_string();
+                }
+                DownloadQualityPreset::Custom(_) => {}
+            }
+        }
     }
 
     presets
@@ -975,5 +1043,65 @@ mod tests {
         let parsed: Vec<QualityPresetOption> =
             serde_json::from_str(&json).expect("deserialize QualityPresetOption list");
         assert_eq!(parsed, fallback_presets);
+    }
+
+    #[test]
+    fn tiktok_normalization_cleans_hashtags_and_builds_vertical_and_sound_presets() {
+        let parsed_url = ParsedPlatformUrl {
+            platform: Platform::TikTok,
+            original_url: "https://www.tiktok.com/@kopi/video/7345678901234567890".to_string(),
+            normalized_url: "https://www.tiktok.com/@kopi/video/7345678901234567890".to_string(),
+            content_id: Some("7345678901234567890".to_string()),
+            kind_hint: MediaKind::Video,
+            is_short_link: false,
+            has_playlist: false,
+            playlist_id: None,
+        };
+
+        let raw = RawYtDlpMetadata {
+            id: "7345678901234567890".to_string(),
+            title: Some("Latte Art Pemula #fyp #viral #tiktok".to_string()),
+            uploader: None,
+            formats: vec![
+                RawYtDlpFormat {
+                    format_id: "h264_1080".to_string(),
+                    ext: Some("mp4".to_string()),
+                    width: Some(1080),
+                    height: Some(1920),
+                    fps: Some(30.0),
+                    vcodec: Some("avc1".to_string()),
+                    acodec: Some("mp4a".to_string()),
+                    filesize: Some(9_200_000),
+                    ..Default::default()
+                },
+                RawYtDlpFormat {
+                    format_id: "h264_576".to_string(),
+                    ext: Some("mp4".to_string()),
+                    width: Some(576),
+                    height: Some(1024),
+                    fps: Some(30.0),
+                    vcodec: Some("avc1".to_string()),
+                    acodec: Some("mp4a".to_string()),
+                    filesize: Some(4_100_000),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let media = normalize_media_info(&raw, &parsed_url);
+        assert_eq!(media.title, "Latte Art Pemula");
+        assert_eq!(media.uploader.as_deref(), Some("@kopi"));
+        assert_eq!(media.formats[0].resolution.as_deref(), Some("1080p"));
+        assert_eq!(media.formats[1].resolution.as_deref(), Some("576p"));
+
+        let presets = build_quality_presets_for_platform(&media.formats, Platform::TikTok);
+        assert!(presets[0].label.contains("Vertikal"));
+        assert!(presets
+            .iter()
+            .any(|p| p.preset == DownloadQualityPreset::AudioMp3 && p.label == "Sound TikTok MP3"));
+        assert!(presets
+            .iter()
+            .any(|p| p.preset == DownloadQualityPreset::AudioM4a && p.label == "Sound TikTok M4A"));
     }
 }
