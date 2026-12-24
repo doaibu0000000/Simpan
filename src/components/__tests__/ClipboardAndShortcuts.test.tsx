@@ -125,6 +125,58 @@ describe("ClipboardWatcherToggle & ClipboardSuggestionBanner", () => {
     );
     expect(onDisableWatcher).toHaveBeenCalledTimes(1);
   });
+
+  it("tidak merender apa pun saat enabled=false dan menangani status unsupported dengan Escape dismiss", async () => {
+    const user = userEvent.setup();
+    const onDismissPermissionNotice = vi.fn();
+    const noop = vi.fn();
+
+    const { container, rerender } = render(
+      <ClipboardSuggestionBanner
+        enabled={false}
+        suggestion={SAMPLE_SUGGESTION}
+        permissionState="granted"
+        onUseSuggestion={noop}
+        onDismissSuggestion={noop}
+        onRetryPermission={noop}
+        onDismissPermissionNotice={onDismissPermissionNotice}
+        onDisableWatcher={noop}
+      />,
+    );
+
+    expect(container.firstChild).toBeNull();
+
+    rerender(
+      <ClipboardSuggestionBanner
+        enabled={true}
+        suggestion={null}
+        permissionState="unsupported"
+        onUseSuggestion={noop}
+        onDismissSuggestion={noop}
+        onRetryPermission={noop}
+        onDismissPermissionNotice={onDismissPermissionNotice}
+        onDisableWatcher={noop}
+      />,
+    );
+
+    expect(
+      screen.getByText(/pembacaan clipboard otomatis tidak tersedia/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /coba lagi/i }),
+    ).not.toBeInTheDocument();
+
+    const notice = screen.getByRole("status", {
+      name: /status izin clipboard/i,
+    });
+    fireEvent.keyDown(notice, { key: "Escape" });
+    expect(onDismissPermissionNotice).toHaveBeenCalledTimes(1);
+
+    await user.click(
+      screen.getByRole("button", { name: /tutup peringatan izin clipboard/i }),
+    );
+    expect(onDismissPermissionNotice).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("KeyboardShortcutsModal", () => {

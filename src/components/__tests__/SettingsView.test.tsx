@@ -129,4 +129,37 @@ describe("SettingsView", () => {
       }),
     );
   });
+
+  it("tombol Batalkan mengembalikan draft dan tema ke konfigurasi tersimpan sebelumnya", async () => {
+    const user = userEvent.setup();
+    const onApplyThemePreference = vi.fn();
+
+    render(
+      <ToastProvider>
+        <SettingsView
+          activeTheme="dark"
+          onApplyThemePreference={onApplyThemePreference}
+        />
+      </ToastProvider>,
+    );
+
+    const saveBtn = await screen.findByRole("button", {
+      name: /simpan pengaturan/i,
+    });
+    const rateInput = screen.getByRole("textbox", {
+      name: /batas kecepatan unduhan/i,
+    });
+
+    await user.click(screen.getByRole("button", { name: "5M" }));
+    await user.click(screen.getByRole("radio", { name: /terang/i }));
+    expect(rateInput).toHaveValue("5M");
+    expect(saveBtn).toBeEnabled();
+
+    const discardBtn = screen.getByRole("button", { name: /^batalkan$/i });
+    await user.click(discardBtn);
+
+    expect(rateInput).toHaveValue("");
+    expect(saveBtn).toBeDisabled();
+    expect(onApplyThemePreference).toHaveBeenLastCalledWith(null);
+  });
 });
