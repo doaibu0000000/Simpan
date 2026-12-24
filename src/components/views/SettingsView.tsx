@@ -9,12 +9,14 @@ import {
 } from "react";
 import { useToast, type ThemeMode } from "../../hooks";
 import {
+  checkYtDlpUpdateStatus,
   getAppSettings,
   getDefaultDownloadDir,
   isTauriRuntime,
   pickDownloadDirectory,
   resetAppSettings,
   revealInFolder,
+  runYtDlpUpdate,
   updateAppSettings,
   validateDownloadDir,
 } from "../../lib/tauri";
@@ -23,6 +25,8 @@ import type {
   AudioQuality,
   DownloadQualityPreset,
   SubtitleDownloadMode,
+  YtDlpUpdateActionResult,
+  YtDlpUpdateStatus,
 } from "../../types";
 import {
   AlertTriangleIcon,
@@ -42,6 +46,7 @@ import {
   SlidersIcon,
   SubtitlesIcon,
   SunIcon,
+  TerminalIcon,
 } from "../Icons";
 
 export interface SettingsViewProps {
@@ -361,6 +366,158 @@ export function SettingsView({
   const [dirError, setDirError] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [lastSavedLabel, setLastSavedLabel] = useState<string | null>(null);
+  const [ytDlpStatus, setYtDlpStatus] = useState<YtDlpUpdateStatus | null>(
+    () =>
+      isDesktopRuntime
+        ? null
+        : {
+            installed: true,
+            currentVersion: "2026.07.01",
+            binaryPath: "~/.local/bin/yt-dlp (Preview)",
+            freshness: "outdated",
+            ageDays: 176,
+            isOutdated: true,
+            needsAttention: true,
+            installMethod: "standalone",
+            canSelfUpdate: true,
+            recommendedCommand: "yt-dlp -U",
+            summaryMessage:
+              "Simulasi pratinjau: yt-dlp v2026.07.01 berusia ~176 hari. Jalankan pembaruan agar dukungan 7 platform tetap lancar.",
+            platformOs: "linux",
+          },
+  );
+  const [isCheckingYtDlp, setIsCheckingYtDlp] = useState<boolean>(false);
+  const [isUpdatingYtDlp, setIsUpdatingYtDlp] = useState<boolean>(false);
+  const [ytDlpActionResult, setYtDlpActionResult] =
+    useState<YtDlpUpdateActionResult | null>(null);
+
+  const refreshYtDlpStatus = useCallback(async () => {
+    if (!isDesktopRuntime) return;
+    setIsCheckingYtDlp(true);
+    try {
+      const status = await checkYtDlpUpdateStatus();
+      setYtDlpStatus(status);
+    } catch {
+      // Abaikan bila backend belum tersedia.
+    } finally {
+      setIsCheckingYtDlp(false);
+    }
+  }, [isDesktopRuntime]);
+
+  useEffect(() => {
+    void refreshYtDlpStatus();
+  }, [refreshYtDlpStatus]);
+
+  const handleRunSettingsYtDlpUpdate = useCallback(async () => {
+    if (isUpdatingYtDlp) return;
+
+    if (!isDesktopRuntime) {
+      setIsUpdatingYtDlp(true);
+      window.setTimeout(() => {
+        const simulated: YtDlpUpdateActionResult = {
+          ok: true,
+          outcome: "updated",
+          previousVersion: ytDlpStatus?.currentVersion ?? "2026.07.01",
+          newVersion: "2026.12.24",
+          recommendedCommand: "yt-dlp -U",
+          message:
+            "Simulasi Preview Browser: yt-dlp berhasil diperbarui ke v2026.12.24.",
+          rawOutput: null,
+        };
+        setYtDlpActionResult(simulated);
+        setYtDlpStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                currentVersion: "2026.12.24",
+                freshness: "current",
+                ageDays: 0,
+                isOutdated: false,
+                needsAttention: false,
+                summaryMessage:
+                  "Simulasi pratinjau: yt-dlp v2026.12.24 tergolong baru (~0 hari) dan siap digunakan.",
+              }
+            : prev,
+        );
+        setIsUpdatingYtDlp(false);
+        pushToast({
+          tone: "success",
+          title: "Pembaruan yt-dlp (Preview)",
+          message: simulated.message,
+          durationMs: 3800,
+        });
+      }, 400);
+      return;
+    }
+
+    setIsUpdatingYtDlp(true);
+    setYtDlpActionResult(null);
+    try {
+      const result = await runYtDlpUpdate();
+      setYtDlpActionResult(result);
+      if (result.ok) {
+        pushToast({
+          tone: "success",
+          title:
+            result.outcome === "updated"
+              ? "yt-dlp Berhasil Diperbarui"
+              : "yt-dlp Sudah Terbaru",
+          message: result.message,
+          durationMs: 4400,
+        });
+        await refreshYtDlpStatus();
+      } else {
+        pushToast({
+          tone: result.outcome === "managed_externally" ? "warning" : "error",
+          title:
+            result.outcome === "managed_externally"
+              ? "Perbarui via Package Manager"
+              : "Pembaruan yt-dlp Gagal",
+          message: result.message,
+          durationMs: 6000,
+        });
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Gagal menjalankan pembaruan yt-dlp.";
+      pushToast({
+        tone: "error",
+        title: "Pembaruan yt-dlp Gagal",
+        message,
+      });
+    } finally {
+      setIsUpdatingYtDlp(false);
+    }
+  }, [
+    isDesktopRuntime,
+    isUpdatingYtDlp,
+    pushToast,
+    refreshYtDlpStatus,
+    ytDlpStatus?.currentVersion,
+  ]);
+
+  const handleCopyYtDlpCommand = useCallback(async () => {
+    const command = ytDlpStatus?.recommendedCommand;
+    if (!command) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      pushToast({
+        tone: "info",
+        title: "Perintah Pembaruan Disalin",
+        message: command,
+        durationMs: 2800,
+      });
+    } catch {
+      pushToast({
+        tone: "warning",
+        title: "Clipboard Tidak Tersedia",
+        message: `Salin perintah secara manual: ${command}`,
+        durationMs: 3200,
+      });
+    }
+  }, [pushToast, ytDlpStatus?.recommendedCommand]);
 
   const loadSettings = useCallback(async () => {
     setIsLoading(true);
@@ -1544,6 +1701,99 @@ export function SettingsView({
             </div>
 
             <div className="settings-divider" />
+
+            {ytDlpStatus ? (
+              <div className="settings-ytdlp-box">
+                <div className="settings-ytdlp-head">
+                  <div className="settings-toggle-title-row">
+                    <TerminalIcon className="settings-inline-icon" />
+                    <strong>Pembaruan Engine yt-dlp</strong>
+                    <span
+                      className={`dep-pill ${
+                        ytDlpStatus.freshness === "current"
+                          ? "is-ready"
+                          : ytDlpStatus.freshness === "aging"
+                            ? "is-aging"
+                            : ytDlpStatus.freshness === "unknown"
+                              ? "is-neutral"
+                              : "is-missing"
+                      }`}
+                    >
+                      {ytDlpStatus.currentVersion
+                        ? `v${ytDlpStatus.currentVersion}`
+                        : "Belum terpasang"}
+                      {ytDlpStatus.ageDays != null
+                        ? ` • ~${ytDlpStatus.ageDays} hari`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="settings-ytdlp-actions">
+                    {isDesktopRuntime ? (
+                      <button
+                        type="button"
+                        className="btn-secondary settings-compact-btn"
+                        onClick={() => void refreshYtDlpStatus()}
+                        disabled={isCheckingYtDlp || isUpdatingYtDlp}
+                      >
+                        <RefreshIcon
+                          className={`settings-btn-icon${isCheckingYtDlp ? " is-spinning" : ""}`}
+                        />
+                        <span>Cek Versi</span>
+                      </button>
+                    ) : null}
+                    {ytDlpStatus.installed ? (
+                      <button
+                        type="button"
+                        className="btn-secondary settings-compact-btn"
+                        onClick={() => void handleRunSettingsYtDlpUpdate()}
+                        disabled={isUpdatingYtDlp || isCheckingYtDlp}
+                      >
+                        <RefreshIcon
+                          className={`settings-btn-icon${isUpdatingYtDlp ? " is-spinning" : ""}`}
+                        />
+                        <span>
+                          {isUpdatingYtDlp
+                            ? "Memperbarui..."
+                            : "Perbarui yt-dlp"}
+                        </span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <p className="settings-field-hint">
+                  {ytDlpStatus.summaryMessage}
+                </p>
+
+                <div className="settings-config-path-row">
+                  <code title={ytDlpStatus.recommendedCommand}>
+                    {ytDlpStatus.recommendedCommand}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn-secondary settings-icon-only-btn"
+                    onClick={() => void handleCopyYtDlpCommand()}
+                    title="Salin perintah pembaruan yt-dlp"
+                    aria-label="Salin perintah pembaruan yt-dlp"
+                  >
+                    <CopyIcon className="settings-btn-icon" />
+                  </button>
+                </div>
+
+                {ytDlpActionResult ? (
+                  <p
+                    className={
+                      ytDlpActionResult.ok
+                        ? "settings-ytdlp-feedback is-ok"
+                        : "settings-ytdlp-feedback is-warn"
+                    }
+                    role={ytDlpActionResult.ok ? "status" : "alert"}
+                  >
+                    {ytDlpActionResult.message}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="settings-storage-footer">
               <div className="settings-config-path-box">

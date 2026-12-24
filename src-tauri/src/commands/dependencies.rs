@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::core::dependencies::check_all_dependencies;
+use crate::core::engine::updater::{
+    check_current_ytdlp_status, run_current_ytdlp_update, YtDlpUpdateActionResult,
+    YtDlpUpdateStatus,
+};
 use crate::core::models::DependencyStatus;
 
 /// Ringkasan status kesehatan dependensi eksternal (`yt-dlp` dan `ffmpeg`)
@@ -34,6 +38,18 @@ pub fn build_health_report(dependencies: Vec<DependencyStatus>) -> DependencyHea
 #[tauri::command]
 pub fn check_dependencies() -> DependencyHealthReport {
     build_health_report(check_all_dependencies())
+}
+
+/// Tauri IPC command untuk memeriksa status kesegaran versi `yt-dlp` dan perintah pembaruan rekomendasi.
+#[tauri::command]
+pub fn check_ytdlp_update_status() -> YtDlpUpdateStatus {
+    check_current_ytdlp_status()
+}
+
+/// Tauri IPC command untuk menjalankan bantuan pembaruan `yt-dlp -U` secara async dengan timeout aman.
+#[tauri::command]
+pub async fn run_ytdlp_update() -> YtDlpUpdateActionResult {
+    run_current_ytdlp_update().await
 }
 
 #[cfg(test)]
@@ -103,5 +119,50 @@ mod tests {
         let parsed: DependencyHealthReport =
             serde_json::from_str(&json).expect("deserialize DependencyHealthReport");
         assert_eq!(parsed, report);
+    }
+
+    #[test]
+    fn ytdlp_update_status_and_action_result_serialize_as_camel_case_json() {
+        use crate::core::engine::updater::{
+            YtDlpFreshness, YtDlpInstallMethod, YtDlpUpdateOutcome,
+        };
+
+        let status = YtDlpUpdateStatus {
+            installed: true,
+            current_version: Some("2026.07.01".to_string()),
+            binary_path: Some("C:/Tools/yt-dlp.exe".to_string()),
+            freshness: YtDlpFreshness::Outdated,
+            age_days: Some(176),
+            is_outdated: true,
+            needs_attention: true,
+            install_method: YtDlpInstallMethod::Standalone,
+            can_self_update: true,
+            recommended_command: "yt-dlp -U".to_string(),
+            summary_message: "yt-dlp perlu diperbarui.".to_string(),
+            platform_os: "windows".to_string(),
+        };
+
+        let status_json = serde_json::to_string(&status).expect("serialize YtDlpUpdateStatus");
+        assert!(status_json.contains("\"currentVersion\":\"2026.07.01\""));
+        assert!(status_json.contains("\"ageDays\":176"));
+        assert!(status_json.contains("\"isOutdated\":true"));
+        assert!(status_json.contains("\"canSelfUpdate\":true"));
+        assert!(status_json.contains("\"recommendedCommand\":\"yt-dlp -U\""));
+
+        let action = YtDlpUpdateActionResult {
+            ok: true,
+            outcome: YtDlpUpdateOutcome::Updated,
+            previous_version: Some("2026.07.01".to_string()),
+            new_version: Some("2026.12.24".to_string()),
+            recommended_command: "yt-dlp -U".to_string(),
+            message: "yt-dlp berhasil diperbarui.".to_string(),
+            raw_output: Some("Updated yt-dlp to stable@2026.12.24".to_string()),
+        };
+
+        let action_json =
+            serde_json::to_string(&action).expect("serialize YtDlpUpdateActionResult");
+        assert!(action_json.contains("\"outcome\":\"updated\""));
+        assert!(action_json.contains("\"previousVersion\":\"2026.07.01\""));
+        assert!(action_json.contains("\"newVersion\":\"2026.12.24\""));
     }
 }

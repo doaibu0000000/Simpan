@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import type { DependencyHealthReport, DependencyStatus } from "../types";
+import type {
+  DependencyHealthReport,
+  DependencyStatus,
+  YtDlpFreshness,
+  YtDlpUpdateActionResult,
+  YtDlpUpdateStatus,
+} from "../types";
 import {
+  AlertTriangleIcon,
   CheckCircleIcon,
   CloseIcon,
   CopyIcon,
@@ -17,7 +24,10 @@ interface InstallCommand {
   note: string;
 }
 
-const INSTALL_GUIDES: Record<TargetOs, { label: string; steps: InstallCommand[] }> = {
+const INSTALL_GUIDES: Record<
+  TargetOs,
+  { label: string; steps: InstallCommand[] }
+> = {
   windows: {
     label: "Windows",
     steps: [
@@ -79,33 +89,60 @@ function resolveInitialOs(platformOs?: string): TargetOs {
   return "linux";
 }
 
+function getFreshnessBadgeMeta(freshness: YtDlpFreshness): {
+  label: string;
+  className: string;
+} {
+  switch (freshness) {
+    case "current":
+      return { label: "Terbaru", className: "is-ready" };
+    case "aging":
+      return { label: "Cukup Lama", className: "is-aging" };
+    case "outdated":
+      return { label: "Usang", className: "is-missing" };
+    case "not_installed":
+      return { label: "Belum Terpasang", className: "is-missing" };
+    case "unknown":
+      return { label: "Versi Kustom", className: "is-neutral" };
+  }
+}
+
 export interface DependencyInstallModalProps {
   open: boolean;
   report: DependencyHealthReport | null;
+  updateStatus?: YtDlpUpdateStatus | null;
+  updatingYtDlp?: boolean;
+  updateResult?: YtDlpUpdateActionResult | null;
   checking: boolean;
   isDesktopRuntime: boolean;
   onClose: () => void;
   onRecheck: () => void;
+  onRunYtDlpUpdate?: () => void;
 }
 
 export function DependencyInstallModal({
   open,
   report,
+  updateStatus = null,
+  updatingYtDlp = false,
+  updateResult = null,
   checking,
   isDesktopRuntime,
   onClose,
   onRecheck,
+  onRunYtDlpUpdate,
 }: DependencyInstallModalProps) {
   const [selectedOs, setSelectedOs] = useState<TargetOs>(() =>
-    resolveInitialOs(report?.platformOs),
+    resolveInitialOs(report?.platformOs ?? updateStatus?.platformOs),
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (report?.platformOs) {
-      setSelectedOs(resolveInitialOs(report.platformOs));
+    const osSource = report?.platformOs ?? updateStatus?.platformOs;
+    if (osSource) {
+      setSelectedOs(resolveInitialOs(osSource));
     }
-  }, [report?.platformOs]);
+  }, [report?.platformOs, updateStatus?.platformOs]);
 
   useEffect(() => {
     if (!open) return;
@@ -128,17 +165,21 @@ export function DependencyInstallModal({
     { name: "ffmpeg", installed: false, version: null, path: null },
   ];
 
-  async function handleCopy(step: InstallCommand) {
+  async function handleCopyText(id: string, command: string) {
     try {
-      await navigator.clipboard.writeText(step.command);
-      setCopiedId(step.id);
+      await navigator.clipboard.writeText(command);
+      setCopiedId(id);
       window.setTimeout(() => {
-        setCopiedId((prev) => (prev === step.id ? null : prev));
+        setCopiedId((prev) => (prev === id ? null : prev));
       }, 1800);
     } catch {
       setCopiedId(null);
     }
   }
+
+  const freshnessBadge = updateStatus
+    ? getFreshnessBadgeMeta(updateStatus.freshness)
+    : null;
 
   return (
     <div
@@ -163,11 +204,12 @@ export function DependencyInstallModal({
             </span>
             <div>
               <h2 id="dep-modal-title" className="modal-title">
-                Panduan Instalasi Dependensi
+                Dependency Doctor &amp; Pembaruan yt-dlp
               </h2>
               <p className="muted">
-                Simpan membutuhkan <code>yt-dlp</code> dan <code>ffmpeg</code> di PATH
-                sistem untuk mengunduh konten publik (non-DRM).
+                Simpan membutuhkan <code>yt-dlp</code> terbaru dan{" "}
+                <code>ffmpeg</code> di PATH sistem untuk mengunduh konten publik
+                (non-DRM) dari 7 platform.
               </p>
             </div>
           </div>
@@ -209,7 +251,108 @@ export function DependencyInstallModal({
             ))}
           </div>
 
-          <div className="os-tabs" role="tablist" aria-label="Pilih sistem operasi">
+          {updateStatus ? (
+            <section
+              className={`ytdlp-update-card${updateStatus.isOutdated ? " is-outdated" : ""}`}
+              aria-label="Status kesegaran dan pembaruan yt-dlp"
+            >
+              <div className="ytdlp-update-head">
+                <div className="ytdlp-update-title-row">
+                  <strong>Kesegaran Engine yt-dlp</strong>
+                  {freshnessBadge ? (
+                    <span className={`dep-pill ${freshnessBadge.className}`}>
+                      {freshnessBadge.label}
+                      {updateStatus.ageDays != null
+                        ? ` (~${updateStatus.ageDays} hari)`
+                        : ""}
+                    </span>
+                  ) : null}
+                  {!isDesktopRuntime ? (
+                    <span className="preview-mode-badge">Preview</span>
+                  ) : null}
+                </div>
+                {onRunYtDlpUpdate && updateStatus.installed ? (
+                  <button
+                    type="button"
+                    className="primary-btn dep-action-btn inline-btn"
+                    onClick={onRunYtDlpUpdate}
+                    disabled={updatingYtDlp || checking}
+                  >
+                    <RefreshIcon
+                      className={`btn-icon-sm${updatingYtDlp ? " is-spinning" : ""}`}
+                    />
+                    <span>
+                      {updatingYtDlp
+                        ? "Memperbarui..."
+                        : "Jalankan Pembaruan (yt-dlp -U)"}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
+
+              <p className="ytdlp-update-summary">
+                {updateStatus.summaryMessage}
+              </p>
+
+              <div className="ytdlp-update-cmd-row">
+                <div className="ytdlp-update-cmd-label">
+                  <span>Perintah pembaruan rekomendasi:</span>
+                  <button
+                    type="button"
+                    className="copy-cmd-btn"
+                    onClick={() =>
+                      void handleCopyText(
+                        "ytdlp-recommended-update",
+                        updateStatus.recommendedCommand,
+                      )
+                    }
+                  >
+                    {copiedId === "ytdlp-recommended-update" ? (
+                      <>
+                        <CheckCircleIcon className="btn-icon-sm" />
+                        Tersalin
+                      </>
+                    ) : (
+                      <>
+                        <CopyIcon className="btn-icon-sm" />
+                        Salin
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="install-cmd-block">
+                  <code>{updateStatus.recommendedCommand}</code>
+                </pre>
+              </div>
+
+              {updateResult ? (
+                <div
+                  className={`ytdlp-update-result ${updateResult.ok ? "is-success" : "is-warning"}`}
+                  role={updateResult.ok ? "status" : "alert"}
+                >
+                  <div className="ytdlp-update-result-head">
+                    {updateResult.ok ? (
+                      <CheckCircleIcon className="btn-icon-sm" />
+                    ) : (
+                      <AlertTriangleIcon className="btn-icon-sm" />
+                    )}
+                    <span>{updateResult.message}</span>
+                  </div>
+                  {updateResult.rawOutput ? (
+                    <pre className="ytdlp-update-log">
+                      <code>{updateResult.rawOutput}</code>
+                    </pre>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          <div
+            className="os-tabs"
+            role="tablist"
+            aria-label="Pilih sistem operasi"
+          >
             {(Object.keys(INSTALL_GUIDES) as TargetOs[]).map((osKey) => (
               <button
                 key={osKey}
@@ -234,7 +377,7 @@ export function DependencyInstallModal({
                     <button
                       type="button"
                       className="copy-cmd-btn"
-                      onClick={() => void handleCopy(step)}
+                      onClick={() => void handleCopyText(step.id, step.command)}
                     >
                       {isCopied ? (
                         <>
@@ -259,8 +402,9 @@ export function DependencyInstallModal({
           </div>
 
           <p className="modal-tip">
-            Setelah selesai memasang, restart aplikasi (jika PATH baru ditambahkan) atau
-            klik <strong>Periksa Ulang</strong> di bawah ini.
+            Setelah selesai memasang atau memperbarui lewat terminal, restart
+            aplikasi (jika PATH baru ditambahkan) atau klik{" "}
+            <strong>Periksa Ulang</strong> di bawah ini.
           </p>
         </div>
 
@@ -270,9 +414,11 @@ export function DependencyInstallModal({
               type="button"
               className="secondary-btn inline-btn"
               onClick={onRecheck}
-              disabled={checking}
+              disabled={checking || updatingYtDlp}
             >
-              <RefreshIcon className={`btn-icon-sm${checking ? " is-spinning" : ""}`} />
+              <RefreshIcon
+                className={`btn-icon-sm${checking ? " is-spinning" : ""}`}
+              />
               {checking ? "Memeriksa..." : "Periksa Ulang"}
             </button>
           ) : null}

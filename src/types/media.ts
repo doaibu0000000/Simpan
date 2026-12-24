@@ -125,6 +125,56 @@ export interface DependencyHealthReport {
   platformOs: string;
 }
 
+export type YtDlpFreshness =
+  | "not_installed"
+  | "current"
+  | "aging"
+  | "outdated"
+  | "unknown";
+
+export type YtDlpInstallMethod =
+  | "standalone"
+  | "winget"
+  | "scoop"
+  | "homebrew"
+  | "pipx"
+  | "pip"
+  | "system_package"
+  | "unknown";
+
+export interface YtDlpUpdateStatus {
+  installed: boolean;
+  currentVersion: string | null;
+  binaryPath: string | null;
+  freshness: YtDlpFreshness;
+  ageDays: number | null;
+  isOutdated: boolean;
+  needsAttention: boolean;
+  installMethod: YtDlpInstallMethod;
+  canSelfUpdate: boolean;
+  recommendedCommand: string;
+  summaryMessage: string;
+  platformOs: string;
+}
+
+export type YtDlpUpdateOutcome =
+  | "up_to_date"
+  | "updated"
+  | "managed_externally"
+  | "not_installed"
+  | "timed_out"
+  | "failed";
+
+export interface YtDlpUpdateActionResult {
+  ok: boolean;
+  outcome: YtDlpUpdateOutcome;
+  previousVersion: string | null;
+  newVersion: string | null;
+  recommendedCommand: string;
+  message: string;
+  rawOutput: string | null;
+}
+
 export interface ParsedPlatformUrl {
   platform: Platform;
   originalUrl: string;

@@ -6586,3 +6586,168 @@ code {
     transition: none;
   }
 }
+
+/* ==========================================================================
+   yt-dlp Version Freshness Check & Update Helper (PR #43)
+   ========================================================================== */
+
+.dep-pill.is-aging {
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.dep-pill.is-neutral {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.dep-banner-subnote {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.77rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.ytdlp-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.ytdlp-update-card.is-outdated {
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+}
+
+.ytdlp-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ytdlp-update-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ytdlp-update-title-row strong {
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.ytdlp-update-summary {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.ytdlp-update-cmd-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ytdlp-update-cmd-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.ytdlp-update-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.ytdlp-update-result.is-success {
+  border: 1px solid var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.ytdlp-update-result.is-warning {
+  border: 1px solid var(--warning-border);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.ytdlp-update-result-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.ytdlp-update-log {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--code-block-bg);
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.73rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.settings-ytdlp-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.settings-ytdlp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-ytdlp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-ytdlp-feedback {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  font-weight: 560;
+}
+
+.settings-ytdlp-feedback.is-ok {
+  color: var(--success);
+}
+
+.settings-ytdlp-feedback.is-warn {
+  color: var(--warning);
+}

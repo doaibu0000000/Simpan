@@ -26,6 +26,8 @@ import type {
   SettingsResponse,
   StartDownloadPayload,
   StartDownloadResponse,
+  YtDlpUpdateActionResult,
+  YtDlpUpdateStatus,
 } from "../types";
 
 export const DOWNLOAD_PROGRESS_EVENT = "download://progress";
@@ -52,6 +54,20 @@ export async function pingBackend(): Promise<PingResponse> {
  */
 export async function checkDependencies(): Promise<DependencyHealthReport> {
   return invoke<DependencyHealthReport>("check_dependencies");
+}
+
+/**
+ * Memeriksa status kesegaran versi `yt-dlp` (CalVer) dan rekomendasi perintah pembaruan.
+ */
+export async function checkYtDlpUpdateStatus(): Promise<YtDlpUpdateStatus> {
+  return invoke<YtDlpUpdateStatus>("check_ytdlp_update_status");
+}
+
+/**
+ * Menjalankan helper pembaruan `yt-dlp -U` secara async dengan timeout aman di backend Rust.
+ */
+export async function runYtDlpUpdate(): Promise<YtDlpUpdateActionResult> {
+  return invoke<YtDlpUpdateActionResult>("run_ytdlp_update");
 }
 
 /**

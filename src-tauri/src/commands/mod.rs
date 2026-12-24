@@ -7,7 +7,9 @@ pub mod platform;
 pub mod queue;
 pub mod settings;
 
-pub use dependencies::{check_dependencies, DependencyHealthReport};
+pub use dependencies::{
+    check_dependencies, check_ytdlp_update_status, run_ytdlp_update, DependencyHealthReport,
+};
 pub use download::{start_download, StartDownloadPayload, StartDownloadResponse};
 pub use filesystem::{
     get_default_download_dir, open_downloaded_file, reveal_in_folder, validate_download_dir,
