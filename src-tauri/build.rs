@@ -9,16 +9,16 @@ fn main() {
     }
 }
 
-/// Pada toolchain Windows GNU (MinGW GCC modern), `default-manifest.o` bawaan GCC
-/// bentrok dengan manifest Common Controls v6 milik Tauri (`.rsrc merge failure`),
-/// sedangkan harness unit test `--lib` tidak menerima `libresource.a` sehingga
-/// `TaskDialogIndirect` dari `tauri-plugin-dialog` gagal dimuat (`0xc0000139`).
+/// On the Windows GNU toolchain (modern MinGW GCC), GCC's built-in `default-manifest.o`
+/// conflicts with Tauri's Common Controls v6 manifest (`.rsrc` merge failure), while the
+/// `--lib` test harness skips `libresource.a`, causing `TaskDialogIndirect` from
+/// `tauri-plugin-dialog` to fail at load time (`0xc0000139`).
 ///
-/// Solusi bersih lintas target:
-/// 1. Biarkan `tauri_build` menyematkan ikon + VERSIONINFO tanpa manifest ganda.
-/// 2. Kompilasi satu manifest Common Controls v6 tunggal via `windres` di `OUT_DIR`,
-///    lalu pasang lewat override `*endfile` GCC specs agar aktif di `simpan.exe`
-///    maupun harness `cargo test` tanpa duplikasi `.rsrc`.
+/// Cross-target solution:
+/// 1. Let `tauri_build` embed the app icon and VERSIONINFO without a duplicate manifest.
+/// 2. Compile a single Common Controls v6 manifest via `windres` in `OUT_DIR` and attach
+///    it via a GCC `*endfile` specs override so both `simpan.exe` and `cargo test` receive
+///    it cleanly without duplicate `.rsrc` sections.
 fn build_windows_gnu() {
     let attrs = tauri_build::Attributes::new()
         .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());

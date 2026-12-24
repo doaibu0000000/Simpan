@@ -1,39 +1,39 @@
-# Panduan Pengguna Simpan v1.0.1
+# Simpan User Guide
 
-Selamat datang di **Simpan** — aplikasi desktop lintas platform (**Windows, macOS, dan Linux**) untuk mengunduh video dan audio **publik (non-DRM)** dari 7 platform media sosial dengan antarmuka bersih, cepat, dan sepenuhnya lokal.
+Welcome to **Simpan** — a cross-platform desktop application (**Windows, macOS, and Linux**) for downloading **public (non-DRM)** video and audio from 7 social platforms with a clean, fast, 100% local workflow.
 
-> **Batasan Penggunaan (Konten Publik & Non-DRM)**  
-> Simpan hanya dirancang untuk konten yang dapat diakses secara publik dan tidak dilindungi DRM. Simpan **tidak** menyediakan fitur bypass DRM, paywall/langganan berbayar, akun privat yang memerlukan login, maupun anti-bot/CAPTCHA. Hormati hak cipta dan ketentuan masing-masing kreator serta platform.
-
----
-
-## Daftar Isi
-
-1. [Prasyarat & Instalasi Dependensi (`yt-dlp` & `FFmpeg`)](#1-prasyarat--instalasi-dependensi-yt-dlp--ffmpeg)
-2. [7 Platform yang Didukung & Contoh Format URL](#2-7-platform-yang-didukung--contoh-format-url)
-3. [Cara Mengunduh Media](#3-cara-mengunduh-media)
-4. [Mengelola Antrean Paralel & Aksi Cepat](#4-mengelola-antrean-paralel--aksi-cepat)
-5. [Riwayat Unduhan Lokal & Unduh Ulang](#5-riwayat-unduhan-lokal--unduh-ulang)
-6. [Pengaturan Lokal & Jaringan Lanjutan](#6-pengaturan-lokal--jaringan-lanjutan)
-7. [Pintasan Keyboard & Aksesibilitas](#7-pintasan-keyboard--aksesibilitas)
-8. [Pemecahan Masalah Umum (Troubleshooting)](#8-pemecahan-masalah-umum-troubleshooting)
-9. [Privasi & Lokasi Berkas Lokal](#9-privasi--lokasi-berkas-lokal)
+> **Usage Scope (Public & Non-DRM Only)**  
+> Simpan is designed solely for publicly accessible, non-DRM media. It does **not** bypass DRM (Widevine/FairPlay/PlayReady), paywalls, private accounts requiring login, or anti-bot/CAPTCHA protections. Always respect copyright and each platform's terms of service.
 
 ---
 
-## 1. Prasyarat & Instalasi Dependensi (`yt-dlp` & `FFmpeg`)
+## Table of Contents
 
-Simpan mengandalkan dua perangkat lunak open-source lokal di `PATH` sistem Anda:
-- **`yt-dlp`**: membaca metadata publik, daftar format, subtitle, playlist, carousel, dan mengunduh aliran media.
-- **`FFmpeg`**: menggabungkan video+audio resolusi tinggi (muxing HD/4K), menanamkan subtitle (embed CC), dan mengekstrak audio MP3/M4A lengkap dengan metadata & cover art.
+1. [Prerequisites & Installing Dependencies (`yt-dlp` & `FFmpeg`)](#1-prerequisites--installing-dependencies-yt-dlp--ffmpeg)
+2. [7 Supported Platforms & Valid URL Examples](#2-7-supported-platforms--valid-url-examples)
+3. [Downloading Media](#3-downloading-media)
+4. [Managing the Parallel Queue & Quick Actions](#4-managing-the-parallel-queue--quick-actions)
+5. [Local Download History & Re-downloading](#5-local-download-history--re-downloading)
+6. [Local Settings & Advanced Network Options](#6-local-settings--advanced-network-options)
+7. [Keyboard Shortcuts & Accessibility](#7-keyboard-shortcuts--accessibility)
+8. [Troubleshooting](#8-troubleshooting)
+9. [Privacy & Local File Locations](#9-privacy--local-file-locations)
 
-### Windows (via `winget`)
+---
+
+## 1. Prerequisites & Installing Dependencies (`yt-dlp` & `FFmpeg`)
+
+Simpan relies on two open-source binaries installed locally on your system `PATH`:
+- **`yt-dlp`**: reads public metadata, formats, subtitles, playlists, carousels, and downloads media streams.
+- **`FFmpeg`**: merges high-resolution video + audio streams (HD/4K muxing), embeds subtitles, and extracts MP3/M4A audio with metadata and cover art.
+
+### Windows (`winget`)
 ```powershell
 winget install yt-dlp.yt-dlp
 winget install Gyan.FFmpeg
 ```
 
-### macOS (via Homebrew)
+### macOS (Homebrew)
 ```bash
 brew install yt-dlp ffmpeg
 ```
@@ -43,132 +43,131 @@ brew install yt-dlp ffmpeg
 sudo apt update && sudo apt install -y ffmpeg
 pipx install yt-dlp
 ```
-*(Untuk Fedora/Arch, gunakan `dnf` atau `pacman` sesuai distro Anda.)*
+*(On Fedora or Arch, use `dnf` or `pacman` as appropriate.)*
 
-### Dependency Doctor & Pembaruan `yt-dlp`
-- Saat aplikasi dibuka, banner **Dependency Doctor** otomatis memeriksa apakah `yt-dlp` dan `ffmpeg` sudah ditemukan beserta nomor versinya.
-- Klik **Panduan Instalasi** jika salah satu binary belum terpasang, lalu klik **Cek Ulang** setelah selesai memasang.
-- Karena platform media sosial sering memperbarui struktur halamannya, Simpan memantau usia versi `yt-dlp` Anda dan menampilkan tombol **Perbarui yt-dlp** (di banner maupun di tab **Pengaturan**) agar dukungan 7 platform tetap lancar.
+### Dependency Doctor & `yt-dlp` Updates
+- On startup, the **Dependency Doctor** banner automatically verifies that `yt-dlp` and `ffmpeg` are available along with their versions.
+- If either binary is missing, open the built-in install guide modal and click **Recheck** once installed.
+- Because social platforms frequently change page layouts, Simpan monitors your `yt-dlp` release age and offers a one-click update helper in both the banner and **Settings**.
 
 ---
 
-## 2. 7 Platform yang Didukung & Contoh Format URL
+## 2. 7 Supported Platforms & Valid URL Examples
 
-Anda juga dapat membuka daftar ini kapan saja di dalam aplikasi melalui tombol **Panduan Platform** di pojok kanan atas header.
+You can also open this matrix anytime inside the app via the platform guide button in the top-right header.
 
-| Platform | Kapabilitas Utama | Contoh Format URL Valid |
+| Platform | Key Capabilities | Example Valid URLs |
 | --- | --- | --- |
-| **TikTok** | Video vertikal 9:16 (MP4 H.264), Sound MP3/M4A, short link `vm`/`vt` | `https://www.tiktok.com/@kreator/video/7345678901234567890`<br>`https://vm.tiktok.com/ZM6abc123` |
-| **YouTube** | Video hingga 4K, Audio MP3/M4A, Subtitle `.SRT`/Embed, Playlist Picker | `https://www.youtube.com/watch?v=dQw4w9WgXcQ`<br>`https://youtu.be/dQw4w9WgXcQ`<br>`https://www.youtube.com/playlist?list=PL...` |
-| **Instagram** | Reels HD, postingan Carousel multi-klip, Audio MP3/M4A, tautan `/share/` | `https://www.instagram.com/reel/Cx9AbC12345/`<br>`https://www.instagram.com/p/Cx9AbC12345/` |
-| **Facebook** | Watch, Reels, video halaman publik, GIF/video pendek, `fb.watch` | `https://www.facebook.com/reel/987654321098765`<br>`https://fb.watch/ab12CD34ef` |
-| **X (Twitter)** | Video publik & GIF animasi (`x.com` & `twitter.com`), pembersihan judul otomatis | `https://x.com/rustlang/status/1890123456789012345` |
-| **Pinterest** | Video Pin, GIF publik, short link `pin.it` | `https://www.pinterest.com/pin/1234567890123456/`<br>`https://pin.it/4aBcDeF` |
-| **Threads** | Video tunggal & postingan multi-media (`threads.com` & `threads.net`) | `https://www.threads.com/@simpan/post/CuX_uyAB012` |
+| **TikTok** | Vertical 9:16 video (MP4 H.264), Sound MP3/M4A, `vm`/`vt` short links | `https://www.tiktok.com/@creator/video/7345678901234567890`<br>`https://vm.tiktok.com/ZM6abc123` |
+| **YouTube** | Video up to 4K, Audio MP3/M4A, `.SRT`/Embed subtitles, Playlist Picker | `https://www.youtube.com/watch?v=dQw4w9WgXcQ`<br>`https://youtu.be/dQw4w9WgXcQ`<br>`https://www.youtube.com/playlist?list=PL...` |
+| **Instagram** | HD Reels, multi-clip Carousel posts, Audio MP3/M4A, `/share/` links | `https://www.instagram.com/reel/Cx9AbC12345/`<br>`https://www.instagram.com/p/Cx9AbC12345/` |
+| **Facebook** | Watch, Reels, public page videos, short clips, `fb.watch` | `https://www.facebook.com/reel/987654321098765`<br>`https://fb.watch/ab12CD34ef` |
+| **X (Twitter)** | Public videos & animated GIFs (`x.com` & `twitter.com`), title cleanup | `https://x.com/rustlang/status/1890123456789012345` |
+| **Pinterest** | Public Video Pins, GIFs, `pin.it` short links | `https://www.pinterest.com/pin/1234567890123456/`<br>`https://pin.it/4aBcDeF` |
+| **Threads** | Single videos & multi-media posts (`threads.com` & `threads.net`) | `https://www.threads.com/@simpan/post/CuX_uyAB012` |
 
-> **Catatan:** Parameter tracking seperti `?si=...`, `?igsh=...`, `?mibextid=...`, `?s=20`, dan `?is_from_webapp=1` otomatis dibersihkan oleh Simpan saat menormalisasi tautan.
-
----
-
-## 3. Cara Mengunduh Media
-
-### A. Tautan Tunggal (Video, Audio & Subtitle)
-1. Buka tab **Download** (`Ctrl+1` / `⌘+1`).
-2. Tempel URL publik pada kolom input (atau klik **Tempel**). Badge platform akan muncul secara otomatis.
-3. Pilih **Folder Tujuan** bila ingin menyimpan di luar folder unduhan default.
-4. Klik **Periksa Media** (atau tekan `Enter`).
-5. Setelah kartu pratinjau muncul, pilih tab **Video** atau **Audio Saja**:
-   - **Video:** Pilih preset (`Terbaik`, `1080p Full HD`, `720p HD`, `480p SD`) atau pilih ID format spesifik di dropdown lanjutan.
-   - **Audio Saja:** Pilih **Audio MP3** atau **Audio M4A** (memerlukan `FFmpeg`).
-   - **Subtitle Publik (CC):** Jika tersedia (misalnya pada YouTube), pilih **Tanpa Subtitle**, **Unduh File .SRT**, atau **Embed ke Video**, lalu centang bahasa yang diinginkan.
-6. Klik **Mulai Unduhan**.
-
-### B. Mode Batch (Multi-URL)
-1. Klik tab **Batch (Multi-URL)** di bagian atas kartu unduhan — atau cukup tempel 2+ baris URL sekaligus di kolom tunggal agar Simpan otomatis beralih ke mode Batch.
-2. Masukkan satu tautan per baris (baris kosong dan baris komentar diawali `#` otomatis diabaikan; tautan duplikat otomatis disaring).
-3. Pilih preset kualitas batch, lalu klik tombol antrekan untuk memproses seluruh tautan secara paralel.
-
-### C. YouTube Playlist Picker
-- Tempel URL `/playlist?list=...` lalu klik **Periksa Media**, atau klik tombol **Muat Daftar Playlist** ketika menempel URL `/watch?v=...&list=...`.
-- Gunakan kolom pencarian judul untuk menyaring video, centang video yang diinginkan (video privat/terhapus otomatis ditandai nonaktif), pilih preset kualitas, lalu klik **Unduh N Video Terpilih**.
-
-### D. Instagram Carousel & Threads Multi-Media
-- Saat menginspeksi postingan publik Instagram (`/p/...`) atau Threads yang berisi lebih dari satu klip, Simpan otomatis menampilkan **Multi-Media Picker**.
-- Centang klip tertentu (atau gunakan **Pilih Semua**), pilih preset kualitas, lalu klik **Unduh N Item Terpilih**.
+> **Tip:** Tracking query parameters such as `?si=...`, `?igsh=...`, `?mibextid=...`, `?s=20`, and `?is_from_webapp=1` are stripped automatically during URL normalization.
 
 ---
 
-## 4. Mengelola Antrean Paralel & Aksi Cepat
+## 3. Downloading Media
 
-Buka tab **Antrean** (`Ctrl+2` / `⌘+2`) untuk memantau seluruh tugas secara real-time:
-- **Batas Paralelisme (`1–6`):** Atur jumlah unduhan bersamaan (default `2`) langsung dari header antrean atau tab Pengaturan.
-- **Filter Status:** Saring tugas berdasarkan **Semua**, **Aktif**, **Menunggu**, **Selesai**, atau **Gagal / Dibatalkan**.
-- **Kontrol Tugas:**
-  - **Batalkan:** Menghentikan tugas menunggu atau menutup proses `yt-dlp` yang sedang berjalan dengan bersih.
-  - **Coba Lagi:** Mengulang tugas gagal/dibatalkan dengan konfigurasi aslinya.
-  - **Hapus / Bersihkan Selesai:** Merapikan daftar antrean tanpa menghapus file hasil unduhan di disk.
-- **Aksi Selesai & Toast:** Setiap unduhan yang selesai menampilkan tombol **Buka File** (memutar di aplikasi bawaan OS) dan **Tampilkan di Folder** (menyorot file di Explorer/Finder/file manager), baik di kartu unduhan maupun di notifikasi pojok kanan bawah.
+### Single URL (Video, Audio & Subtitles)
+1. Open the **Download** tab (`Ctrl+1` / `⌘+1`).
+2. Paste a public URL into the input bar. The platform badge appears immediately.
+3. Optionally pick a custom **Output Folder** if you do not want to use your default downloads folder.
+4. Click **Inspect Media** (or press `Enter`).
+5. Choose **Video** or **Audio Only**:
+   - **Video:** Pick a quality preset (`Best`, `1080p Full HD`, `720p HD`, `480p SD`) or choose a specific format ID.
+   - **Audio Only:** Pick **Audio MP3** or **Audio M4A** (requires `FFmpeg`).
+   - **Public Subtitles (CC):** When available (e.g., YouTube), choose **None**, **Download `.SRT`**, or **Embed into Video**, then select your preferred languages.
+6. Start the download.
 
----
+### Batch Mode (Multi-URL)
+1. Switch to **Batch (Multi-URL)**—or simply paste 2+ lines of URLs into the single input to switch automatically.
+2. Enter one URL per line (blank lines and `#` comment lines are ignored; normalized duplicates are filtered automatically).
+3. Select your quality preset and enqueue all valid URLs for parallel processing.
 
-## 5. Riwayat Unduhan Lokal & Unduh Ulang
+### YouTube Playlist Picker
+- Paste a `/playlist?list=...` URL and inspect, or click the playlist banner when pasting a `/watch?v=...&list=...` link.
+- Filter items by title, toggle individual or all available videos (private/deleted videos are disabled automatically), choose a preset, and enqueue selected items.
 
-Buka tab **Riwayat** (`Ctrl+3` / `⌘+3`):
-- Setiap unduhan yang selesai otomatis dicatat secara lokal (maksimal 500 entri terbaru) lengkap dengan judul, platform, preset, ukuran file aktual, waktu unduh, dan path penyimpanan.
-- Gunakan **kolom pencarian instan** (`Ctrl+K` atau `/`) untuk mencari berdasarkan judul, kreator, URL, atau nama file, serta **chip 7 platform** untuk menyaring sumber.
-- Tekan **Unduh Ulang** pada entri mana pun untuk langsung kembali ke tab Download dengan URL tersebut terisi siap diperiksa ulang.
-- Tombol **Hapus** atau **Bersihkan Semua Riwayat** hanya menghapus catatan di Simpan — file media di komputer Anda tetap aman.
-
----
-
-## 6. Pengaturan Lokal & Jaringan Lanjutan
-
-Buka tab **Pengaturan** (`Ctrl+4` / `⌘+4`), ubah preferensi, lalu klik **Simpan Pengaturan** (atau tekan `Ctrl+S` / `⌘+S`):
-- **Folder Simpan & Template Nama File:** Pilih folder bawaan sistem atau folder kustom, serta atur template nama file `yt-dlp` (mis. `%(title).120B [%(id)s].%(ext)s`, `%(uploader)s - %(title).100B.%(ext)s`). Karakter path traversal (`..`, `/`, `\`) otomatis ditolak demi keamanan.
-- **Kualitas Default & Audio:** Atur preset video/audio awal, bitrate audio FFmpeg (`Terbaik VBR 0`, `320`, `192`, `128 kbps`), serta opsi embed metadata & cover thumbnail JPG.
-- **Performa Antrean & Subtitle:** Slider batas paralelisme `1–6`, mode subtitle default, dan prioritas bahasa (mis. `id,en`).
-- **Tampilan & Detektor Clipboard Opt-In:** Pilih tema (`Ikuti Sistem`, `Gelap`, `Terang`) dan aktifkan/nonaktifkan **Detektor Tautan Clipboard** (mati secara default demi privasi; saat aktif dan jendela fokus, Simpan menawarkan auto-fill ketika Anda menyalin tautan publik dari 7 platform).
-- **Jaringan Lanjutan (Batas Kecepatan & Proxy):**
-  - **Batas Kecepatan (`--limit-rate`):** Pilih chip cepat (`Tanpa Batas`, `500K`, `1M`, `2M`, `5M`, `10M`) atau ketik nilai kustom seperti `2.5M` agar bandwidth jaringan tetap lega.
-  - **URL Proxy Opsional (`--proxy`):** Masukkan proxy lokal/jaringan Anda dengan skema `http://`, `https://`, `socks4://`, `socks5://`, atau `socks5h://` (contoh: `http://127.0.0.1:8080` atau `socks5://127.0.0.1:1080`). Proxy otomatis digunakan untuk inspeksi metadata, playlist, dan unduhan.
+### Instagram Carousel & Threads Multi-Media
+- When inspecting a public Instagram Carousel (`/p/...`) or multi-clip Threads post, Simpan displays the **Multi-Media Picker** so you can choose specific clips (`--playlist-items`) or download all of them.
 
 ---
 
-## 7. Pintasan Keyboard & Aksesibilitas
+## 4. Managing the Parallel Queue & Quick Actions
 
-Pintasan global otomatis dijeda saat Anda mengetik di kolom input/textarea atau saat dialog modal sedang terbuka.
+Open the **Queue** tab (`Ctrl+2` / `⌘+2`) to monitor active and past jobs in real time:
+- **Concurrency Limit (`1–6`):** Adjust how many downloads run simultaneously (default `2`).
+- **Status Filters:** Filter by **All**, **Active**, **Queued**, **Completed**, or **Failed / Cancelled**.
+- **Task Actions:**
+  - **Cancel:** Removes queued tasks or cleanly terminates the running `yt-dlp` child process.
+  - **Retry:** Re-enqueues failed or cancelled tasks with their original options.
+  - **Remove / Clear Finished:** Cleans up the list without deleting downloaded files from disk.
+- **Completion Actions:** Completed items and toast notifications include **Open File** (system default player) and **Reveal in Folder** (highlights the file in Explorer/Finder/file manager).
 
-| Pintasan (Windows/Linux) | Pintasan (macOS) | Fungsi |
+---
+
+## 5. Local Download History & Re-downloading
+
+Open the **History** tab (`Ctrl+3` / `⌘+3`):
+- Completed downloads are stored locally (up to 500 most recent entries) with title, platform, preset, file size, timestamp, and file path.
+- Use instant search (`Ctrl+K` or `/`) and the **7 platform filter chips** to locate past downloads.
+- Click **Re-download** on any entry to jump back to the Download tab with the URL prefilled.
+- Deleting individual entries or clearing history never deletes the actual media files on your drive.
+
+---
+
+## 6. Local Settings & Advanced Network Options
+
+Open the **Settings** tab (`Ctrl+4` / `⌘+4`), make your changes, and save (`Ctrl+S` / `⌘+S`):
+- **Default Output Folder & Filename Template:** Set a custom save folder and `yt-dlp` output template (e.g., `%(title).120B [%(id)s].%(ext)s`). Path-traversal characters (`..`, `/`, `\`) are rejected for safety.
+- **Default Quality & Audio:** Choose your default video/audio preset, FFmpeg bitrate (`VBR 0`, `320`, `192`, `128 kbps`), and metadata/thumbnail embedding options.
+- **Concurrency & Subtitles:** Configure the `1–6` parallel download slider, default subtitle mode, and language priority list (e.g., `id,en`).
+- **Appearance & Opt-In Clipboard Watcher:** Choose `System`, `Dark`, or `Light` theme, and optionally enable the **Clipboard Link Detector** (disabled by default for privacy; when enabled and focused, Simpan suggests auto-filling copied URLs from the 7 supported platforms).
+- **Advanced Network (Rate Limit & Proxy):**
+  - **Speed Limit (`--limit-rate`):** Pick a quick chip (`Unlimited`, `500K`, `1M`, `2M`, `5M`, `10M`) or type a custom rate like `2.5M`.
+  - **Optional Proxy (`--proxy`):** Enter an `http://`, `https://`, `socks4://`, `socks5://`, or `socks5h://` proxy URL (e.g., `http://127.0.0.1:8080` or `socks5://127.0.0.1:1080`). Applied automatically to metadata inspection, playlists, and downloads.
+
+---
+
+## 7. Keyboard Shortcuts & Accessibility
+
+Global shortcuts pause automatically while typing inside an input/textarea or when a modal dialog is open.
+
+| Windows / Linux | macOS | Action |
 | --- | --- | --- |
-| `Ctrl + 1` .. `Ctrl + 4` | `⌘ + 1` .. `⌘ + 4` | Pindah cepat ke tab **Download**, **Antrean**, **Riwayat**, **Pengaturan** |
-| `Ctrl + V` *(di luar input)* | `⌘ + V` *(di luar input)* | Pindah ke Download, fokus kolom URL, dan tempel tautan tunggal / batch |
-| `Enter` *(di kolom URL)* | `Enter` *(di kolom URL)* | Periksa metadata, format, subtitle, atau playlist |
-| `Ctrl + K` atau `/` | `⌘ + K` atau `/` | Fokus cepat kolom URL (Download) atau kolom pencarian (Riwayat) |
-| `Ctrl + S` *(di Pengaturan)* | `⌘ + S` *(di Pengaturan)* | Simpan perubahan pengaturan lokal |
-| `Ctrl + /` atau `?` | `⌘ + /` atau `?` | Buka / tutup modal ringkasan pintasan keyboard |
-| `Esc` | `Esc` | Tutup modal aktif, bersihkan input/pencarian, atau abaikan banner clipboard |
-| `Tab` / `Shift + Tab` | `Tab` / `Shift + Tab` | Navigasi fokus keyboard & tampilkan tautan **Lewati ke konten utama** |
+| `Ctrl + 1` .. `Ctrl + 4` | `⌘ + 1` .. `⌘ + 4` | Switch between **Download**, **Queue**, **History**, and **Settings** tabs |
+| `Ctrl + V` *(outside inputs)* | `⌘ + V` *(outside inputs)* | Jump to Download, focus URL field, and paste single or batch URLs |
+| `Enter` *(in URL input)* | `Enter` *(in URL input)* | Inspect media metadata, formats, subtitles, or playlist |
+| `Ctrl + K` or `/` | `⌘ + K` or `/` | Focus URL input (Download) or search input (History) |
+| `Ctrl + S` *(in Settings)* | `⌘ + S` *(in Settings)* | Save local settings |
+| `Ctrl + /` or `?` | `⌘ + /` or `?` | Toggle Keyboard Shortcuts modal |
+| `Esc` | `Esc` | Close active modal, clear search/input, or dismiss clipboard banner |
+| `Tab` / `Shift + Tab` | `Tab` / `Shift + Tab` | Keyboard focus navigation & skip-to-content link |
 
 ---
 
-## 8. Pemecahan Masalah Umum (Troubleshooting)
+## 8. Troubleshooting
 
-- **`yt-dlp` atau `FFmpeg` belum ditemukan:** Pastikan keduanya sudah terpasang di `PATH` sistem, lalu restart Simpan dan klik **Cek Ulang** pada banner Dependency Doctor.
-- **Gagal membaca metadata atau format pada YouTube/TikTok/Instagram:** Perbarui `yt-dlp` ke versi terbaru melalui tombol **Perbarui yt-dlp** di Dependency Doctor / Pengaturan (atau jalankan perintah pembaruan yang direkomendasikan di terminal).
-- **Error `Konten Dilindungi DRM` atau `Konten Privat / Butuh Login`:** Simpan memang tidak mendukung pembobolan DRM atau akun privat/berbayar. Pastikan tautan dapat dibuka secara publik di mode penyamaran (incognito) browser.
-- **Error `Rate Limited (HTTP 429)` atau `Timeout`:** Tunggu beberapa saat lalu klik **Coba Lagi**, kurangi batas unduhan paralel ke `1–2`, atau periksa pengaturan proxy Anda.
-- **Izin clipboard ditolak:** Browser/OS membatasi pembacaan clipboard otomatis. Anda tetap dapat menempel secara manual menggunakan `Ctrl+V` / `⌘+V` langsung pada kolom URL.
-- **Menyalin Info Diagnostik untuk Laporan Masalah:** Buka tab **Pengaturan** (`Ctrl+4` / `⌘+4`) lalu klik **Salin Info Diagnostik** di bagian bawah kartu kanan. Simpan akan menyusun ringkasan versi aplikasi, OS, status `yt-dlp`/`FFmpeg`, dan pengaturan secara aman — kredensial proxy (`user:pass@`) otomatis disamarkan menjadi `***@host:port` dan path folder pribadi maupun riwayat tidak pernah disertakan.
+- **`yt-dlp` or `FFmpeg` not detected:** Make sure both binaries are installed and available on your system `PATH`, restart Simpan, and click **Recheck** in the Dependency Doctor banner.
+- **Metadata or format inspection fails on YouTube/TikTok/Instagram:** Update `yt-dlp` to the latest release using the in-app updater in Dependency Doctor / Settings (or your package manager).
+- **`DRM Protected` or `Private / Login Required` error:** Simpan intentionally does not bypass DRM or private authentication. Verify the link opens publicly in an incognito browser window.
+- **`Rate Limited (HTTP 429)` or `Timed Out`:** Wait briefly and click **Retry**, lower queue concurrency to `1–2`, or check your proxy configuration.
+- **Clipboard read permission denied:** You can always paste manually into the URL bar with `Ctrl+V` / `⌘+V`.
+- **Copying Diagnostics for Bug Reports:** Open **Settings** (`Ctrl+4` / `⌘+4`) and click **Copy Diagnostics**. Simpan generates a privacy-safe Markdown summary containing app version, OS, `yt-dlp`/`FFmpeg` status, and active settings—proxy credentials (`user:pass@`) are automatically redacted to `***@host:port`, and personal folder paths or history entries are never included.
 
 ---
 
-## 9. Privasi & Lokasi Berkas Lokal
+## 9. Privacy & Local File Locations
 
-Simpan tidak mengirim data penggunaan ke server pihak ketiga. Seluruh konfigurasi dan riwayat disimpan lokal dalam format JSON di direktori konfigurasi sistem operasi Anda:
-- **Windows:** `%APPDATA%\dev.doaibu.simpan\` (atau `%APPDATA%\Simpan\`)
+Simpan sends no telemetry or analytics to any third-party server. All configuration and history stay on your machine as JSON files inside the OS configuration directory:
+- **Windows:** `%APPDATA%\dev.doaibu.simpan\` (or `%APPDATA%\Simpan\`)
 - **macOS:** `~/Library/Application Support/dev.doaibu.simpan/`
-- **Linux:** `~/.config/dev.doaibu.simpan/` (atau `$XDG_CONFIG_HOME/simpan/`)
+- **Linux:** `~/.config/dev.doaibu.simpan/` (or `$XDG_CONFIG_HOME/simpan/`)
 
-Berkas yang disimpan:
-- `settings.json` — preferensi aplikasi Anda (folder default, kualitas, paralelisme, tema, batas kecepatan, dan proxy).
-- `history.json` — catatan riwayat unduhan selesai (maksimal 500 entri terbaru).
+Files stored:
+- `settings.json` — your app preferences (output folder, quality preset, concurrency, theme, rate limit, proxy).
+- `history.json` — completed download records (up to 500 most recent entries).

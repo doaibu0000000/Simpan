@@ -1,3 +1,9 @@
+//! Tauri IPC command handlers invoked from the React frontend.
+//!
+//! Each submodule mirrors a domain boundary (dependencies, platform routing,
+//! media inspection, downloads, queue management, filesystem actions, settings,
+//! and download history).
+
 pub mod dependencies;
 pub mod download;
 pub mod filesystem;

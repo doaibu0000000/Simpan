@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag rilis opsional (contoh: v1.0.0) untuk draft release manual"
+        description: "Optional release tag (e.g. v1.0.1) for manual draft release"
         required: false
-        default: "v1.0.0"
+        default: "v1.0.1"
 
 permissions:
   contents: write
@@ -98,13 +98,13 @@ jobs:
           releaseBody: |
             ## Simpan Desktop Release
 
-            Aplikasi desktop lintas platform (**Tauri v2: Rust + React/TypeScript**) untuk mengunduh **konten publik & non-DRM** dari 7 platform: **TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, dan Threads**.
+            Cross-platform desktop downloader (**Tauri v2: Rust + React/TypeScript**) for **public, non-DRM** video and audio from 7 platforms: **TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, and Threads**.
 
-            ### Prasyarat Lokal
-            Pastikan `yt-dlp` (versi terbaru) dan `FFmpeg` tersedia di `PATH` sistem Anda. Lihat `docs/USER_GUIDE.md` atau fitur **Dependency Doctor** di dalam aplikasi untuk panduan instalasi cepat.
+            ### Local Prerequisites
+            Make sure up-to-date `yt-dlp` and `FFmpeg` binaries are available on your system `PATH`. See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) or the in-app **Dependency Doctor** for quick setup instructions.
 
-            ### Catatan Perubahan
-            Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk daftar lengkap fitur dan perbaikan pada rilis ini.
+            ### Changelog
+            See [`CHANGELOG.md`](CHANGELOG.md) for the full list of features and fixes in this release.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

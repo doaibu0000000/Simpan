@@ -1,5 +1,5 @@
 /**
- * Kontrak tipe domain Simpan — disinkronkan 1:1 dengan `src-tauri/src/core/models.rs`.
+ * Simpan domain & IPC contracts — mirrored 1:1 with `src-tauri/src/core/models.rs`.
  */
 
 export type Platform =

@@ -26,6 +26,11 @@ import {
   type ToastAction,
 } from "./hooks";
 import {
+  DEFAULT_APP_SETTINGS,
+  readPreviewAppSettings,
+  writePreviewAppSettings,
+} from "./lib/settings";
+import {
   getAppSettings,
   getDownloadQueue,
   isTauriRuntime,
@@ -45,53 +50,6 @@ interface CachedTaskMeta {
   title: string;
   outputDir: string;
   outputPath: string | null;
-}
-
-const PREVIEW_SETTINGS_STORAGE_KEY = "simpan-preview-settings-v1";
-
-const DEFAULT_FALLBACK_SETTINGS: AppSettings = {
-  defaultDownloadDir: null,
-  defaultQualityPreset: { type: "best" },
-  defaultAudioQuality: "best",
-  maxConcurrentDownloads: 2,
-  filenameTemplate: "%(title).120B [%(id)s].%(ext)s",
-  defaultSubtitleMode: "none",
-  defaultSubtitleLang: "id,en",
-  embedMetadata: true,
-  embedThumbnail: true,
-  clipboardWatcherEnabled: false,
-  theme: null,
-  downloadRateLimit: null,
-  proxyUrl: null,
-};
-
-function readPreviewAppSettings(): AppSettings {
-  if (typeof window === "undefined") {
-    return DEFAULT_FALLBACK_SETTINGS;
-  }
-  try {
-    const raw = window.localStorage.getItem(PREVIEW_SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_FALLBACK_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    return {
-      ...DEFAULT_FALLBACK_SETTINGS,
-      ...parsed,
-    };
-  } catch {
-    return DEFAULT_FALLBACK_SETTINGS;
-  }
-}
-
-function writePreviewAppSettings(settings: AppSettings): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      PREVIEW_SETTINGS_STORAGE_KEY,
-      JSON.stringify(settings),
-    );
-  } catch {
-    // Abaikan jika penyimpanan lokal dibatasi browser.
-  }
 }
 
 function extractFilenameFromPath(path: string | null | undefined): string | null {
@@ -371,7 +329,7 @@ function AppContent() {
 
       const currentSettings =
         appSettings ??
-        (isDesktopRuntime ? DEFAULT_FALLBACK_SETTINGS : readPreviewAppSettings());
+        (isDesktopRuntime ? DEFAULT_APP_SETTINGS : readPreviewAppSettings());
       const nextEnabled =
         typeof explicitNext === "boolean"
           ? explicitNext
@@ -408,7 +366,7 @@ function AppContent() {
         let baseSettings = appSettings;
         if (!baseSettings) {
           const loaded = await getAppSettings().catch(() => null);
-          baseSettings = loaded?.settings ?? DEFAULT_FALLBACK_SETTINGS;
+          baseSettings = loaded?.settings ?? DEFAULT_APP_SETTINGS;
         }
 
         const resp = await updateAppSettings({

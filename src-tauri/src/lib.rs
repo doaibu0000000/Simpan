@@ -1,3 +1,9 @@
+//! Tauri v2 backend entry point for Simpan.
+//!
+//! Wires up local JSON persistence (`SettingsStore`, `HistoryStore`), the
+//! Tokio-based `DownloadQueueManager`, Tauri dialog/opener plugins, and all
+//! IPC commands exposed to the React frontend.
+
 pub mod commands;
 pub mod core;
 

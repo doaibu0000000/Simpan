@@ -126,19 +126,17 @@ pub fn sanitize_filename_stem(raw: &str) -> String {
         cleaned = cleaned.replace("..", ".");
     }
 
-    // Rapatkan spasi berlebih menjadi satu spasi
+    // Collapse repeated whitespace into a single space
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim_matches(|c: char| c == ' ' || c == '.');
+    let trimmed = collapsed.trim_matches([' ', '.']);
 
     if trimmed.is_empty() {
         return "simpan-media".to_string();
     }
 
-    // Potong secara aman pada batas karakter UTF-8
+    // Safely truncate on UTF-8 char boundaries
     let mut truncated: String = trimmed.chars().take(MAX_SANITIZED_STEM_CHARS).collect();
-    truncated = truncated
-        .trim_end_matches(|c: char| c == ' ' || c == '.')
-        .to_string();
+    truncated = truncated.trim_end_matches([' ', '.']).to_string();
 
     if truncated.is_empty() {
         return "simpan-media".to_string();

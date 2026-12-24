@@ -1,18 +1,25 @@
-## Ringkasan PR
+## Summary
 
-- **Nomor Roadmap:** PR #__ *(lihat `docs/ROADMAP_48_PR.md`)*
-- **Ringkasan Perubahan:**
-  - ...
+<!-- Briefly describe what this Pull Request changes and why. -->
 
-## Cara Pengujian
+-
 
-- [ ] `npm run typecheck` & `npm run build` lolos
-- [ ] `cargo check` & `cargo test` di `src-tauri/` lolos
-- [ ] Sudah diuji manual di aplikasi desktop (`npm run tauri dev`)
+## Type of Change
 
-## Checklist Kolaborasi (Pair Extraordinaire x4)
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Refactor / code cleanup
+- [ ] Documentation update
+- [ ] Build / CI change
 
-- [ ] Commit pada PR ini memiliki trailer `Co-authored-by: Nama <email-terverifikasi-github>`
-- [ ] Kedua avatar author & co-author tampil berdampingan di tab **Commits** GitHub
-- [ ] PR menargetkan branch default (`main`)
-- [ ] Perubahan hanya menangani konten publik/non-DRM (tanpa bypass DRM/CAPTCHA/paywall)
+## Verification
+
+- [ ] `npm run typecheck` and `npm run build` pass
+- [ ] `npm test` (Vitest) passes
+- [ ] `cargo clippy --all-targets -- -D warnings` and `cargo test` in `src-tauri/` pass
+- [ ] Manually verified in the desktop app (`npm run tauri dev`) if UI/IPC behavior changed
+
+## Scope Check
+
+- [ ] Changes strictly target public, non-DRM content (no DRM, paywall, private-auth, or CAPTCHA bypasses)
+- [ ] No sensitive paths, credentials, or telemetry were introduced

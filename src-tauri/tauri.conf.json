@@ -34,8 +34,8 @@
     "publisher": "Doa Ibu & Dev Vis",
     "copyright": "Copyright © 2026 Simpan Contributors",
     "category": "Utility",
-    "shortDescription": "Pengunduh video & audio publik lintas 7 platform berbasis Tauri v2, yt-dlp, dan FFmpeg.",
-    "longDescription": "Simpan adalah aplikasi desktop lintas platform (Windows, macOS, Linux) untuk mengunduh video dan audio publik (non-DRM) dari TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, dan Threads lengkap dengan antrean paralel, ekstraksi audio FFmpeg, subtitle, dan riwayat lokal.",
+    "shortDescription": "Cross-platform public video & audio downloader for 7 platforms powered by Tauri v2, yt-dlp, and FFmpeg.",
+    "longDescription": "Simpan is a cross-platform desktop application (Windows, macOS, Linux) for downloading public (non-DRM) video and audio from TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, and Threads with a parallel queue, FFmpeg audio extraction, subtitles, and local history.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

@@ -1,3 +1,6 @@
+//! Atomic local JSON persistence for application settings (`settings.json`)
+//! and download history (`history.json`) inside the OS app config directory.
+
 pub mod history;
 pub mod settings;
 

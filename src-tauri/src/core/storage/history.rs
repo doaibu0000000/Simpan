@@ -173,15 +173,10 @@ impl HistoryEntry {
                 return true;
             }
         }
-        if self
-            .platform
+        self.platform
             .display_name()
             .to_lowercase()
             .contains(needle_lower)
-        {
-            return true;
-        }
-        false
     }
 }
 
@@ -208,7 +203,7 @@ pub struct HistoryQueryResult {
 }
 
 fn sort_newest_first_and_cap(entries: &mut Vec<HistoryEntry>, max_entries: usize) {
-    entries.sort_by(|a, b| b.downloaded_at_epoch_ms.cmp(&a.downloaded_at_epoch_ms));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.downloaded_at_epoch_ms));
     if entries.len() > max_entries {
         entries.truncate(max_entries);
     }

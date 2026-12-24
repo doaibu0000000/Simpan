@@ -1,3 +1,13 @@
+//! Core domain logic for Simpan (independent of Tauri window plumbing).
+//!
+//! - [`dependencies`]: `yt-dlp` and `ffmpeg` binary discovery and version checks.
+//! - [`engine`]: `yt-dlp` / `FFmpeg` metadata inspection, argument building, runner, and updater.
+//! - [`filesystem`]: output directory validation and collision-safe filename resolution.
+//! - [`models`]: serializable domain types shared 1:1 with TypeScript (`src/types/media.ts`).
+//! - [`platform`]: URL parsers and normalizers for all 7 supported public platforms.
+//! - [`queue`]: concurrency-bounded async download queue (`tokio::sync::Semaphore`).
+//! - [`storage`]: atomic local JSON stores for `settings.json` and `history.json`.
+
 pub mod dependencies;
 pub mod engine;
 pub mod filesystem;
@@ -8,7 +18,7 @@ pub mod storage;
 
 use models::Platform;
 
-/// Daftar nama tampilan 7 platform publik yang didukung Simpan.
+/// Display names of all 7 public platforms supported by Simpan.
 pub const SUPPORTED_PLATFORMS: [&str; 7] = [
     Platform::TikTok.display_name(),
     Platform::YouTube.display_name(),

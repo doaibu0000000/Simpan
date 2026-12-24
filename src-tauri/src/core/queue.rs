@@ -325,9 +325,7 @@ impl DownloadEventSink for QueueBridgeSink {
                     if let Some(path) = event.output_path.as_ref() {
                         record.task.output_path = Some(path.clone());
                     }
-                    if event.status == DownloadStatus::Failed {
-                        record.task.error_message = event.error_message.clone();
-                    } else if event.error_message.is_some() {
+                    if event.status == DownloadStatus::Failed || event.error_message.is_some() {
                         record.task.error_message = event.error_message.clone();
                     } else if event.status == DownloadStatus::Completed {
                         record.task.error_message = None;

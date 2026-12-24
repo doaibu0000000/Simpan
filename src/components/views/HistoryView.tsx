@@ -7,6 +7,11 @@ import {
   formatRelativeTimestamp,
 } from "../../lib/formatters";
 import {
+  buildInitialPreviewHistory,
+  createEmptyPlatformCounts,
+  queryPreviewHistory,
+} from "../../lib/previewFixtures";
+import {
   clearDownloadHistory,
   deleteHistoryEntry,
   getDownloadHistory,
@@ -43,11 +48,11 @@ import {
 export type HistoryPlatformFilter = "all" | Platform;
 
 export interface HistoryViewProps {
-  /** Callback saat pengguna menekan "Unduh Ulang" pada entri riwayat. */
+  /** Called when the user clicks Re-download on a history entry. */
   onRedownloadUrl: (url: string, title?: string) => void;
-  /** Callback saat pengguna ingin langsung menuju tab Download dari empty state. */
+  /** Called when the user clicks the empty-state CTA to navigate back to Download. */
   onNavigateToDownload: () => void;
-  /** Penanda urutan untuk memfokuskan kolom pencarian melalui pintasan keyboard (`Ctrl+K` / `/`). */
+  /** Sequence token incremented by keyboard shortcuts (`Ctrl+K` / `/`) to focus the search bar. */
   focusSearchSeq?: number;
 }
 
@@ -57,164 +62,8 @@ const PLATFORM_META_MAP = new Map<Platform, PlatformMeta>(
   PLATFORM_LIST.map((item) => [item.id, item]),
 );
 
-function createEmptyPlatformCounts(): Record<Platform, number> {
-  return {
-    tiktok: 0,
-    youtube: 0,
-    instagram: 0,
-    facebook: 0,
-    x: 0,
-    pinterest: 0,
-    threads: 0,
-  };
-}
-
 function isAudioPreset(preset: DownloadQualityPreset): boolean {
   return preset.type === "audio_mp3" || preset.type === "audio_m4a";
-}
-
-function buildInitialPreviewHistory(): HistoryEntry[] {
-  const now = Date.now();
-  const minute = 60_000;
-  const hour = 60 * minute;
-  const day = 24 * hour;
-
-  return [
-    {
-      id: "preview-hist-yt-1",
-      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-      platform: "youtube",
-      title: "Membangun Aplikasi Desktop Modern dengan Tauri v2 & Rust",
-      uploader: "Simpan Academy",
-      thumbnailUrl: null,
-      preset: { type: "p1080" },
-      outputDir: "~/Downloads/Simpan",
-      outputPath:
-        "~/Downloads/Simpan/Membangun Aplikasi Desktop Modern [dQw4w9WgXcQ].mp4",
-      filesizeBytes: 48_720_000,
-      downloadedAtEpochMs: now - 14 * minute,
-    },
-    {
-      id: "preview-hist-tt-1",
-      url: "https://www.tiktok.com/@kreator.id/video/7345678901234567890",
-      platform: "tiktok",
-      title: "Tips Cepat Editing Audio FFmpeg untuk Konten Vertikal",
-      uploader: "@kreator.id",
-      thumbnailUrl: null,
-      preset: { type: "audio_mp3" },
-      outputDir: "~/Downloads/Simpan",
-      outputPath:
-        "~/Downloads/Simpan/Tips Cepat Editing Audio FFmpeg.mp3",
-      filesizeBytes: 3_420_000,
-      downloadedAtEpochMs: now - 2 * hour,
-    },
-    {
-      id: "preview-hist-ig-1",
-      url: "https://www.instagram.com/reel/Cx9AbC12345/",
-      platform: "instagram",
-      title: "Reels Eksplorasi Alam Nusantara — Klip 60fps",
-      uploader: "@nusantara.visual",
-      thumbnailUrl: null,
-      preset: { type: "best" },
-      outputDir: "~/Downloads/Simpan",
-      outputPath:
-        "~/Downloads/Simpan/Reels Eksplorasi Alam Nusantara.mp4",
-      filesizeBytes: 19_850_000,
-      downloadedAtEpochMs: now - 6 * hour,
-    },
-    {
-      id: "preview-hist-x-1",
-      url: "https://x.com/rustlang/status/1890123456789012345",
-      platform: "x",
-      title: "Demo Kompilasi Paralel & Animasi GIF Ringan Rust",
-      uploader: "@rustlang",
-      thumbnailUrl: null,
-      preset: { type: "p720" },
-      outputDir: "~/Downloads/Simpan",
-      outputPath:
-        "~/Downloads/Simpan/Demo Kompilasi Paralel Rust.mp4",
-      filesizeBytes: 4_120_000,
-      downloadedAtEpochMs: now - day - 2 * hour,
-    },
-    {
-      id: "preview-hist-fb-1",
-      url: "https://www.facebook.com/reel/987654321098765",
-      platform: "facebook",
-      title: "Cuplikan Dokumentasi Komunitas Developer Lokal",
-      uploader: "Komunitas Dev ID",
-      thumbnailUrl: null,
-      preset: { type: "p720" },
-      outputDir: "~/Downloads/Simpan",
-      outputPath:
-        "~/Downloads/Simpan/Cuplikan Dokumentasi Komunitas Dev.mp4",
-      filesizeBytes: 14_500_000,
-      downloadedAtEpochMs: now - 2 * day,
-    },
-    {
-      id: "preview-hist-pin-1",
-      url: "https://www.pinterest.com/pin/1234567890123456/",
-      platform: "pinterest",
-      title: "Inspirasi Micro-Interaction UI Desktop Minimalis",
-      uploader: "Design Studio",
-      thumbnailUrl: null,
-      preset: { type: "best" },
-      outputDir: "~/Downloads/Simpan",
-      outputPath:
-        "~/Downloads/Simpan/Inspirasi Micro-Interaction UI.mp4",
-      filesizeBytes: 6_340_000,
-      downloadedAtEpochMs: now - 3 * day,
-    },
-    {
-      id: "preview-hist-th-1",
-      url: "https://www.threads.com/@simpan/post/CuX_uyAB012",
-      platform: "threads",
-      title: "Ringkasan Fitur Antrean & Riwayat Lokal Simpan",
-      uploader: "@simpan",
-      thumbnailUrl: null,
-      preset: { type: "audio_m4a" },
-      outputDir: "~/Downloads/Simpan",
-      outputPath:
-        "~/Downloads/Simpan/Ringkasan Fitur Antrean Simpan.m4a",
-      filesizeBytes: 2_890_000,
-      downloadedAtEpochMs: now - 4 * day,
-    },
-  ];
-}
-
-function queryPreviewHistory(
-  entries: readonly HistoryEntry[],
-  query: string,
-  platform: HistoryPlatformFilter,
-): HistoryQueryResult {
-  const counts = createEmptyPlatformCounts();
-  for (const entry of entries) {
-    counts[entry.platform] = (counts[entry.platform] ?? 0) + 1;
-  }
-
-  const needle = query.trim().toLowerCase();
-  const filtered = entries.filter((entry) => {
-    if (platform !== "all" && entry.platform !== platform) {
-      return false;
-    }
-    if (!needle) {
-      return true;
-    }
-    const platformName = PLATFORM_META_MAP.get(entry.platform)?.name ?? "";
-    return (
-      entry.title.toLowerCase().includes(needle) ||
-      entry.url.toLowerCase().includes(needle) ||
-      (entry.uploader?.toLowerCase().includes(needle) ?? false) ||
-      (entry.outputPath?.toLowerCase().includes(needle) ?? false) ||
-      platformName.toLowerCase().includes(needle)
-    );
-  });
-
-  return {
-    entries: filtered,
-    totalCount: entries.length,
-    filteredCount: filtered.length,
-    platformCounts: counts,
-  };
 }
 
 interface HistoryThumbnailProps {

@@ -1,3 +1,6 @@
+//! Unified URL router, validator, and normalizer for the 7 supported public platforms:
+//! YouTube, TikTok, Instagram, Threads, Facebook, X (Twitter), and Pinterest.
+
 pub mod facebook;
 pub mod instagram;
 pub mod pinterest;

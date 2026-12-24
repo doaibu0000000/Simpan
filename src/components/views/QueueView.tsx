@@ -8,6 +8,10 @@ import {
 } from "react";
 import { useDownloadEvents, useToast } from "../../hooks";
 import {
+  buildBrowserPreviewQueueSnapshot,
+  recalculateQueueSnapshot as recalculateSnapshot,
+} from "../../lib/previewFixtures";
+import {
   cancelDownloadTask,
   clearFinishedTasks,
   getDownloadQueue,
@@ -83,41 +87,6 @@ function isFailedOrCancelledStatus(status: DownloadStatus): boolean {
   return status === "failed" || status === "cancelled";
 }
 
-function recalculateSnapshot(
-  tasks: DownloadTask[],
-  maxConcurrency: number,
-): QueueSnapshot {
-  let activeCount = 0;
-  let queuedCount = 0;
-  let completedCount = 0;
-  let failedCount = 0;
-  let cancelledCount = 0;
-
-  for (const task of tasks) {
-    if (task.status === "queued") {
-      queuedCount += 1;
-    } else if (isActiveStatus(task.status)) {
-      activeCount += 1;
-    } else if (task.status === "completed") {
-      completedCount += 1;
-    } else if (task.status === "failed") {
-      failedCount += 1;
-    } else if (task.status === "cancelled") {
-      cancelledCount += 1;
-    }
-  }
-
-  return {
-    tasks,
-    maxConcurrency,
-    activeCount,
-    queuedCount,
-    completedCount,
-    failedCount,
-    cancelledCount,
-  };
-}
-
 function describePreset(preset: DownloadQualityPreset): {
   label: string;
   extension: string;
@@ -162,146 +131,6 @@ function mapDownloadTaskToCardItem(
   };
 }
 
-function buildBrowserPreviewSnapshot(): {
-  snapshot: QueueSnapshot;
-  postprocessors: Record<string, string>;
-} {
-  const now = Date.now();
-  const tasks: DownloadTask[] = [
-    {
-      id: "preview-q-completed",
-      request: {
-        url: "https://x.com/rustlang/status/1800000000000000000",
-        platform: "x",
-        outputDir: "~/Downloads/Simpan",
-        preset: { type: "best" },
-        embedSubtitles: false,
-        subtitleLang: null,
-      },
-      title: "Highlight Rilis Rust & Tauri v2 (Publik)",
-      thumbnailUrl: null,
-      status: "completed",
-      progress: {
-        taskId: "preview-q-completed",
-        percent: 100,
-        downloadedBytes: 12_400_000,
-        totalBytes: 12_400_000,
-        speedBytesPerSec: null,
-        etaSeconds: 0,
-      },
-      outputPath: "~/Downloads/Simpan/Highlight Rilis Rust & Tauri v2.mp4",
-      errorMessage: null,
-      createdAtEpochMs: now - 180_000,
-      updatedAtEpochMs: now - 90_000,
-    },
-    {
-      id: "preview-q-failed",
-      request: {
-        url: "https://www.threads.com/@simpan/post/CuX_uyAB012",
-        platform: "threads",
-        outputDir: "~/Downloads/Simpan",
-        preset: { type: "p720" },
-        embedSubtitles: false,
-        subtitleLang: null,
-      },
-      title: "Klip Publik Threads — Koneksi Terputus Sementara",
-      thumbnailUrl: null,
-      status: "failed",
-      progress: {
-        taskId: "preview-q-failed",
-        percent: 34.2,
-        downloadedBytes: 4_850_000,
-        totalBytes: 14_200_000,
-        speedBytesPerSec: null,
-        etaSeconds: null,
-      },
-      outputPath: null,
-      errorMessage:
-        "Permintaan melebihi batas waktu (timeout). Klik Coba Lagi untuk menjadwalkan ulang ke antrean.",
-      createdAtEpochMs: now - 120_000,
-      updatedAtEpochMs: now - 60_000,
-    },
-    {
-      id: "preview-q-queued",
-      request: {
-        url: "https://www.instagram.com/reel/C8xYz12AbCd/",
-        platform: "instagram",
-        outputDir: "~/Downloads/Simpan",
-        preset: { type: "p720" },
-        embedSubtitles: false,
-        subtitleLang: null,
-      },
-      title: "Reel Kuliner Nusantara — Menunggu Slot Antrean",
-      thumbnailUrl: null,
-      status: "queued",
-      progress: null,
-      outputPath: null,
-      errorMessage: null,
-      createdAtEpochMs: now - 45_000,
-      updatedAtEpochMs: now - 45_000,
-    },
-    {
-      id: "preview-q-muxing",
-      request: {
-        url: "https://www.tiktok.com/@simpan/video/7345678901234567890",
-        platform: "tiktok",
-        outputDir: "~/Downloads/Simpan",
-        preset: { type: "audio_mp3" },
-        embedSubtitles: false,
-        subtitleLang: null,
-      },
-      title: "Sound Akustik Publik TikTok (Ekstraksi MP3)",
-      thumbnailUrl: null,
-      status: "muxing",
-      progress: {
-        taskId: "preview-q-muxing",
-        percent: 100,
-        downloadedBytes: 3_600_000,
-        totalBytes: 3_600_000,
-        speedBytesPerSec: null,
-        etaSeconds: 0,
-      },
-      outputPath: null,
-      errorMessage: null,
-      createdAtEpochMs: now - 25_000,
-      updatedAtEpochMs: now - 4_000,
-    },
-    {
-      id: "preview-q-downloading",
-      request: {
-        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        platform: "youtube",
-        outputDir: "~/Downloads/Simpan",
-        preset: { type: "p1080" },
-        embedSubtitles: false,
-        subtitleLang: null,
-      },
-      title: "Dokumenter Alam Indonesia 1080p (Preview Interaktif)",
-      thumbnailUrl: null,
-      status: "downloading",
-      progress: {
-        taskId: "preview-q-downloading",
-        percent: 58.4,
-        downloadedBytes: 15_900_000,
-        totalBytes: 27_200_000,
-        speedBytesPerSec: 3_420_000,
-        etaSeconds: 4,
-      },
-      outputPath: null,
-      errorMessage: null,
-      createdAtEpochMs: now - 10_000,
-      updatedAtEpochMs: now - 1_000,
-    },
-  ];
-
-  return {
-    snapshot: recalculateSnapshot(tasks, 2),
-    postprocessors: {
-      "preview-q-muxing": "ExtractAudio",
-    },
-  };
-}
-
 function matchesFilter(task: DownloadTask, filter: QueueFilterId): boolean {
   switch (filter) {
     case "all":
@@ -322,7 +151,7 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
   const { pushToast } = useToast();
 
   const initialPreview = useMemo(
-    () => (isDesktopRuntime ? null : buildBrowserPreviewSnapshot()),
+    () => (isDesktopRuntime ? null : buildBrowserPreviewQueueSnapshot()),
     [isDesktopRuntime],
   );
 
@@ -1155,7 +984,7 @@ export function QueueView({ onNavigateToDownload }: QueueViewProps) {
 
   const handleResetBrowserPreview = useCallback(() => {
     clearAllSimTimers();
-    const demo = buildBrowserPreviewSnapshot();
+    const demo = buildBrowserPreviewQueueSnapshot();
     setSnapshot(demo.snapshot);
     setPostprocessorMap(demo.postprocessors);
     setActiveFilter("all");

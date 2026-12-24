@@ -8,9 +8,6 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/schemas/
 
-# Local pair-programming partner config (keep per-machine)
-.pair-config.json
-
 # OS & editor files
 .DS_Store
 Thumbs.db

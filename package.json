@@ -2,7 +2,7 @@
   "name": "simpan",
   "private": true,
   "version": "1.0.1",
-  "description": "Aplikasi desktop Tauri v2 untuk mengunduh video publik dari TikTok, YouTube, Instagram, Facebook, X, Pinterest, dan Threads.",
+  "description": "Cross-platform Tauri v2 desktop downloader for public (non-DRM) video and audio across TikTok, YouTube, Instagram, Facebook, X, Pinterest, and Threads.",
   "type": "module",
   "scripts": {
     "dev": "vite",

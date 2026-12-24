@@ -19,8 +19,8 @@ export interface DiagnosticsReportInput {
 }
 
 /**
- * Menyamarkan kredensial (`username:password@`) pada URL proxy sebelum
- * disertakan di laporan diagnostik agar rahasia pengguna tidak pernah bocor.
+ * Redacts credentials (`username:password@`) from a proxy URL before including
+ * it in a diagnostics report so user secrets are never leaked.
  */
 export function redactProxyUrl(rawProxy: string | null | undefined): string {
   const trimmed = rawProxy?.trim();
@@ -47,9 +47,8 @@ export function redactProxyUrl(rawProxy: string | null | undefined): string {
 }
 
 /**
- * Menyusun ringkasan diagnostik sistem Simpan dalam format teks/Markdown ringkas
- * yang aman dibagikan saat pelaporan bug (tanpa menyertakan path file pribadi,
- * daftar riwayat, maupun kredensial proxy).
+ * Builds a privacy-safe Markdown diagnostics summary suitable for bug reports
+ * (redacts proxy credentials and omits personal filesystem paths and history).
  */
 export function buildDiagnosticsReport(input: DiagnosticsReportInput): string {
   const version = input.appVersion?.trim() || APP_DIAGNOSTIC_VERSION;

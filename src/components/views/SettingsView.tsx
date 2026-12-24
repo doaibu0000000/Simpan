@@ -10,6 +10,22 @@ import {
 import { useToast, type ThemeMode } from "../../hooks";
 import { buildDiagnosticsReport } from "../../lib/diagnostics";
 import {
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_OUTPUT_TEMPLATE,
+  DEFAULT_SUBTITLE_LANG,
+  MAX_FILENAME_TEMPLATE_CHARS,
+  areSettingsEqual,
+  describeConcurrency,
+  normalizeProxyUrlClient,
+  normalizeRateLimitClient,
+  readPreviewAppSettings,
+  validateFilenameTemplateClient,
+  validateProxyUrlClient,
+  validateRateLimitClient,
+  validateSubtitleLangClient,
+  writePreviewAppSettings,
+} from "../../lib/settings";
+import {
   checkDependencies,
   checkYtDlpUpdateStatus,
   getAppSettings,
@@ -54,47 +70,18 @@ import {
 } from "../Icons";
 
 export interface SettingsViewProps {
-  /** Tema aktif yang sedang diterapkan di root dokumen. */
+  /** Currently active theme applied to the document root. */
   activeTheme: ThemeMode;
-  /** Menerapkan pilihan tema (`dark` | `light` | `null` ikut sistem) secara langsung. */
+  /** Applies the user's theme preference (`dark` | `light` | `null` for system). */
   onApplyThemePreference?: (theme: "dark" | "light" | null) => void;
-  /** Callback saat pengaturan berhasil dimuat, disimpan, atau direset. */
+  /** Called whenever settings are loaded, saved, or reset. */
   onSettingsChanged?: (settings: AppSettings) => void;
-  /** Sinkronisasi live ketika detektor clipboard diubah dari toggle cepat di header. */
+  /** Live sync when the clipboard watcher is toggled from the header. */
   externalClipboardWatcherEnabled?: boolean;
 }
 
-const DEFAULT_OUTPUT_TEMPLATE = "%(title).120B [%(id)s].%(ext)s";
-const DEFAULT_SUBTITLE_LANG = "id,en";
-const MAX_FILENAME_TEMPLATE_CHARS = 200;
-const MAX_RATE_LIMIT_CHARS = 24;
-const MAX_PROXY_URL_CHARS = 512;
-const ALLOWED_PROXY_SCHEMES = new Set([
-  "http",
-  "https",
-  "socks4",
-  "socks5",
-  "socks5h",
-]);
 const BROWSER_PREVIEW_DIR = "~/Downloads/Simpan";
 const BROWSER_PREVIEW_CONFIG_PATH = "~/.config/simpan/settings.json (Preview)";
-const PREVIEW_STORAGE_KEY = "simpan-preview-settings-v1";
-
-const DEFAULT_APP_SETTINGS: AppSettings = {
-  defaultDownloadDir: null,
-  defaultQualityPreset: { type: "best" },
-  defaultAudioQuality: "best",
-  maxConcurrentDownloads: 2,
-  filenameTemplate: DEFAULT_OUTPUT_TEMPLATE,
-  defaultSubtitleMode: "none",
-  defaultSubtitleLang: DEFAULT_SUBTITLE_LANG,
-  embedMetadata: true,
-  embedThumbnail: true,
-  clipboardWatcherEnabled: false,
-  theme: null,
-  downloadRateLimit: null,
-  proxyUrl: null,
-};
 
 const RATE_LIMIT_CHIPS: ReadonlyArray<{
   label: string;
@@ -249,196 +236,6 @@ function handleRadioGroupKeyDown<T>(
   const group = event.currentTarget.closest('[role="radiogroup"]');
   const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
   radios?.[nextIndex]?.focus();
-}
-
-function describeConcurrency(value: number): string {
-  if (value <= 1) {
-    return "1 unduhan sekaligus — paling hemat bandwidth & CPU.";
-  }
-  if (value <= 3) {
-    return `${value} unduhan paralel — seimbang untuk pemakaian harian (rekomendasi: 2).`;
-  }
-  return `${value} unduhan paralel — cepat untuk koneksi internet berkecepatan tinggi.`;
-}
-
-function validateFilenameTemplateClient(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return "Template nama file tidak boleh kosong.";
-  }
-  if (Array.from(trimmed).length > MAX_FILENAME_TEMPLATE_CHARS) {
-    return `Template nama file terlalu panjang (maksimal ${MAX_FILENAME_TEMPLATE_CHARS} karakter).`;
-  }
-  if (trimmed.startsWith("-")) {
-    return "Template nama file tidak boleh diawali tanda '-'.";
-  }
-  if (
-    trimmed.includes("..") ||
-    trimmed.includes("/") ||
-    trimmed.includes("\\")
-  ) {
-    return "Template nama file tidak boleh memuat pemisah folder ('/', '\\') atau path traversal ('..').";
-  }
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i);
-    if (code < 32 || code === 127) {
-      return "Template nama file mengandung karakter kontrol yang tidak valid.";
-    }
-  }
-  return null;
-}
-
-function validateSubtitleLangClient(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-  if (trimmed.startsWith("-")) {
-    return "Kode bahasa subtitle tidak boleh diawali tanda '-'.";
-  }
-  if (!/^[A-Za-z0-9,_-]+$/.test(trimmed)) {
-    return "Gunakan kode bahasa yang dipisahkan koma tanpa spasi, misalnya: id,en";
-  }
-  return null;
-}
-
-function normalizeRateLimitClient(raw: string | null): string | null {
-  const trimmed = raw?.trim() ?? "";
-  if (!trimmed) return null;
-  const match = trimmed.match(/^(\d+(?:\.\d+)?)([bkmgBKMG])?$/);
-  if (!match) return trimmed;
-  return `${match[1]}${match[2] ? match[2].toUpperCase() : ""}`;
-}
-
-function validateRateLimitClient(raw: string | null): string | null {
-  const trimmed = raw?.trim() ?? "";
-  if (!trimmed) {
-    return null;
-  }
-  if (trimmed.length > MAX_RATE_LIMIT_CHARS) {
-    return `Format batas kecepatan terlalu panjang (maksimal ${MAX_RATE_LIMIT_CHARS} karakter).`;
-  }
-  if (trimmed.startsWith("-")) {
-    return "Batas kecepatan tidak boleh diawali tanda '-'.";
-  }
-  if (/[\s\u0000-\u001F\u007F]/.test(trimmed) || !/^[\x20-\x7E]+$/.test(trimmed)) {
-    return "Batas kecepatan tidak boleh mengandung spasi atau karakter ilegal. Contoh: 500K, 2M, 5.5M.";
-  }
-  const match = trimmed.match(/^(\d+(?:\.\d+)?)([BKMG])?$/i);
-  if (!match) {
-    return "Format batas kecepatan tidak valid. Gunakan angka positif dengan satuan B/K/M/G (contoh: 500K, 2M, 5.5M).";
-  }
-  const value = Number(match[1]);
-  if (!Number.isFinite(value) || value <= 0) {
-    return "Batas kecepatan harus lebih besar dari 0 (kosongkan untuk tanpa batas).";
-  }
-  return null;
-}
-
-function normalizeProxyUrlClient(raw: string | null): string | null {
-  const trimmed = raw?.trim() ?? "";
-  if (!trimmed) return null;
-  const match = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/);
-  if (!match) return trimmed;
-  return `${match[1].toLowerCase()}://${match[2]}`;
-}
-
-function validateProxyUrlClient(raw: string | null): string | null {
-  const trimmed = raw?.trim() ?? "";
-  if (!trimmed) {
-    return null;
-  }
-  if (trimmed.length > MAX_PROXY_URL_CHARS) {
-    return `URL proxy terlalu panjang (maksimal ${MAX_PROXY_URL_CHARS} karakter).`;
-  }
-  if (trimmed.startsWith("-")) {
-    return "URL proxy tidak boleh diawali tanda '-'.";
-  }
-  if (/[\s\u0000-\u001F\u007F]/.test(trimmed)) {
-    return "URL proxy tidak boleh mengandung spasi atau baris baru.";
-  }
-  const match = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/);
-  if (!match) {
-    return "Format URL proxy tidak valid. Contoh: http://127.0.0.1:8080 atau socks5://127.0.0.1:1080.";
-  }
-  const scheme = match[1].toLowerCase();
-  if (!ALLOWED_PROXY_SCHEMES.has(scheme)) {
-    return `Skema proxy '${scheme}://' tidak didukung. Gunakan http://, https://, socks4://, socks5://, atau socks5h://.`;
-  }
-  const rest = match[2];
-  if (!rest) {
-    return "URL proxy harus menyertakan alamat host yang valid.";
-  }
-  try {
-    const parsed = new URL(`http://${rest}`);
-    if (!parsed.hostname) {
-      return "URL proxy harus menyertakan alamat host yang valid.";
-    }
-  } catch {
-    return "Format URL proxy tidak valid. Contoh: http://127.0.0.1:8080 atau socks5://127.0.0.1:1080.";
-  }
-  return null;
-}
-
-function presetsEqual(
-  a: DownloadQualityPreset,
-  b: DownloadQualityPreset,
-): boolean {
-  if (a.type !== b.type) return false;
-  if (a.type === "custom" && b.type === "custom") {
-    return a.formatId === b.formatId;
-  }
-  return true;
-}
-
-function areSettingsEqual(a: AppSettings, b: AppSettings): boolean {
-  return (
-    (a.defaultDownloadDir ?? null) === (b.defaultDownloadDir ?? null) &&
-    presetsEqual(a.defaultQualityPreset, b.defaultQualityPreset) &&
-    a.defaultAudioQuality === b.defaultAudioQuality &&
-    a.maxConcurrentDownloads === b.maxConcurrentDownloads &&
-    a.filenameTemplate.trim() === b.filenameTemplate.trim() &&
-    a.defaultSubtitleMode === b.defaultSubtitleMode &&
-    (a.defaultSubtitleLang.trim() || DEFAULT_SUBTITLE_LANG) ===
-      (b.defaultSubtitleLang.trim() || DEFAULT_SUBTITLE_LANG) &&
-    a.embedMetadata === b.embedMetadata &&
-    a.embedThumbnail === b.embedThumbnail &&
-    a.clipboardWatcherEnabled === b.clipboardWatcherEnabled &&
-    (a.theme ?? null) === (b.theme ?? null) &&
-    normalizeRateLimitClient(a.downloadRateLimit) ===
-      normalizeRateLimitClient(b.downloadRateLimit) &&
-    normalizeProxyUrlClient(a.proxyUrl) === normalizeProxyUrlClient(b.proxyUrl)
-  );
-}
-
-function loadPreviewSettings(): AppSettings {
-  if (typeof window === "undefined") {
-    return DEFAULT_APP_SETTINGS;
-  }
-  try {
-    const raw = window.localStorage.getItem(PREVIEW_STORAGE_KEY);
-    if (!raw) return DEFAULT_APP_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    return {
-      ...DEFAULT_APP_SETTINGS,
-      ...parsed,
-      maxConcurrentDownloads: Math.min(
-        6,
-        Math.max(1, Number(parsed.maxConcurrentDownloads ?? 2)),
-      ),
-    };
-  } catch {
-    return DEFAULT_APP_SETTINGS;
-  }
-}
-
-function savePreviewSettings(settings: AppSettings): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(settings));
-  } catch {
-    // Abaikan jika penyimpanan browser terbatas.
-  }
 }
 
 export function SettingsView({
@@ -636,7 +433,7 @@ export function SettingsView({
     setBannerError(null);
 
     if (!isDesktopRuntime) {
-      const preview = loadPreviewSettings();
+      const preview = readPreviewAppSettings();
       setSavedSettings(preview);
       setDraft(preview);
       setOsDefaultDir(BROWSER_PREVIEW_DIR);
@@ -855,7 +652,7 @@ export function SettingsView({
       };
 
       if (!isDesktopRuntime) {
-        savePreviewSettings(normalizedPayload);
+        writePreviewAppSettings(normalizedPayload);
         setSavedSettings(normalizedPayload);
         setDraft(normalizedPayload);
         onApplyThemePreference?.(normalizedPayload.theme);
@@ -943,7 +740,7 @@ export function SettingsView({
     setDirError(null);
 
     if (!isDesktopRuntime) {
-      savePreviewSettings(DEFAULT_APP_SETTINGS);
+      writePreviewAppSettings(DEFAULT_APP_SETTINGS);
       setSavedSettings(DEFAULT_APP_SETTINGS);
       setDraft(DEFAULT_APP_SETTINGS);
       setConfirmResetOpen(false);

@@ -852,6 +852,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn raw_video(
         id: &str,
         ext: &str,

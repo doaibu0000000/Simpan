@@ -8,7 +8,7 @@ on:
 
 jobs:
   frontend:
-    name: Frontend Typecheck & Build
+    name: Frontend Typecheck, Tests & Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +23,7 @@ jobs:
       - run: npm run build
 
   rust-backend:
-    name: Rust Check & Unit Tests
+    name: Rust Clippy & Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +32,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - name: Cargo check & test
+      - name: Cargo clippy & test
         working-directory: src-tauri
         run: |
-          cargo check
+          cargo clippy --all-targets -- -D warnings
           cargo test

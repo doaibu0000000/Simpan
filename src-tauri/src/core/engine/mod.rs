@@ -1,3 +1,5 @@
+//! Media inspection, format normalization, download execution, and `yt-dlp` update engine.
+
 pub mod audio;
 pub mod carousel;
 pub mod download;
@@ -10,7 +12,7 @@ pub mod updater;
 
 use serde::{Deserialize, Serialize};
 
-/// Kategori error terstruktur untuk operasi engine `yt-dlp` dan `FFmpeg`.
+/// Structured error categories returned by `yt-dlp` and `FFmpeg` engine operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum EngineError {
