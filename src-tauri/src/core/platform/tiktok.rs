@@ -524,4 +524,37 @@ mod tests {
 
         assert!(build_tiktok_video_format_selector(&DownloadQualityPreset::AudioMp3).is_none());
     }
+
+    #[test]
+    fn tiktok_p480_custom_selector_and_empty_title_filename_stem_fallbacks() {
+        let p480 = build_tiktok_video_format_selector(&DownloadQualityPreset::P480).unwrap();
+        assert!(p480.contains("width<=480"));
+        assert!(p480.contains("height<=480"));
+
+        assert!(build_tiktok_video_format_selector(&DownloadQualityPreset::AudioM4a).is_none());
+        assert!(
+            build_tiktok_video_format_selector(&DownloadQualityPreset::Custom("137".to_string()))
+                .is_none()
+        );
+
+        // Judul kosong tanpa handle
+        assert_eq!(
+            build_tiktok_filename_stem(None, None, None, false),
+            "Video Publik TikTok"
+        );
+        assert_eq!(
+            build_tiktok_filename_stem(Some("   "), None, None, true),
+            "Video Publik TikTok (Sound TikTok)"
+        );
+
+        // Judul kosong dengan handle (handle tidak terduplikasi)
+        assert_eq!(
+            build_tiktok_filename_stem(None, Some("@simpan"), None, false),
+            "Video Publik TikTok @simpan"
+        );
+        assert_eq!(
+            build_tiktok_filename_stem(Some(" "), Some("@simpan"), None, true),
+            "Video Publik TikTok @simpan (Sound TikTok)"
+        );
+    }
 }

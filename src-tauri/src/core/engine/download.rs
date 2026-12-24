@@ -677,4 +677,17 @@ mod tests {
         assert!(!args.contains(&"--write-auto-subs".to_string()));
         assert!(!args.contains(&"--embed-subs".to_string()));
     }
+
+    #[test]
+    fn build_download_args_preserves_custom_format_id_for_tiktok() {
+        let mut opts = base_options(DownloadQualityPreset::Custom("137".to_string()));
+        opts.url = "https://www.tiktok.com/@kreator.id/video/7345678901234567890".to_string();
+
+        let args = build_download_args(&opts).expect("build custom format TikTok args");
+        assert!(args.contains(&"-f".to_string()));
+        assert!(args.contains(&"137".to_string()));
+        assert!(args.contains(&"--merge-output-format".to_string()));
+        assert!(args.contains(&"mp4".to_string()));
+        assert!(!args.contains(&TIKTOK_VIDEO_SORT_SPEC.to_string()));
+    }
 }
