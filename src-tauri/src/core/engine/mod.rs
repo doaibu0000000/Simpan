@@ -44,16 +44,16 @@ impl EngineError {
                 "Konten ini dilindungi DRM. Simpan hanya mendukung video dan audio publik (non-DRM).".to_string()
             }
             EngineError::PrivateOrAuthRequired => {
-                "Konten ini bersifat privat, dibatasi anggota, atau memerlukan login. Simpan hanya mendukung konten publik.".to_string()
+                "Konten ini bersifat privat atau dibatasi login oleh platform. Untuk postingan publik Instagram/Facebook yang meminta login, aktifkan opsi Browser Cookies di Settings (Advanced).".to_string()
             }
             EngineError::GeoRestricted => {
                 "Konten ini dibatasi berdasarkan wilayah oleh platform sumber.".to_string()
             }
             EngineError::MediaUnavailable => {
-                "Media tidak tersedia, sudah dihapus, atau tautan tidak lagi valid.".to_string()
+                "Media tidak tersedia, tidak memiliki video (hanya foto/teks), atau tautan sudah dihapus.".to_string()
             }
             EngineError::RateLimited => {
-                "Platform sumber sedang membatasi permintaan sementara (HTTP 429). Coba lagi beberapa saat.".to_string()
+                "Platform membatasi akses anonim sementara (HTTP 429 / rate-limit). Tunggu sebentar, ganti jaringan, atau aktifkan Browser Cookies di Settings (Advanced).".to_string()
             }
             EngineError::TimedOut { timeout_seconds } => {
                 format!("Pengambilan informasi media melebihi batas waktu ({timeout_seconds} detik). Periksa koneksi lalu coba lagi.")

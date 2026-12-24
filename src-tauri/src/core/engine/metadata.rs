@@ -9,7 +9,9 @@ use tokio::process::Command;
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
 use crate::core::engine::EngineError;
 use crate::core::platform::detect_platform_url;
-use crate::core::storage::settings::validate_proxy_url;
+use crate::core::storage::settings::{
+    validate_cookies_file, validate_cookies_from_browser, validate_proxy_url,
+};
 
 /// Batas waktu default untuk menjalankan `yt-dlp --dump-json`.
 pub const DEFAULT_METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -140,10 +142,20 @@ pub fn build_metadata_args(url: &str) -> Vec<String> {
     ]
 }
 
-/// Menyusun argumen aman `yt-dlp --dump-json` dengan dukungan `--proxy <url>` opsional.
+/// Menyusun argumen aman `yt-dlp --dump-json` dengan dukungan `--proxy` opsional.
 pub fn build_metadata_args_with_proxy(
     url: &str,
     proxy_url: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
+    build_metadata_args_with_options(url, proxy_url, None, None)
+}
+
+/// Menyusun argumen aman `yt-dlp --dump-json` dengan dukungan `--proxy` serta cookies opsional.
+pub fn build_metadata_args_with_options(
+    url: &str,
+    proxy_url: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
 ) -> Result<Vec<String>, EngineError> {
     let mut args = vec![
         "--dump-json".to_string(),
@@ -153,6 +165,7 @@ pub fn build_metadata_args_with_proxy(
         "--no-color".to_string(),
     ];
     append_optional_proxy_arg(&mut args, proxy_url)?;
+    append_optional_cookie_args(&mut args, cookies_from_browser, cookies_file)?;
     args.push("--".to_string());
     args.push(url.trim().to_string());
     Ok(args)
@@ -176,6 +189,16 @@ pub fn build_multi_media_metadata_args_with_proxy(
     url: &str,
     proxy_url: Option<&str>,
 ) -> Result<Vec<String>, EngineError> {
+    build_multi_media_metadata_args_with_options(url, proxy_url, None, None)
+}
+
+/// Menyusun argumen aman inspeksi multi-media dengan dukungan `--proxy` serta cookies opsional.
+pub fn build_multi_media_metadata_args_with_options(
+    url: &str,
+    proxy_url: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
     let mut args = vec![
         "--dump-single-json".to_string(),
         "--skip-download".to_string(),
@@ -183,6 +206,7 @@ pub fn build_multi_media_metadata_args_with_proxy(
         "--no-color".to_string(),
     ];
     append_optional_proxy_arg(&mut args, proxy_url)?;
+    append_optional_cookie_args(&mut args, cookies_from_browser, cookies_file)?;
     args.push("--".to_string());
     args.push(url.trim().to_string());
     Ok(args)
@@ -196,6 +220,27 @@ fn append_optional_proxy_arg(
         let valid = validate_proxy_url(raw_proxy)
             .map_err(|message| EngineError::InvalidOrUnsupportedUrl { message })?;
         args.push("--proxy".to_string());
+        args.push(valid);
+    }
+    Ok(())
+}
+
+/// Menambahkan argumen `--cookies-from-browser` atau `--cookies` (opsional, mati default)
+/// setelah melewati validasi ketat.
+pub fn append_optional_cookie_args(
+    args: &mut Vec<String>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
+) -> Result<(), EngineError> {
+    if let Some(raw_file) = cookies_file.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_cookies_file(raw_file)
+            .map_err(|message| EngineError::InvalidOrUnsupportedUrl { message })?;
+        args.push("--cookies".to_string());
+        args.push(valid);
+    } else if let Some(raw_browser) = cookies_from_browser.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_cookies_from_browser(raw_browser)
+            .map_err(|message| EngineError::InvalidOrUnsupportedUrl { message })?;
+        args.push("--cookies-from-browser".to_string());
         args.push(valid);
     }
     Ok(())
@@ -216,6 +261,14 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> EngineError {
         return EngineError::DrmProtected;
     }
 
+    if lower.contains("http error 429")
+        || lower.contains("too many requests")
+        || lower.contains("rate-limit")
+        || lower.contains("rate limit")
+    {
+        return EngineError::RateLimited;
+    }
+
     if lower.contains("private video")
         || lower.contains("this video is private")
         || lower.contains("login required")
@@ -225,6 +278,7 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> EngineError {
         || lower.contains("authentication required")
         || lower.contains("use --cookies")
         || lower.contains("logged-in")
+        || lower.contains("empty media response")
     {
         return EngineError::PrivateOrAuthRequired;
     }
@@ -237,20 +291,14 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> EngineError {
         return EngineError::GeoRestricted;
     }
 
-    if lower.contains("http error 429")
-        || lower.contains("too many requests")
-        || lower.contains("rate-limit")
-        || lower.contains("rate limit")
-    {
-        return EngineError::RateLimited;
-    }
-
     if lower.contains("video unavailable")
         || lower.contains("has been removed")
         || lower.contains("been deleted")
         || lower.contains("http error 404")
         || lower.contains("account associated with this video has been terminated")
         || lower.contains("no video could be found")
+        || lower.contains("no video formats found")
+        || lower.contains("no video found")
     {
         return EngineError::MediaUnavailable;
     }
@@ -381,10 +429,37 @@ pub async fn fetch_raw_metadata_with_binary_options(
     proxy_url: Option<&str>,
     timeout: Duration,
 ) -> Result<RawYtDlpMetadata, EngineError> {
+    fetch_raw_metadata_with_binary_full_options(
+        binary,
+        url,
+        allow_multi_media,
+        proxy_url,
+        None,
+        None,
+        timeout,
+    )
+    .await
+}
+
+/// Menjalankan inspeksi metadata `yt-dlp` secara async dengan dukungan `proxy_url` serta cookies opsional.
+pub async fn fetch_raw_metadata_with_binary_full_options(
+    binary: &Path,
+    url: &str,
+    allow_multi_media: bool,
+    proxy_url: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
+    timeout: Duration,
+) -> Result<RawYtDlpMetadata, EngineError> {
     let args = if allow_multi_media {
-        build_multi_media_metadata_args_with_proxy(url, proxy_url)?
+        build_multi_media_metadata_args_with_options(
+            url,
+            proxy_url,
+            cookies_from_browser,
+            cookies_file,
+        )?
     } else {
-        build_metadata_args_with_proxy(url, proxy_url)?
+        build_metadata_args_with_options(url, proxy_url, cookies_from_browser, cookies_file)?
     };
     let child = spawn_with_etxtbsy_retry(binary, &args).await?;
 
@@ -409,6 +484,203 @@ pub async fn fetch_raw_metadata_with_binary_options(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_raw_metadata_json(&stdout)
+}
+
+/// Memeriksa apakah URL stream video langsung berasal dari domain CDN publik Meta.
+pub fn is_allowed_meta_cdn_video_url(candidate: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(candidate.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    host.ends_with(".cdninstagram.com")
+        || host.ends_with(".fbcdn.net")
+        || host.ends_with(".fbsbx.com")
+}
+
+fn decode_basic_html_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn extract_meta_tag_content(html: &str, property_name: &str) -> Option<String> {
+    let lower_html = html.to_ascii_lowercase();
+    let needle = property_name.to_ascii_lowercase();
+    let mut search_from = 0;
+
+    while let Some(pos) = lower_html[search_from..].find(&needle) {
+        let abs_pos = search_from + pos;
+        let tag_start = lower_html[..abs_pos].rfind("<meta")?;
+        let tag_end_rel = lower_html[tag_start..].find('>')?;
+        let tag_slice = &html[tag_start..tag_start + tag_end_rel + 1];
+        let tag_lower = &lower_html[tag_start..tag_start + tag_end_rel + 1];
+
+        if let Some(content_idx) = tag_lower.find("content=") {
+            let after_eq = &tag_slice[content_idx + 8..];
+            let quote = after_eq.chars().next();
+            if let Some(q @ ('"' | '\'')) = quote {
+                let rest = &after_eq[1..];
+                if let Some(end_q) = rest.find(q) {
+                    let value = decode_basic_html_entities(rest[..end_q].trim());
+                    if !value.is_empty() {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+        search_from = tag_start + tag_end_rel + 1;
+    }
+    None
+}
+
+/// Mem-parsing HTML halaman publik Threads (`og:video` / `video_versions`) menjadi `RawYtDlpMetadata`
+/// beserta URL stream MP4 publik Meta CDN ketika `yt-dlp` belum memiliki extractor bawaan Threads.
+pub fn parse_public_threads_html(
+    html: &str,
+    post_url: &str,
+) -> Option<(RawYtDlpMetadata, Vec<String>)> {
+    let mut video_urls: Vec<String> = Vec::new();
+    let mut push_unique = |candidate: String| {
+        if is_allowed_meta_cdn_video_url(&candidate) && !video_urls.contains(&candidate) {
+            video_urls.push(candidate);
+        }
+    };
+
+    for prop in ["og:video:secure_url", "og:video"] {
+        if let Some(url_val) = extract_meta_tag_content(html, prop) {
+            push_unique(url_val);
+        }
+    }
+
+    // Parse public embedded `"video_versions":[...]` blocks in server-rendered Threads HTML.
+    let mut cursor = 0;
+    while let Some(rel) = html[cursor..].find("\"video_versions\"") {
+        let start = cursor + rel;
+        if let Some(bracket_rel) = html[start..].find('[') {
+            let arr_start = start + bracket_rel;
+            let window_end = (arr_start + 6000).min(html.len());
+            let mut end_idx = window_end;
+            while end_idx > arr_start && !html.is_char_boundary(end_idx) {
+                end_idx -= 1;
+            }
+            if let Some(close_rel) = html[arr_start..end_idx].find(']') {
+                let block = &html[arr_start..arr_start + close_rel];
+                let mut u_pos = 0;
+                while let Some(u_rel) = block[u_pos..].find("\"url\"") {
+                    let after_key = &block[u_pos + u_rel + 5..];
+                    if let Some(colon) = after_key.find(':') {
+                        let after_colon = after_key[colon + 1..].trim_start();
+                        if let Some(stripped) = after_colon.strip_prefix('"') {
+                            if let Some(end_q) = stripped.find('"') {
+                                let raw_url = stripped[..end_q]
+                                    .replace("\\/", "/")
+                                    .replace("\\u0026", "&");
+                                push_unique(raw_url);
+                            }
+                        }
+                    }
+                    u_pos += u_rel + 5;
+                }
+            }
+        }
+        cursor = start + 16;
+    }
+
+    if video_urls.is_empty() {
+        return None;
+    }
+
+    let title = extract_meta_tag_content(html, "og:title")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Threads Public Video".to_string());
+    let thumbnail = extract_meta_tag_content(html, "og:image");
+    let post_id = url::Url::parse(post_url)
+        .ok()
+        .and_then(|u| {
+            u.path_segments()
+                .and_then(|mut segs| segs.rfind(|s| !s.is_empty()).map(ToString::to_string))
+        })
+        .unwrap_or_else(|| "threads".to_string());
+
+    let formats: Vec<RawYtDlpFormat> = video_urls
+        .iter()
+        .enumerate()
+        .map(|(idx, _)| RawYtDlpFormat {
+            format_id: format!("threads-{idx}"),
+            ext: Some("mp4".to_string()),
+            height: Some(if idx == 0 { 1080 } else { 720 }),
+            vcodec: Some("h264".to_string()),
+            acodec: Some("mp4a".to_string()),
+            ..Default::default()
+        })
+        .collect();
+
+    let meta = RawYtDlpMetadata {
+        id: post_id,
+        title: Some(title),
+        webpage_url: Some(post_url.to_string()),
+        original_url: Some(post_url.to_string()),
+        thumbnail,
+        ext: Some("mp4".to_string()),
+        formats,
+        ..Default::default()
+    };
+
+    Some((meta, video_urls))
+}
+
+/// Fallback publik Threads berbasis `curl` sistem saat `yt-dlp` belum mendukung URL Threads.
+pub async fn fetch_public_threads_metadata_fallback(
+    post_url: &str,
+    proxy_url: Option<&str>,
+    timeout: Duration,
+) -> Option<(RawYtDlpMetadata, Vec<String>)> {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        &timeout.as_secs().clamp(5, 25).to_string(),
+        "--max-redirs",
+        "5",
+        "-H",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(valid_proxy) = validate_proxy_url(raw_proxy) {
+            cmd.args(["--proxy", &valid_proxy]);
+        }
+    }
+
+    cmd.args(["--", post_url.trim()]);
+
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd.spawn().ok()?;
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let html = String::from_utf8_lossy(&output.stdout);
+    parse_public_threads_html(&html, post_url)
 }
 
 async fn spawn_with_etxtbsy_retry(
@@ -816,5 +1088,86 @@ mod tests {
             Some("ftp://127.0.0.1:21"),
         )
         .is_err());
+    }
+
+    #[test]
+    fn classify_ytdlp_stderr_prefers_rate_limit_for_instagram_combined_message() {
+        assert_eq!(
+            classify_ytdlp_stderr(
+                "ERROR: [Instagram] C8xYz: Requested content is not available, rate-limit reached or login required."
+            ),
+            EngineError::RateLimited
+        );
+        assert_eq!(
+            classify_ytdlp_stderr("ERROR: [Instagram] C8xYz: Instagram sent an empty media response."),
+            EngineError::PrivateOrAuthRequired
+        );
+        assert_eq!(
+            classify_ytdlp_stderr("ERROR: [Pinterest] 12345: No video formats found!"),
+            EngineError::MediaUnavailable
+        );
+    }
+
+    #[test]
+    fn metadata_args_with_options_append_validated_browser_or_file_cookies() {
+        let with_browser = build_metadata_args_with_options(
+            "https://www.instagram.com/reel/C8xYz12AbCd/",
+            None,
+            Some("Chrome"),
+            None,
+        )
+        .expect("build args with browser cookies");
+        let idx = with_browser
+            .iter()
+            .position(|a| a == "--cookies-from-browser")
+            .expect("--cookies-from-browser");
+        assert_eq!(with_browser.get(idx + 1).map(String::as_str), Some("chrome"));
+
+        let with_file = build_metadata_args_with_options(
+            "https://www.instagram.com/reel/C8xYz12AbCd/",
+            None,
+            Some("chrome"),
+            Some("C:/cookies.txt"),
+        )
+        .expect("cookies file overrides browser selector");
+        assert!(with_file.contains(&"--cookies".to_string()));
+        assert!(!with_file.contains(&"--cookies-from-browser".to_string()));
+
+        assert!(build_metadata_args_with_options(
+            "https://www.instagram.com/reel/C8xYz12AbCd/",
+            None,
+            Some("evil-browser"),
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn parse_public_threads_html_extracts_meta_cdn_videos_and_ignores_untrusted_hosts() {
+        let html = r#"
+<html><head>
+<meta property="og:title" content="Threads Demo &amp; Clip" />
+<meta property="og:image" content="https://scontent.cdninstagram.com/thumb.jpg" />
+<meta property="og:video:secure_url" content="https://scontent.cdninstagram.com/v/t51.2885-16/demo.mp4?a=1&amp;b=2" />
+</head><body>
+<script>{"video_versions":[{"url":"https:\/\/video.fbcdn.net\/v\/clip2.mp4\u0026x=1"},{"url":"https:\/\/evil.example.com\/bad.mp4"}]}</script>
+</body></html>
+"#;
+        let (meta, urls) =
+            parse_public_threads_html(html, "https://www.threads.com/@simpan/post/CuX_uyAB012")
+                .expect("should parse public threads video HTML");
+        assert_eq!(meta.id, "CuX_uyAB012");
+        assert_eq!(meta.title.as_deref(), Some("Threads Demo & Clip"));
+        assert_eq!(
+            meta.thumbnail.as_deref(),
+            Some("https://scontent.cdninstagram.com/thumb.jpg")
+        );
+        assert_eq!(urls.len(), 2);
+        assert_eq!(
+            urls[0],
+            "https://scontent.cdninstagram.com/v/t51.2885-16/demo.mp4?a=1&b=2"
+        );
+        assert_eq!(urls[1], "https://video.fbcdn.net/v/clip2.mp4&x=1");
+        assert_eq!(meta.formats.len(), 2);
     }
 }

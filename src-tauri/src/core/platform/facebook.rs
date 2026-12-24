@@ -210,21 +210,37 @@ pub fn parse_facebook_url(raw: &str) -> Option<ParsedPlatformUrl> {
             ))
         }
 
-        // facebook.com/reel/<id> atau /reels/<id>
+        // facebook.com/reel/<id>, /reels/<id>, atau /videos/<id>
         ["reel" | "reels", id] if is_valid_numeric_id(id) => Some(build_result(
             original_url,
             format!("https://www.facebook.com/reel/{id}"),
             (*id).to_string(),
             false,
         )),
+        ["videos", id] if is_valid_numeric_id(id) => Some(build_result(
+            original_url,
+            format!("https://www.facebook.com/watch/?v={id}"),
+            (*id).to_string(),
+            false,
+        )),
 
-        // facebook.com/share/r/<code> atau /share/v/<code>
-        ["share", kind @ ("r" | "v"), code] if is_valid_share_code(code) => Some(build_result(
+        // facebook.com/share/r/<code>, /share/v/<code>, atau /share/p/<code>
+        ["share", kind @ ("r" | "v" | "p"), code] if is_valid_share_code(code) => Some(build_result(
             original_url,
             format!("https://www.facebook.com/share/{kind}/{code}"),
             (*code).to_string(),
             true,
         )),
+
+        // facebook.com/<page>/reel/<id> atau /<page>/reels/<id>
+        [page, "reel" | "reels", id] if is_valid_page_slug(page) && is_valid_numeric_id(id) => {
+            Some(build_result(
+                original_url,
+                format!("https://www.facebook.com/reel/{id}"),
+                (*id).to_string(),
+                false,
+            ))
+        }
 
         // facebook.com/<page>/videos/<id>
         [page, "videos", id] if is_valid_page_slug(page) && is_valid_numeric_id(id) => {
@@ -424,7 +440,9 @@ mod tests {
         assert!(parse_facebook_url("https://www.facebook.com/login/videos/123456789012").is_none());
         assert!(parse_facebook_url("https://www.facebook.com/watch/").is_none());
         assert!(parse_facebook_url("https://www.facebook.com/video.php").is_none());
-        assert!(parse_facebook_url("https://www.facebook.com/share/p/1A2b3C4d5E").is_none());
+        assert!(parse_facebook_url("https://www.facebook.com/share/g/1A2b3C4d5E").is_none());
+        assert!(parse_facebook_url("https://www.facebook.com/share/p/1A2b3C4d5E").is_some());
+        assert!(parse_facebook_url("https://www.facebook.com/videos/10153231379946729").is_some());
 
         // ID & short code tidak valid
         assert!(parse_facebook_url("https://www.facebook.com/watch/?v=abc").is_none());

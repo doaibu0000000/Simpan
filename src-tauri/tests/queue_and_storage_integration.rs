@@ -164,6 +164,8 @@ fn sample_spec(url: &str, platform: Platform, output_dir: &str, title: &str) -> 
         playlist_items: None,
         rate_limit: Some("2M".to_string()),
         proxy_url: None,
+        cookies_from_browser: None,
+        cookies_file: None,
     };
 
     EnqueueTaskSpec {

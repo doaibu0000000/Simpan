@@ -1,4 +1,8 @@
 import { type FormEvent, useEffect, useState } from "react";
+import {
+  androidGetCookiesConfigured,
+  androidSaveCookiesText,
+} from "../lib/androidBridge";
 import { buildDiagnosticsReport } from "../lib/diagnostics";
 import {
   DEFAULT_APP_SETTINGS,
@@ -22,6 +26,8 @@ export interface SettingsModalProps {
   settings: AppSettings;
   activeTheme: "light" | "dark";
   isDesktopRuntime: boolean;
+  isAndroid?: boolean;
+  defaultExpandAdvanced?: boolean;
   dependencies: DependencyHealthReport | null;
   ytDlpStatus: YtDlpUpdateStatus | null;
   isUpdatingYtDlp?: boolean;
@@ -32,6 +38,17 @@ export interface SettingsModalProps {
   onOpenInstallGuide: () => void;
   onCopiedDiagnostics: () => void;
 }
+
+const COOKIE_BROWSER_OPTIONS = [
+  { label: "None (Public only)", value: "" },
+  { label: "Google Chrome", value: "chrome" },
+  { label: "Microsoft Edge", value: "edge" },
+  { label: "Mozilla Firefox", value: "firefox" },
+  { label: "Brave", value: "brave" },
+  { label: "Opera", value: "opera" },
+  { label: "Vivaldi", value: "vivaldi" },
+  { label: "Safari", value: "safari" },
+] as const;
 
 const SPEED_LIMIT_PRESETS = [
   { label: "Unlimited (Full Speed)", value: "" },
@@ -48,6 +65,8 @@ export function SettingsModal({
   settings,
   activeTheme,
   isDesktopRuntime,
+  isAndroid = false,
+  defaultExpandAdvanced = false,
   dependencies,
   ytDlpStatus,
   isUpdatingYtDlp = false,
@@ -61,6 +80,11 @@ export function SettingsModal({
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [customSpeedMode, setCustomSpeedMode] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [androidCookiesText, setAndroidCookiesText] = useState("");
+  const [androidCookiesSaved, setAndroidCookiesSaved] = useState(false);
+  const [androidCookiesFeedback, setAndroidCookiesFeedback] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     if (!open) return;
@@ -70,7 +94,12 @@ export function SettingsModal({
       (p) => p.value !== "__custom__" && p.value === normalized,
     );
     setCustomSpeedMode(Boolean(normalized) && !isKnownPreset);
-  }, [open, settings]);
+    if (isAndroid) {
+      setAndroidCookiesSaved(androidGetCookiesConfigured());
+      setAndroidCookiesText("");
+      setAndroidCookiesFeedback(null);
+    }
+  }, [open, settings, isAndroid]);
 
   useEffect(() => {
     if (!open) return;
@@ -112,6 +141,8 @@ export function SettingsModal({
         filenameTemplate: draft.filenameTemplate.trim() || DEFAULT_OUTPUT_TEMPLATE,
         downloadRateLimit: normalizeRateLimitClient(draft.downloadRateLimit),
         proxyUrl: normalizeProxyUrlClient(draft.proxyUrl),
+        cookiesFromBrowser: draft.cookiesFromBrowser?.trim() || null,
+        cookiesFile: draft.cookiesFile?.trim() || null,
       });
       onClose();
     } finally {
@@ -310,9 +341,128 @@ export function SettingsModal({
           </label>
 
           {/* Advanced collapsible */}
-          <details className="settings-advanced-details">
-            <summary>Advanced, Proxy &amp; Dependencies</summary>
+          <details
+            className="settings-advanced-details"
+            open={defaultExpandAdvanced || undefined}
+          >
+            <summary>Advanced, Cookies, Proxy &amp; Dependencies</summary>
             <div className="settings-advanced-content">
+              {!isAndroid ? (
+                <>
+                  <div className="field-group">
+                    <label
+                      className="field-label"
+                      htmlFor="settings-cookies-browser"
+                    >
+                      Session cookies (optional — helps Instagram &amp; Facebook)
+                    </label>
+                    <select
+                      id="settings-cookies-browser"
+                      className="field-select"
+                      value={draft.cookiesFromBrowser ?? ""}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          cookiesFromBrowser: e.target.value || null,
+                        }))
+                      }
+                    >
+                      {COOKIE_BROWSER_OPTIONS.map((opt) => (
+                        <option key={opt.label} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="field-hint">
+                      Reads local cookies directly from your browser when a
+                      platform enforces a login wall on public Reels or posts.
+                    </span>
+                  </div>
+
+                  <div className="field-group">
+                    <label
+                      className="field-label"
+                      htmlFor="settings-cookies-file"
+                    >
+                      Cookies file path (optional Netscape cookies.txt)
+                    </label>
+                    <input
+                      id="settings-cookies-file"
+                      type="text"
+                      className="field-input"
+                      placeholder="C:\path\to\cookies.txt (overrides browser selector)"
+                      value={draft.cookiesFile ?? ""}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          cookiesFile: e.target.value || null,
+                        }))
+                      }
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="field-group">
+                  <label
+                    className="field-label"
+                    htmlFor="settings-android-cookies"
+                  >
+                    Optional cookies.txt (for Instagram &amp; Facebook login
+                    walls) —{" "}
+                    <strong>
+                      {androidCookiesSaved ? "Active" : "Not configured"}
+                    </strong>
+                  </label>
+                  <textarea
+                    id="settings-android-cookies"
+                    className="field-textarea cookies-textarea"
+                    rows={3}
+                    placeholder="# Netscape HTTP Cookie File&#10;Paste exported cookies.txt here (stored privately on device)..."
+                    value={androidCookiesText}
+                    onChange={(e) => setAndroidCookiesText(e.target.value)}
+                  />
+                  <div className="field-row">
+                    <button
+                      type="button"
+                      className="btn-ghost-sm"
+                      disabled={!androidCookiesText.trim()}
+                      onClick={() => {
+                        const ok = androidSaveCookiesText(androidCookiesText);
+                        if (ok) {
+                          setAndroidCookiesSaved(true);
+                          setAndroidCookiesText("");
+                          setAndroidCookiesFeedback(
+                            "Cookies saved locally on device.",
+                          );
+                        } else {
+                          setAndroidCookiesFeedback(
+                            "Failed to save cookies.txt.",
+                          );
+                        }
+                      }}
+                    >
+                      Save cookies
+                    </button>
+                    {androidCookiesSaved ? (
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() => {
+                          androidSaveCookiesText("");
+                          setAndroidCookiesSaved(false);
+                          setAndroidCookiesFeedback("Cookies cleared.");
+                        }}
+                      >
+                        Clear cookies
+                      </button>
+                    ) : null}
+                  </div>
+                  {androidCookiesFeedback ? (
+                    <span className="field-hint">{androidCookiesFeedback}</span>
+                  ) : null}
+                </div>
+              )}
+
               <div className="field-group">
                 <label className="field-label" htmlFor="settings-template">
                   Filename template

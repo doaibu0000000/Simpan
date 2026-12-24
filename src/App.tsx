@@ -168,6 +168,7 @@ function AppContent() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsExpandAdvanced, setSettingsExpandAdvanced] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchInitialText, setBatchInitialText] = useState("");
   const [isSubmittingBatch, setIsSubmittingBatch] = useState(false);
@@ -1209,21 +1210,6 @@ function AppContent() {
               <CloseIcon className="btn-icon-sm" />
             </button>
           ) : null}
-
-          {urlError ? (
-            <div className="url-error-tip" role="alert">
-              <AlertTriangleIcon className="url-error-tip-icon" />
-              <span className="url-error-tip-text">{urlError}</span>
-              <button
-                type="button"
-                className="pill-dismiss-btn"
-                onClick={() => setUrlError(null)}
-                aria-label="Dismiss error"
-              >
-                <CloseIcon className="btn-icon-sm" />
-              </button>
-            </div>
-          ) : null}
         </div>
 
         <button
@@ -1297,7 +1283,10 @@ function AppContent() {
             className="toolbar-icon-btn"
             title="Settings"
             aria-label="Settings"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              setSettingsExpandAdvanced(false);
+              setSettingsOpen(true);
+            }}
           >
             <SettingsIcon className="toolbar-icon-svg" />
             {hasMissingDeps ? (
@@ -1306,6 +1295,74 @@ function AppContent() {
           </button>
         </div>
       </form>
+
+      {/* Full-width error banner (never overlaps toolbar icons on mobile or desktop) */}
+      {urlError ? (
+        <div className="url-error-tip" role="alert">
+          <AlertTriangleIcon className="url-error-tip-icon" />
+          <div className="url-error-tip-body">
+            <span className="url-error-tip-text">{urlError}</span>
+            {(() => {
+              const lower = urlError.toLowerCase();
+              const showUpdateBtn =
+                isDesktopRuntime &&
+                (lower.includes("yt-dlp") ||
+                  lower.includes("extract") ||
+                  lower.includes("latest version") ||
+                  lower.includes("cannot parse") ||
+                  lower.includes("tiktok"));
+              const showCookiesBtn =
+                isDesktopRuntime &&
+                (lower.includes("cookie") ||
+                  lower.includes("login") ||
+                  lower.includes("rate-limit") ||
+                  lower.includes("rate limit") ||
+                  lower.includes("429") ||
+                  lower.includes("privat"));
+              if (!showUpdateBtn && !showCookiesBtn) return null;
+              return (
+                <div className="url-error-actions">
+                  {showUpdateBtn ? (
+                    <button
+                      type="button"
+                      className="url-error-action-btn"
+                      disabled={isUpdatingYtDlp}
+                      onClick={() => void handleUpdateYtDlp()}
+                    >
+                      <RefreshIcon
+                        className={`btn-icon-sm${isUpdatingYtDlp ? " is-spinning" : ""}`}
+                      />
+                      <span>
+                        {isUpdatingYtDlp ? "Updating yt-dlp..." : "Update yt-dlp"}
+                      </span>
+                    </button>
+                  ) : null}
+                  {showCookiesBtn ? (
+                    <button
+                      type="button"
+                      className="url-error-action-btn"
+                      onClick={() => {
+                        setSettingsExpandAdvanced(true);
+                        setSettingsOpen(true);
+                      }}
+                    >
+                      <span>Cookies Settings</span>
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })()}
+          </div>
+          <button
+            type="button"
+            className="pill-dismiss-btn"
+            onClick={() => setUrlError(null)}
+            aria-label="Dismiss error"
+          >
+            <CloseIcon className="btn-icon-sm" />
+          </button>
+        </div>
+      ) : null}
 
       {/* Compact Status Pill Row */}
       <div className="status-pills-row">
@@ -1528,10 +1585,15 @@ function AppContent() {
         settings={settings}
         activeTheme={theme}
         isDesktopRuntime={isDesktopRuntime}
+        isAndroid={isAndroid}
+        defaultExpandAdvanced={settingsExpandAdvanced}
         dependencies={dependencies}
         ytDlpStatus={ytDlpStatus}
         isUpdatingYtDlp={isUpdatingYtDlp}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsExpandAdvanced(false);
+        }}
         onSave={handleSaveSettings}
         onReset={handleResetSettings}
         onUpdateYtDlp={handleUpdateYtDlp}

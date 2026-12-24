@@ -92,4 +92,45 @@ describe("androidBridge yt-dlp JSON parsers", () => {
     expect(plRes.playlist?.availableCount).toBe(1);
     expect(plRes.playlist?.entries[1].isAvailable).toBe(false);
   });
+
+  it("infers video/audio flags when vcodec/acodec are omitted (X, Facebook, Instagram, Pinterest)", () => {
+    const xDetected = detectPlatformInBrowser(
+      "https://x.com/SpaceX/status/1845442658397049011",
+    );
+    const raw = JSON.stringify({
+      id: "1845442658397049011",
+      title: "SpaceX Catch",
+      thumbnails: [{ url: "https://pbs.twimg.com/thumb-hd.jpg", width: 1280 }],
+      formats: [
+        {
+          format_id: "http-2176",
+          ext: "mp4",
+          width: 1280,
+          height: 720,
+          filesize_approx: 9_500_000,
+        },
+      ],
+    });
+    const res = parseYtDlpMetadataJson(raw, xDetected.parsed!);
+    expect(res.ok).toBe(true);
+    expect(res.media?.thumbnailUrl).toBe("https://pbs.twimg.com/thumb-hd.jpg");
+    expect(res.media?.formats[0].hasVideo).toBe(true);
+    expect(res.media?.formats[0].hasAudio).toBe(true);
+    expect(res.presets[0].estimatedFilesizeBytes).toBe(9_500_000);
+    expect(res.presets[0].matchedFormatId).toBe("http-2176");
+
+    // Verify new Facebook & Pinterest regional link variants
+    expect(
+      detectPlatformInBrowser("https://www.facebook.com/share/p/1A2b3C4d/")
+        .supported,
+    ).toBe(true);
+    expect(
+      detectPlatformInBrowser("https://www.facebook.com/videos/10153231379946729")
+        .supported,
+    ).toBe(true);
+    expect(
+      detectPlatformInBrowser("https://www.pinterest.co.id/pin/140806224162181/")
+        .supported,
+    ).toBe(true);
+  });
 });

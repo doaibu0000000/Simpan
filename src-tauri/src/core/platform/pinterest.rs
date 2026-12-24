@@ -134,8 +134,9 @@ fn pick_meaningful_pinterest_text(raw: Option<&str>, content_id: Option<&str>) -
     }
 }
 
-const PINTEREST_MAIN_DOMAINS: [&str; 22] = [
+const PINTEREST_MAIN_DOMAINS: [&str; 29] = [
     "pinterest.com",
+    "pinterest.co.id",
     "pinterest.co.uk",
     "pinterest.de",
     "pinterest.fr",
@@ -148,6 +149,12 @@ const PINTEREST_MAIN_DOMAINS: [&str; 22] = [
     "pinterest.co.kr",
     "pinterest.cl",
     "pinterest.com.mx",
+    "pinterest.com.br",
+    "pinterest.com.vn",
+    "pinterest.com.my",
+    "pinterest.sg",
+    "pinterest.co.za",
+    "pinterest.com.tr",
     "pinterest.at",
     "pinterest.ch",
     "pinterest.dk",

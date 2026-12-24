@@ -21,8 +21,12 @@ pub const DEFAULT_SUBTITLE_LANG: &str = "id,en";
 const MAX_FILENAME_TEMPLATE_CHARS: usize = 200;
 const MAX_RATE_LIMIT_CHARS: usize = 24;
 const MAX_PROXY_URL_CHARS: usize = 512;
+const MAX_COOKIES_FILE_CHARS: usize = 512;
 
 const ALLOWED_PROXY_SCHEMES: [&str; 5] = ["http", "https", "socks4", "socks5", "socks5h"];
+const ALLOWED_COOKIE_BROWSERS: [&str; 8] = [
+    "chrome", "edge", "firefox", "brave", "opera", "vivaldi", "safari", "chromium",
+];
 
 static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -100,6 +104,12 @@ pub struct AppSettings {
     /// URL proxy opsional `yt-dlp --proxy` (`http://`, `https://`, `socks4://`, `socks5://`, `socks5h://`).
     #[serde(default)]
     pub proxy_url: Option<String>,
+    /// Sumber cookies browser opsional `yt-dlp --cookies-from-browser` (off secara default).
+    #[serde(default)]
+    pub cookies_from_browser: Option<String>,
+    /// Path berkas Netscape `cookies.txt` opsional `yt-dlp --cookies` (off secara default).
+    #[serde(default)]
+    pub cookies_file: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -118,6 +128,8 @@ impl Default for AppSettings {
             theme: None,
             download_rate_limit: None,
             proxy_url: None,
+            cookies_from_browser: None,
+            cookies_file: None,
         }
     }
 }
@@ -329,6 +341,55 @@ fn validate_optional_proxy_url(raw: Option<String>) -> Result<Option<String>, St
     validate_proxy_url(&value).map(Some)
 }
 
+/// Memvalidasi nama browser sumber cookies terhadap allowlist resmi `yt-dlp --cookies-from-browser`.
+pub fn validate_cookies_from_browser(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err("Nama browser cookies tidak boleh kosong.".to_string());
+    }
+    if ALLOWED_COOKIE_BROWSERS.contains(&normalized.as_str()) {
+        Ok(normalized)
+    } else {
+        Err(format!(
+            "Browser cookies '{normalized}' tidak didukung. Pilihan valid: chrome, edge, firefox, brave, opera, vivaldi, safari, chromium."
+        ))
+    }
+}
+
+/// Memvalidasi path berkas Netscape `cookies.txt` agar aman dari flag injection dan karakter kontrol.
+pub fn validate_cookies_file(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Path file cookies tidak boleh kosong.".to_string());
+    }
+    if trimmed.chars().count() > MAX_COOKIES_FILE_CHARS {
+        return Err(format!(
+            "Path file cookies terlalu panjang (maksimal {MAX_COOKIES_FILE_CHARS} karakter)."
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err("Path file cookies tidak boleh diawali tanda '-'.".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("Path file cookies mengandung karakter kontrol yang tidak valid.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_optional_cookies_browser(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    validate_cookies_from_browser(&value).map(Some)
+}
+
+fn validate_optional_cookies_file(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    validate_cookies_file(&value).map(Some)
+}
+
 /// Memvalidasi dan menormalisasi `AppSettings` secara ketat sebelum disimpan oleh pengguna.
 pub fn validate_settings(mut settings: AppSettings) -> Result<AppSettings, String> {
     settings.default_download_dir = settings
@@ -350,6 +411,9 @@ pub fn validate_settings(mut settings: AppSettings) -> Result<AppSettings, Strin
     settings.theme = normalize_theme(settings.theme)?;
     settings.download_rate_limit = validate_optional_rate_limit(settings.download_rate_limit)?;
     settings.proxy_url = validate_optional_proxy_url(settings.proxy_url)?;
+    settings.cookies_from_browser =
+        validate_optional_cookies_browser(settings.cookies_from_browser)?;
+    settings.cookies_file = validate_optional_cookies_file(settings.cookies_file)?;
 
     Ok(settings)
 }
@@ -380,6 +444,9 @@ pub fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     settings.download_rate_limit =
         validate_optional_rate_limit(settings.download_rate_limit).unwrap_or(None);
     settings.proxy_url = validate_optional_proxy_url(settings.proxy_url).unwrap_or(None);
+    settings.cookies_from_browser =
+        validate_optional_cookies_browser(settings.cookies_from_browser).unwrap_or(None);
+    settings.cookies_file = validate_optional_cookies_file(settings.cookies_file).unwrap_or(None);
 
     settings
 }
@@ -632,6 +699,8 @@ mod tests {
             theme: Some("dark".to_string()),
             download_rate_limit: Some("2.5m".to_string()),
             proxy_url: Some("socks5://127.0.0.1:1080".to_string()),
+            cookies_from_browser: Some("Chrome".to_string()),
+            cookies_file: None,
         };
 
         let saved = store.update(custom).expect("save custom settings");
@@ -639,6 +708,7 @@ mod tests {
         assert_eq!(saved.max_concurrent_downloads, 4);
         assert_eq!(saved.download_rate_limit.as_deref(), Some("2.5M"));
         assert_eq!(saved.proxy_url.as_deref(), Some("socks5://127.0.0.1:1080"));
+        assert_eq!(saved.cookies_from_browser.as_deref(), Some("chrome"));
         assert!(file_path.is_file());
 
         // Reload dari disk ke instance baru -> semua preferensi tetap utuh

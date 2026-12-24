@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::core::engine::audio::{
     audio_options_for_preset, build_audio_extraction_args, is_audio_preset, AudioQuality,
 };
+use crate::core::engine::metadata::{append_optional_cookie_args, is_allowed_meta_cdn_video_url};
 use crate::core::engine::EngineError;
 use crate::core::models::{
     DownloadQualityPreset, DownloadRequest, Platform, SubtitleDownloadMode,
@@ -61,6 +62,10 @@ pub struct DownloadCommandOptions {
     pub rate_limit: Option<String>,
     /// URL proxy opsional `yt-dlp --proxy` (`http://`, `https://`, `socks4://`, `socks5://`, `socks5h://`).
     pub proxy_url: Option<String>,
+    /// Sumber cookies browser opsional `yt-dlp --cookies-from-browser`.
+    pub cookies_from_browser: Option<String>,
+    /// Path berkas Netscape `cookies.txt` opsional `yt-dlp --cookies`.
+    pub cookies_file: Option<String>,
 }
 
 impl DownloadCommandOptions {
@@ -100,6 +105,8 @@ impl From<&DownloadRequest> for DownloadCommandOptions {
             playlist_items: None,
             rate_limit: None,
             proxy_url: None,
+            cookies_from_browser: None,
+            cookies_file: None,
         }
     }
 }
@@ -372,6 +379,12 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         args.push(valid_proxy);
     }
 
+    append_optional_cookie_args(
+        &mut args,
+        options.cookies_from_browser.as_deref(),
+        options.cookies_file.as_deref(),
+    )?;
+
     let audio_mode = audio_options_for_preset(
         &options.preset,
         options.audio_quality,
@@ -427,6 +440,25 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
     args.push("--".to_string());
     args.push(parsed_url.normalized_url);
 
+    Ok(args)
+}
+
+/// Mengganti target URL pada argumen `build_download_args` dengan URL stream CDN Meta yang
+/// telah tervalidasi (khusus fallback publik Threads saat `yt-dlp` belum mendukung domain Threads).
+pub fn build_download_args_for_direct_stream(
+    options: &DownloadCommandOptions,
+    direct_stream_url: &str,
+) -> Result<Vec<String>, EngineError> {
+    if !is_allowed_meta_cdn_video_url(direct_stream_url) {
+        return Err(EngineError::InvalidOrUnsupportedUrl {
+            message: "URL stream langsung tidak berasal dari domain CDN media yang valid."
+                .to_string(),
+        });
+    }
+    let mut args = build_download_args(options)?;
+    if let Some(last) = args.last_mut() {
+        *last = direct_stream_url.trim().to_string();
+    }
     Ok(args)
 }
 
@@ -558,6 +590,8 @@ mod tests {
             playlist_items: None,
             rate_limit: None,
             proxy_url: None,
+            cookies_from_browser: None,
+            cookies_file: None,
         }
     }
 

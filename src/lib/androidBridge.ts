@@ -55,6 +55,8 @@ import {
 export interface NativeAndroidBridge {
   getDefaultDownloadDir(): string;
   getYtDlpVersion(): string;
+  getCookiesStatus?(): string;
+  saveCookiesText?(content: string): boolean;
   fetchMediaInfo(requestId: string, url: string, proxyUrl: string): void;
   fetchPlaylistInfo(requestId: string, url: string, proxyUrl: string): void;
   startDownload(taskId: string, payloadJson: string): void;
@@ -308,6 +310,7 @@ interface RawYtDlpJson {
   creator?: string;
   duration?: number;
   thumbnail?: string;
+  thumbnails?: Array<{ url?: string; width?: number; height?: number }>;
   webpage_url?: string;
   url?: string;
   ext?: string;
@@ -351,20 +354,50 @@ function estimateBestSize(
   return bestVideo.filesizeBytes + bestAudio.filesizeBytes;
 }
 
-/** Parses raw `yt-dlp --dump-single-json` output into Simpan's `FetchMediaInfoResponse`. */
+const NON_MEDIA_EXTS = new Set([
+  "mhtml",
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+  "vtt",
+  "srt",
+  "json",
+  "ttml",
+]);
+const VIDEO_EXTS = new Set(["mp4", "webm", "mkv", "mov", "flv", "3gp", "gif", "m3u8"]);
+const AUDIO_EXTS = new Set(["m4a", "mp3", "opus", "ogg", "aac", "wav", "flac"]);
+
+function pickBestThumbnail(item?: RawYtDlpJson | null): string | null {
+  if (!item) return null;
+  if (item.thumbnail?.trim()) return item.thumbnail.trim();
+  const list = item.thumbnails ?? [];
+  let bestUrl: string | null = null;
+  let bestWidth = -1;
+  for (const thumb of list) {
+    const u = thumb?.url?.trim();
+    if (!u) continue;
+    const w = typeof thumb.width === "number" ? thumb.width : 0;
+    if (w >= bestWidth) {
+      bestWidth = w;
+      bestUrl = u;
+    }
+  }
+  return bestUrl;
+}
+
+/** Parses raw `yt-dlp --dump-single-json` (or NDJSON) output into Simpan's `FetchMediaInfoResponse`. */
 export function parseYtDlpMetadataJson(
   rawJson: string,
   parsedUrl: ParsedPlatformUrl,
 ): FetchMediaInfoResponse {
   const trimmed = rawJson.trim();
-  const firstJsonLine = trimmed.startsWith("{")
-    ? trimmed
-    : trimmed
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => line.startsWith("{"));
+  const jsonLines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("{"));
 
-  if (!firstJsonLine) {
+  if (jsonLines.length === 0) {
     return {
       ok: false,
       media: null,
@@ -381,7 +414,13 @@ export function parseYtDlpMetadataJson(
 
   let root: RawYtDlpJson;
   try {
-    root = JSON.parse(firstJsonLine) as RawYtDlpJson;
+    if (jsonLines.length === 1) {
+      root = JSON.parse(jsonLines[0]) as RawYtDlpJson;
+    } else {
+      const parsedEntries = jsonLines.map((line) => JSON.parse(line) as RawYtDlpJson);
+      const first = parsedEntries[0] ?? {};
+      root = { ...first, entries: parsedEntries };
+    }
   } catch (err) {
     return {
       ok: false,
@@ -413,7 +452,7 @@ export function parseYtDlpMetadataJson(
             typeof entry.duration === "number" && Number.isFinite(entry.duration)
               ? Math.round(entry.duration)
               : null,
-          thumbnailUrl: entry.thumbnail ?? root.thumbnail ?? null,
+          thumbnailUrl: pickBestThumbnail(entry) ?? pickBestThumbnail(root),
           resolution:
             typeof entry.height === "number" && entry.height > 0
               ? `${entry.height}p`
@@ -426,17 +465,43 @@ export function parseYtDlpMetadataJson(
   const rawFormats = primary.formats ?? root.formats ?? [];
 
   const formats: FormatOption[] = rawFormats
-    .filter((f) => f.format_id && f.ext !== "mhtml" && f.format_note !== "storyboard")
+    .filter((f) => {
+      if (!f.format_id) return false;
+      const extLower = (f.ext ?? "").toLowerCase();
+      if (NON_MEDIA_EXTS.has(extLower)) return false;
+      if (f.format_note?.toLowerCase().includes("storyboard")) return false;
+      return true;
+    })
     .map((f) => {
-      const hasVideo = Boolean(f.vcodec && f.vcodec !== "none");
-      const hasAudio = Boolean(f.acodec && f.acodec !== "none");
+      const extLower = (f.ext ?? "").toLowerCase();
+      const vcodecLower = f.vcodec?.toLowerCase();
+      const acodecLower = f.acodec?.toLowerCase();
+      const hasDims =
+        (typeof f.height === "number" && f.height > 0) ||
+        (typeof f.width === "number" && f.width > 0);
+      const hasVideo =
+        vcodecLower === "none"
+          ? false
+          : Boolean(
+              (vcodecLower && vcodecLower !== "unknown") ||
+                hasDims ||
+                VIDEO_EXTS.has(extLower),
+            );
+      const hasAudio =
+        acodecLower === "none"
+          ? false
+          : Boolean(
+              (acodecLower && acodecLower !== "unknown") ||
+                AUDIO_EXTS.has(extLower) ||
+                (!vcodecLower && VIDEO_EXTS.has(extLower) && extLower !== "gif"),
+            );
       const isAudioOnly = !hasVideo && hasAudio;
       const dim =
         typeof f.height === "number" && f.height > 0
           ? Math.min(f.height, f.width && f.width > 0 ? f.width : f.height)
           : null;
       const resolution = dim ? `${dim}p` : null;
-      const ext = f.ext ?? (isAudioOnly ? "m4a" : "mp4");
+      const ext = extLower || (isAudioOnly ? "m4a" : "mp4");
       const size = f.filesize ?? f.filesize_approx ?? null;
       return {
         formatId: f.format_id!,
@@ -571,7 +636,7 @@ export function parseYtDlpMetadataJson(
       typeof primary.duration === "number" && Number.isFinite(primary.duration)
         ? Math.round(primary.duration)
         : null,
-    thumbnailUrl: primary.thumbnail ?? root.thumbnail ?? null,
+    thumbnailUrl: pickBestThumbnail(primary) ?? pickBestThumbnail(root),
     formats,
     subtitles,
   };
@@ -650,6 +715,24 @@ export function parseYtDlpPlaylistJson(
 // ============================================================================
 // Android Bridge Command Implementations
 // ============================================================================
+
+export function androidGetCookiesConfigured(): boolean {
+  if (!isAndroidBridge()) return false;
+  try {
+    return Boolean(getNativeBridge().getCookiesStatus?.());
+  } catch {
+    return false;
+  }
+}
+
+export function androidSaveCookiesText(content: string): boolean {
+  if (!isAndroidBridge()) return false;
+  try {
+    return Boolean(getNativeBridge().saveCookiesText?.(content));
+  } catch {
+    return false;
+  }
+}
 
 export async function androidCheckDependencies(): Promise<DependencyHealthReport> {
   const version = getNativeBridge().getYtDlpVersion() || "bundled";

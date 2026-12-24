@@ -5,7 +5,7 @@ import type {
 } from "../types";
 import { formatPresetLabel } from "./formatters";
 
-export const APP_DIAGNOSTIC_VERSION = "1.1.0";
+export const APP_DIAGNOSTIC_VERSION = "1.1.1";
 
 export interface DiagnosticsReportInput {
   appVersion?: string;
@@ -93,6 +93,11 @@ export function buildDiagnosticsReport(input: DiagnosticsReportInput): string {
   const themePref = input.settings.theme ?? "system";
   const rateLimit = input.settings.downloadRateLimit?.trim() || "Tanpa batas";
   const proxySummary = redactProxyUrl(input.settings.proxyUrl);
+  const cookiesSummary = input.settings.cookiesFile?.trim()
+    ? "cookies.txt (kustom)"
+    : input.settings.cookiesFromBrowser?.trim()
+      ? `Browser (${input.settings.cookiesFromBrowser.trim()})`
+      : "Tidak aktif (publik)";
   const folderMode = input.settings.defaultDownloadDir?.trim()
     ? "Folder kustom"
     : "Default OS";
@@ -109,6 +114,7 @@ export function buildDiagnosticsReport(input: DiagnosticsReportInput): string {
     `- **Batas Paralel Antrean:** ${input.settings.maxConcurrentDownloads}`,
     `- **Batas Kecepatan:** ${rateLimit}`,
     `- **Proxy:** ${proxySummary}`,
+    `- **Session Cookies:** ${cookiesSummary}`,
     `- **Folder Tujuan:** ${folderMode}`,
     `- **Subtitle Default:** ${input.settings.defaultSubtitleMode} (${input.settings.defaultSubtitleLang})`,
     `- **Clipboard Watcher (Opt-In):** ${input.settings.clipboardWatcherEnabled ? "Aktif" : "Mati"}`,

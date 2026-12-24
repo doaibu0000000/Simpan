@@ -111,11 +111,13 @@ pub fn build_options_from_payload(
         playlist_items: payload.playlist_items.clone(),
         rate_limit: None,
         proxy_url: None,
+        cookies_from_browser: None,
+        cookies_file: None,
     }
 }
 
-/// Menerapkan konfigurasi jaringan lanjutan (`download_rate_limit` dan `proxy_url`)
-/// dari `AppSettings` tersimpan ke `DownloadCommandOptions` bila belum terisi.
+/// Menerapkan konfigurasi jaringan & cookies opsional (`download_rate_limit`, `proxy_url`,
+/// `cookies_from_browser`, dan `cookies_file`) dari `AppSettings` tersimpan bila belum terisi.
 pub fn apply_network_settings_to_options(
     options: &mut DownloadCommandOptions,
     settings: &AppSettings,
@@ -125,6 +127,12 @@ pub fn apply_network_settings_to_options(
     }
     if options.proxy_url.is_none() {
         options.proxy_url = settings.proxy_url.clone();
+    }
+    if options.cookies_from_browser.is_none() {
+        options.cookies_from_browser = settings.cookies_from_browser.clone();
+    }
+    if options.cookies_file.is_none() {
+        options.cookies_file = settings.cookies_file.clone();
     }
 }
 

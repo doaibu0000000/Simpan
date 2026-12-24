@@ -27,7 +27,16 @@ describe("SettingsModal", () => {
     );
 
     // Open Advanced collapsible
-    await user.click(screen.getByText("Advanced, Proxy & Dependencies"));
+    await user.click(
+      screen.getByText("Advanced, Cookies, Proxy & Dependencies"),
+    );
+
+    await user.selectOptions(
+      screen.getByLabelText(
+        "Session cookies (optional — helps Instagram & Facebook)",
+      ),
+      "chrome",
+    );
 
     const proxyInput = screen.getByLabelText("Proxy URL (optional)");
     await user.type(proxyInput, "ftp://invalid-scheme:21");
@@ -51,6 +60,7 @@ describe("SettingsModal", () => {
       expect.objectContaining({
         downloadRateLimit: "2M",
         proxyUrl: "socks5://127.0.0.1:1080",
+        cookiesFromBrowser: "chrome",
       }),
     );
   });

@@ -64,6 +64,8 @@ fn base_options(url: &str) -> DownloadCommandOptions {
         playlist_items: None,
         rate_limit: None,
         proxy_url: None,
+        cookies_from_browser: None,
+        cookies_file: None,
     }
 }
 

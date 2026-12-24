@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
-use crate::core::engine::metadata::classify_ytdlp_stderr;
+use crate::core::engine::metadata::{append_optional_cookie_args, classify_ytdlp_stderr};
 use crate::core::engine::EngineError;
 use crate::core::models::{MediaKind, Platform};
 use crate::core::platform::youtube::parse_youtube_url;
@@ -145,6 +145,16 @@ pub fn build_playlist_args_with_proxy(
     playlist_url: &str,
     proxy_url: Option<&str>,
 ) -> Result<Vec<String>, EngineError> {
+    build_playlist_args_with_options(playlist_url, proxy_url, None, None)
+}
+
+/// Merakit argumen CLI aman inspeksi playlist dengan dukungan `--proxy` serta cookies opsional.
+pub fn build_playlist_args_with_options(
+    playlist_url: &str,
+    proxy_url: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
     let mut args = vec![
         "--flat-playlist".to_string(),
         "--dump-single-json".to_string(),
@@ -158,6 +168,7 @@ pub fn build_playlist_args_with_proxy(
         args.push("--proxy".to_string());
         args.push(valid);
     }
+    append_optional_cookie_args(&mut args, cookies_from_browser, cookies_file)?;
     args.push("--".to_string());
     args.push(playlist_url.trim().to_string());
     Ok(args)
@@ -390,7 +401,25 @@ pub async fn fetch_playlist_with_binary_and_proxy(
     proxy_url: Option<&str>,
     timeout: Duration,
 ) -> Result<PlaylistInfo, EngineError> {
-    let args = build_playlist_args_with_proxy(playlist_url, proxy_url)?;
+    fetch_playlist_with_binary_full_options(binary, playlist_url, proxy_url, None, None, timeout)
+        .await
+}
+
+/// Menjalankan `yt-dlp --flat-playlist --dump-single-json` secara async dengan `proxy_url` serta cookies opsional.
+pub async fn fetch_playlist_with_binary_full_options(
+    binary: &Path,
+    playlist_url: &str,
+    proxy_url: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
+    timeout: Duration,
+) -> Result<PlaylistInfo, EngineError> {
+    let args = build_playlist_args_with_options(
+        playlist_url,
+        proxy_url,
+        cookies_from_browser,
+        cookies_file,
+    )?;
     let child = spawn_with_etxtbsy_retry(binary, &args).await?;
 
     let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {

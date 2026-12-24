@@ -281,7 +281,7 @@ function parseInstagram(url: URL, originalUrl: string): ParsedPlatformUrl | null
     );
   }
   if (first === "share") {
-    if ((second === "reel" || second === "p") && third && /^[A-Za-z0-9_-]{4,64}$/.test(third)) {
+    if ((second === "reel" || second === "p" || second === "tv") && third && /^[A-Za-z0-9_-]{4,64}$/.test(third)) {
       return makeParsed(
         "instagram",
         originalUrl,
@@ -392,13 +392,14 @@ function parseFacebook(url: URL, originalUrl: string): ParsedPlatformUrl | null 
 
   if (
     segments.length === 2 &&
-    (segments[0] === "reel" || segments[0] === "reels") &&
+    (segments[0] === "reel" || segments[0] === "reels" || segments[0] === "videos") &&
     /^\d{5,32}$/.test(segments[1])
   ) {
+    const canonical = segments[0] === "videos" ? `https://www.facebook.com/watch/?v=${segments[1]}` : `https://www.facebook.com/reel/${segments[1]}`;
     return makeParsed(
       "facebook",
       originalUrl,
-      `https://www.facebook.com/reel/${segments[1]}`,
+      canonical,
       segments[1],
     );
   }
@@ -406,7 +407,7 @@ function parseFacebook(url: URL, originalUrl: string): ParsedPlatformUrl | null 
   if (
     segments.length === 3 &&
     segments[0] === "share" &&
-    (segments[1] === "r" || segments[1] === "v") &&
+    (segments[1] === "r" || segments[1] === "v" || segments[1] === "p") &&
     /^[A-Za-z0-9_-]{4,64}$/.test(segments[2])
   ) {
     return makeParsed(
@@ -415,6 +416,20 @@ function parseFacebook(url: URL, originalUrl: string): ParsedPlatformUrl | null 
       `https://www.facebook.com/share/${segments[1]}/${segments[2]}`,
       segments[2],
       { isShortLink: true },
+    );
+  }
+
+  if (
+    segments.length === 3 &&
+    (segments[1] === "reel" || segments[1] === "reels") &&
+    !/^(login|login\.php|watch|share|reel|reels|profile\.php)$/i.test(segments[0]) &&
+    /^\d{5,32}$/.test(segments[2])
+  ) {
+    return makeParsed(
+      "facebook",
+      originalUrl,
+      `https://www.facebook.com/reel/${segments[2]}`,
+      segments[2],
     );
   }
 

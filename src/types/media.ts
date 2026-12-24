@@ -418,6 +418,8 @@ export interface AppSettings {
   theme: "dark" | "light" | null;
   downloadRateLimit: string | null;
   proxyUrl: string | null;
+  cookiesFromBrowser?: string | null;
+  cookiesFile?: string | null;
 }
 
 export interface SettingsResponse {

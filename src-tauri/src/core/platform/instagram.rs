@@ -75,6 +75,13 @@ pub fn parse_instagram_url(raw: &str) -> Option<ParsedPlatformUrl> {
             MediaKind::Carousel,
             true,
         )),
+        ["share", "tv", code, ..] if is_valid_share_code(code) => Some(build_result(
+            original_url,
+            format!("https://www.instagram.com/share/tv/{code}/"),
+            (*code).to_string(),
+            MediaKind::Video,
+            true,
+        )),
         ["share", code] if is_valid_share_code(code) && *code != "reel" && *code != "p" => {
             Some(build_result(
                 original_url,

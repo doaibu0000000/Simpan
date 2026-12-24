@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.1] - 2026-12-24
+
+Multi-platform extraction reliability overhaul across all 7 supported social platforms (YouTube, TikTok, Instagram, Facebook, X, Pinterest, and Threads) on both Android and Desktop.
+
+### Added
+- **Android Auto-Updater & Nightly Fallback (`SimpanApp.kt` & `SimpanAndroidBridge.kt`):** Automatically updates bundled `yt-dlp` in the background on first install, APK upgrade, or every 24 hours, and retries with `UpdateChannel.NIGHTLY` when an extractor fails.
+- **QuickJS Runtime Wiring on Android:** Automatically detects bundled `libqjs.so` and passes `--js-runtimes quickjs:<path>` (with safe fallback) so modern YouTube JS challenges work reliably on Android.
+- **Public Threads Media Fallback (Desktop & Android):** Added a public-only HTML/OpenGraph & `video_versions` fallback extractor (strictly validated against Meta CDN hosts) for `threads.com` / `threads.net` posts since core `yt-dlp` lacks a native Threads extractor.
+- **Optional Local Session Cookies (Settings → Advanced):** Off by default; lets desktop users select their local browser (`Chrome`, `Edge`, `Firefox`, `Brave`, `Opera`, `Vivaldi`, `Safari`) or a Netscape `cookies.txt` file, and lets Android users save a local `cookies.txt` on-device when Instagram or Facebook enforces a login wall on public posts.
+- **Actionable Full-Width Error Banner (`App.tsx` & `styles.css`):** Replaced the cramped overlapping error popover on mobile with a clean full-width alert banner below the toolbar, featuring 1-tap **Update yt-dlp** and **Cookies Settings** shortcuts.
+
+### Fixed
+- **TikTok on Android:** Added automatic `yt-dlp` update-and-retry, mobile API hostname fallback (`tiktok:api_hostname`), H.264/MP4 compatibility sorting (`-S vcodec:h264,res,ext:mp4:m4a`), and `/photo/` multi-media handling.
+- **Instagram & Facebook Error Accuracy:** Classified `rate-limit reached or login required` accurately as rate-limited rather than mislabeling public Reels as private; expanded URL parsers for `facebook.com/share/p/`, `facebook.com/videos/<id>`, `facebook.com/<page>/reel/<id>`, and `instagram.com/share/tv/`.
+- **X (Twitter) & Pinterest Silent Clips/GIFs:** Added `/bestvideo` format fallbacks on Android, fixed Android metadata parsing when `yt-dlp` omits `vcodec`/`acodec`, and added Indonesian/regional Pinterest domains (`pinterest.co.id`, `pinterest.com.br`, `pinterest.com.vn`, `pinterest.com.my`, `pinterest.sg`, `pinterest.co.za`, `pinterest.com.tr`).
+- **Android 10–15 Scoped Storage Export:** Verified actual directory writability and added automatic `MediaStore.Downloads` export fallback so downloads reliably appear in Android Downloads and Gallery.
+
+---
+
 ## [1.1.0] - 2026-12-24
 
 Major UX redesign and official Android APK support alongside cross-platform desktop releases.

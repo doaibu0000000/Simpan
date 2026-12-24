@@ -13,14 +13,15 @@ use crate::core::engine::formats::{
     build_quality_presets_for_platform, normalize_media_info, QualityPresetOption,
 };
 use crate::core::engine::metadata::{
-    fetch_raw_metadata_with_binary_options, DEFAULT_METADATA_TIMEOUT,
+    fetch_public_threads_metadata_fallback, fetch_raw_metadata_with_binary_full_options,
+    DEFAULT_METADATA_TIMEOUT,
 };
 use crate::core::engine::playlist::{
-    fetch_playlist_with_binary_and_proxy, resolve_youtube_playlist_url, PlaylistInfo,
+    fetch_playlist_with_binary_full_options, resolve_youtube_playlist_url, PlaylistInfo,
     DEFAULT_PLAYLIST_TIMEOUT,
 };
 use crate::core::engine::EngineError;
-use crate::core::models::{MediaInfo, MediaKind};
+use crate::core::models::{MediaInfo, MediaKind, Platform};
 use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
 use crate::core::storage::settings::SettingsStore;
 
@@ -96,6 +97,18 @@ pub async fn fetch_media_info_with_binary_and_proxy(
     proxy_url: Option<&str>,
     timeout: Duration,
 ) -> FetchMediaInfoResponse {
+    fetch_media_info_with_binary_full_options(binary, raw_url, proxy_url, None, None, timeout).await
+}
+
+/// Helper testable untuk alur lengkap inspeksi media dengan dukungan `proxy_url` serta cookies opsional.
+pub async fn fetch_media_info_with_binary_full_options(
+    binary: &Path,
+    raw_url: &str,
+    proxy_url: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
+    timeout: Duration,
+) -> FetchMediaInfoResponse {
     let parsed_url = match detect_platform_url(raw_url) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -115,15 +128,37 @@ pub async fn fetch_media_info_with_binary_and_proxy(
 
     let allow_multi_media = supports_multi_media_inspection(&parsed_url);
 
-    match fetch_raw_metadata_with_binary_options(
+    let meta_result = fetch_raw_metadata_with_binary_full_options(
         binary,
         &parsed_url.normalized_url,
         allow_multi_media,
         proxy_url,
+        cookies_from_browser,
+        cookies_file,
         timeout,
     )
-    .await
-    {
+    .await;
+
+    let resolved_result = match meta_result {
+        Ok(raw_meta) => Ok(raw_meta),
+        Err(EngineError::InvalidOrUnsupportedUrl { .. })
+            if parsed_url.platform == Platform::Threads =>
+        {
+            match fetch_public_threads_metadata_fallback(
+                &parsed_url.normalized_url,
+                proxy_url,
+                timeout,
+            )
+            .await
+            {
+                Some((threads_meta, _)) => Ok(threads_meta),
+                None => Err(EngineError::MediaUnavailable),
+            }
+        }
+        Err(other) => Err(other),
+    };
+
+    match resolved_result {
         Ok(raw_meta) => {
             let carousel_items = normalize_carousel_items(&raw_meta, &parsed_url);
             let effective_meta = if carousel_items.len() > 1 {
@@ -159,18 +194,21 @@ pub async fn fetch_media_info_with_binary_and_proxy(
 }
 
 /// Tauri async IPC command untuk mengambil metadata publik, daftar format, dan preset kualitas.
-/// Secara otomatis meneruskan `proxy_url` tersimpan di `SettingsStore` bila dikonfigurasi.
+/// Secara otomatis meneruskan `proxy_url` dan opsi cookies tersimpan di `SettingsStore` bila dikonfigurasi.
 #[tauri::command]
 pub async fn fetch_media_info(app: AppHandle, url: String) -> FetchMediaInfoResponse {
     let binary =
         find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-    let proxy_url = app
-        .try_state::<SettingsStore>()
-        .and_then(|store| store.get().proxy_url);
-    fetch_media_info_with_binary_and_proxy(
+    let saved = app.try_state::<SettingsStore>().map(|store| store.get());
+    let proxy_url = saved.as_ref().and_then(|s| s.proxy_url.clone());
+    let cookies_browser = saved.as_ref().and_then(|s| s.cookies_from_browser.clone());
+    let cookies_file = saved.as_ref().and_then(|s| s.cookies_file.clone());
+    fetch_media_info_with_binary_full_options(
         &binary,
         &url,
         proxy_url.as_deref(),
+        cookies_browser.as_deref(),
+        cookies_file.as_deref(),
         DEFAULT_METADATA_TIMEOUT,
     )
     .await
@@ -190,6 +228,19 @@ pub async fn fetch_playlist_info_with_binary_and_proxy(
     binary: &Path,
     raw_url: &str,
     proxy_url: Option<&str>,
+    timeout: Duration,
+) -> FetchPlaylistInfoResponse {
+    fetch_playlist_info_with_binary_full_options(binary, raw_url, proxy_url, None, None, timeout)
+        .await
+}
+
+/// Helper testable untuk alur inspeksi playlist publik YouTube dengan dukungan `proxy_url` & cookies opsional.
+pub async fn fetch_playlist_info_with_binary_full_options(
+    binary: &Path,
+    raw_url: &str,
+    proxy_url: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    cookies_file: Option<&str>,
     timeout: Duration,
 ) -> FetchPlaylistInfoResponse {
     let parsed_url = match detect_platform_url(raw_url) {
@@ -219,7 +270,16 @@ pub async fn fetch_playlist_info_with_binary_and_proxy(
         }
     };
 
-    match fetch_playlist_with_binary_and_proxy(binary, &playlist_url, proxy_url, timeout).await {
+    match fetch_playlist_with_binary_full_options(
+        binary,
+        &playlist_url,
+        proxy_url,
+        cookies_from_browser,
+        cookies_file,
+        timeout,
+    )
+    .await
+    {
         Ok(playlist) => FetchPlaylistInfoResponse {
             ok: true,
             playlist: Some(playlist),
@@ -236,18 +296,21 @@ pub async fn fetch_playlist_info_with_binary_and_proxy(
 }
 
 /// Tauri async IPC command untuk mengambil daftar video dalam playlist publik YouTube.
-/// Secara otomatis meneruskan `proxy_url` tersimpan di `SettingsStore` bila dikonfigurasi.
+/// Secara otomatis meneruskan `proxy_url` dan opsi cookies tersimpan di `SettingsStore` bila dikonfigurasi.
 #[tauri::command]
 pub async fn fetch_playlist_info(app: AppHandle, url: String) -> FetchPlaylistInfoResponse {
     let binary =
         find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-    let proxy_url = app
-        .try_state::<SettingsStore>()
-        .and_then(|store| store.get().proxy_url);
-    fetch_playlist_info_with_binary_and_proxy(
+    let saved = app.try_state::<SettingsStore>().map(|store| store.get());
+    let proxy_url = saved.as_ref().and_then(|s| s.proxy_url.clone());
+    let cookies_browser = saved.as_ref().and_then(|s| s.cookies_from_browser.clone());
+    let cookies_file = saved.as_ref().and_then(|s| s.cookies_file.clone());
+    fetch_playlist_info_with_binary_full_options(
         &binary,
         &url,
         proxy_url.as_deref(),
+        cookies_browser.as_deref(),
+        cookies_file.as_deref(),
         DEFAULT_PLAYLIST_TIMEOUT,
     )
     .await

@@ -8,11 +8,16 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
 
-use crate::core::engine::download::{build_download_args, DownloadCommandOptions};
-use crate::core::engine::metadata::classify_ytdlp_stderr;
+use crate::core::engine::download::{
+    build_download_args, build_download_args_for_direct_stream, DownloadCommandOptions,
+};
+use crate::core::engine::metadata::{
+    classify_ytdlp_stderr, fetch_public_threads_metadata_fallback, DEFAULT_METADATA_TIMEOUT,
+};
 use crate::core::engine::progress::{parse_engine_output_line, ParsedEngineLine};
 use crate::core::engine::EngineError;
-use crate::core::models::{DownloadProgress, DownloadStatus};
+use crate::core::models::{DownloadProgress, DownloadStatus, Platform};
+use crate::core::platform::detect_platform_url;
 
 /// Nama channel event Tauri untuk pembaruan progress unduhan real-time.
 pub const EVENT_DOWNLOAD_PROGRESS: &str = "download://progress";
@@ -175,13 +180,16 @@ pub async fn run_download_with_binary_cancellable(
     binary: &Path,
     options: &DownloadCommandOptions,
     sink: &dyn DownloadEventSink,
-    mut cancel_token: Option<CancelToken>,
+    cancel_token: Option<CancelToken>,
 ) -> Result<DownloadExecutionOutcome, EngineError> {
     if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
         return Ok(cancelled_outcome(task_id, sink));
     }
 
     let args = build_download_args(options)?;
+    let is_threads_url = detect_platform_url(&options.url)
+        .map(|p| p.platform == Platform::Threads)
+        .unwrap_or(false);
 
     if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
         return Ok(cancelled_outcome(task_id, sink));
@@ -195,19 +203,69 @@ pub async fn run_download_with_binary_cancellable(
         postprocessor: None,
     });
 
-    let mut child = match spawn_download_process(binary, &args).await {
+    let mut outcome =
+        run_download_args_once(task_id, binary, &args, sink, cancel_token.clone()).await;
+
+    // Fallback publik Threads: bila yt-dlp gagal dengan Unsupported URL, resolusikan stream
+    // MP4 publik dari halaman Threads lalu jalankan yt-dlp pada stream tersebut.
+    if is_threads_url {
+        if let Err(EngineError::InvalidOrUnsupportedUrl { .. }) = &outcome {
+            if !cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+                if let Some((_, urls)) = fetch_public_threads_metadata_fallback(
+                    &options.url,
+                    options.proxy_url.as_deref(),
+                    DEFAULT_METADATA_TIMEOUT,
+                )
+                .await
+                {
+                    if let Some(direct_url) = urls.first() {
+                        if let Ok(direct_args) =
+                            build_download_args_for_direct_stream(options, direct_url)
+                        {
+                            outcome = run_download_args_once(
+                                task_id,
+                                binary,
+                                &direct_args,
+                                sink,
+                                cancel_token,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    match outcome {
+        Ok(ok_outcome) => Ok(ok_outcome),
+        Err(engine_err) => {
+            let message = engine_err.user_message();
+            sink.on_status(DownloadStatusEvent {
+                task_id: task_id.to_string(),
+                status: DownloadStatus::Failed,
+                output_path: None,
+                error_message: Some(message),
+                postprocessor: None,
+            });
+            Err(engine_err)
+        }
+    }
+}
+
+async fn run_download_args_once(
+    task_id: &str,
+    binary: &Path,
+    args: &[String],
+    sink: &dyn DownloadEventSink,
+    mut cancel_token: Option<CancelToken>,
+) -> Result<DownloadExecutionOutcome, EngineError> {
+    let mut child = match spawn_download_process(binary, args).await {
         Ok(child) => child,
         Err(err) => {
             if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
                 return Ok(cancelled_outcome(task_id, sink));
             }
-            sink.on_status(DownloadStatusEvent {
-                task_id: task_id.to_string(),
-                status: DownloadStatus::Failed,
-                output_path: None,
-                error_message: Some(err.user_message()),
-                postprocessor: None,
-            });
             return Err(err);
         }
     };
@@ -346,16 +404,6 @@ pub async fn run_download_with_binary_cancellable(
         })
     } else {
         let engine_err = classify_ytdlp_stderr(&stderr_text);
-        let message = engine_err.user_message();
-
-        sink.on_status(DownloadStatusEvent {
-            task_id: task_id.to_string(),
-            status: DownloadStatus::Failed,
-            output_path: None,
-            error_message: Some(message),
-            postprocessor: None,
-        });
-
         Err(engine_err)
     }
 }
@@ -505,6 +553,8 @@ mod tests {
             playlist_items: None,
             rate_limit: None,
             proxy_url: None,
+            cookies_from_browser: None,
+            cookies_file: None,
         }
     }
 

@@ -30,6 +30,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: null,
   downloadRateLimit: null,
   proxyUrl: null,
+  cookiesFromBrowser: null,
+  cookiesFile: null,
 };
 
 /** Loads preview-mode settings from `localStorage` when running outside Tauri. */
