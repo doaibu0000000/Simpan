@@ -630,3 +630,29 @@ export function MonitorIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function KeyboardIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <rect x="2" y="5" width="20" height="14" rx="2.5" />
+      <path d="M6 9h.01" />
+      <path d="M10 9h.01" />
+      <path d="M14 9h.01" />
+      <path d="M18 9h.01" />
+      <path d="M6 13h.01" />
+      <path d="M10 13h.01" />
+      <path d="M14 13h.01" />
+      <path d="M18 13h.01" />
+      <path d="M8 16h8" />
+    </svg>
+  );
+}

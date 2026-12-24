@@ -36,6 +36,10 @@ export {
   type InspectErrorAlertProps,
 } from "./InspectErrorAlert";
 export {
+  KeyboardShortcutsModal,
+  type KeyboardShortcutsModalProps,
+} from "./KeyboardShortcutsModal";
+export {
   MediaPreviewCard,
   type MediaPreviewCardProps,
 } from "./MediaPreviewCard";

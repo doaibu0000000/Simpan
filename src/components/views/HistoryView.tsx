@@ -47,6 +47,8 @@ export interface HistoryViewProps {
   onRedownloadUrl: (url: string, title?: string) => void;
   /** Callback saat pengguna ingin langsung menuju tab Download dari empty state. */
   onNavigateToDownload: () => void;
+  /** Penanda urutan untuk memfokuskan kolom pencarian melalui pintasan keyboard (`Ctrl+K` / `/`). */
+  focusSearchSeq?: number;
 }
 
 const SEARCH_DEBOUNCE_MS = 180;
@@ -261,6 +263,7 @@ function HistoryThumbnail({ entry, platformColor }: HistoryThumbnailProps) {
 export function HistoryView({
   onRedownloadUrl,
   onNavigateToDownload,
+  focusSearchSeq = 0,
 }: HistoryViewProps) {
   const isDesktopRuntime = isTauriRuntime();
   const { pushToast } = useToast();
@@ -290,6 +293,19 @@ export function HistoryView({
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const fetchSeqRef = useRef(0);
+  const lastFocusSearchSeqRef = useRef(focusSearchSeq);
+
+  useEffect(() => {
+    if (
+      focusSearchSeq <= 0 ||
+      focusSearchSeq === lastFocusSearchSeqRef.current
+    ) {
+      return;
+    }
+    lastFocusSearchSeqRef.current = focusSearchSeq;
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, [focusSearchSeq]);
 
   // Debounce pencarian teks agar query IPC maupun filter tetap responsif.
   useEffect(() => {
@@ -748,6 +764,7 @@ export function HistoryView({
               }}
               placeholder="Cari berdasarkan judul, kreator, URL, atau nama file..."
               aria-label="Cari riwayat unduhan"
+              aria-keyshortcuts="Control+K /"
             />
             {searchInput ? (
               <button

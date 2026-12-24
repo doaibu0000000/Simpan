@@ -48,6 +48,8 @@ export interface SmartUrlInputProps {
   onMultiLinePaste?: (rawText: string) => void;
   /** Permintaan eksternal untuk mengisi URL contoh (mis. dari modal Panduan Platform). */
   externalUrlRequest?: { url: string; seq: number } | null;
+  /** Penanda urutan untuk memfokuskan kolom input URL lewat pintasan keyboard (`Ctrl+K` / `/`). */
+  focusRequestSeq?: number;
   /** Status loading saat metadata media sedang diambil (digunakan oleh Fase 3). */
   isInspecting?: boolean;
 }
@@ -58,6 +60,7 @@ export function SmartUrlInput({
   onDetectedParsedChange,
   onMultiLinePaste,
   externalUrlRequest = null,
+  focusRequestSeq = 0,
   isInspecting = false,
 }: SmartUrlInputProps) {
   const [rawUrl, setRawUrl] = useState("");
@@ -69,6 +72,7 @@ export function SmartUrlInput({
   const inputRef = useRef<HTMLInputElement>(null);
   const requestSeqRef = useRef(0);
   const lastExternalSeqRef = useRef<number | null>(null);
+  const lastFocusSeqRef = useRef<number>(focusRequestSeq);
 
   useEffect(() => {
     if (!externalUrlRequest) return;
@@ -78,6 +82,15 @@ export function SmartUrlInput({
     setClipboardMessage(null);
     inputRef.current?.focus();
   }, [externalUrlRequest]);
+
+  useEffect(() => {
+    if (focusRequestSeq <= 0 || focusRequestSeq === lastFocusSeqRef.current) {
+      return;
+    }
+    lastFocusSeqRef.current = focusRequestSeq;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [focusRequestSeq]);
 
   useEffect(() => {
     const trimmed = rawUrl.trim();
@@ -246,6 +259,7 @@ export function SmartUrlInput({
             }}
             placeholder="Tempel tautan YouTube, TikTok, Instagram, Facebook, X, Pinterest, atau Threads..."
             aria-label="Tautan video atau audio publik"
+            aria-keyshortcuts="Control+K /"
             aria-invalid={isError}
             aria-describedby={feedbackId}
           />
@@ -255,7 +269,8 @@ export function SmartUrlInput({
               className="smart-url-clear-btn"
               onClick={handleClear}
               aria-label="Bersihkan tautan"
-              title="Bersihkan"
+              aria-keyshortcuts="Escape"
+              title="Bersihkan (Esc)"
             >
               <CloseIcon className="btn-icon-sm" />
             </button>
@@ -267,6 +282,7 @@ export function SmartUrlInput({
             type="button"
             className="secondary-btn inline-btn smart-url-btn"
             onClick={handlePasteClick}
+            title="Tempel tautan dari clipboard (Ctrl+V)"
           >
             <ClipboardIcon className="btn-icon-sm" />
             <span>Tempel</span>
@@ -275,6 +291,8 @@ export function SmartUrlInput({
           <button
             type="submit"
             className="primary-btn inline-btn smart-url-btn"
+            aria-keyshortcuts="Enter"
+            title="Periksa metadata & format media (Enter)"
             disabled={!canInspect}
           >
             <SearchIcon className="btn-icon-sm" />
@@ -332,6 +350,12 @@ export function SmartUrlInput({
 
             {usedFallback ? (
               <span className="result-chip is-neutral">Preview Lokal</span>
+            ) : null}
+
+            {canInspect ? (
+              <span className="smart-url-enter-hint">
+                Tekan <kbd>Enter</kbd> untuk periksa
+              </span>
             ) : null}
           </div>
 
