@@ -56,6 +56,12 @@ export function ClipboardSuggestionBanner({
         role="region"
         aria-label="Tautan publik terdeteksi di clipboard"
         aria-live="polite"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onDismissSuggestion();
+          }
+        }}
       >
         <div className="clipboard-banner-main">
           <span className="clipboard-banner-icon" aria-hidden="true">
@@ -145,6 +151,12 @@ export function ClipboardSuggestionBanner({
         className="clipboard-banner is-warning"
         role="status"
         aria-label="Status izin clipboard"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onDismissPermissionNotice();
+          }
+        }}
       >
         <div className="clipboard-banner-main">
           <span className="clipboard-banner-icon is-warn" aria-hidden="true">

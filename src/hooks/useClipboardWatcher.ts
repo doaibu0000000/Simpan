@@ -26,30 +26,41 @@ export interface UseClipboardWatcherOptions {
 
 const DEFAULT_POLL_INTERVAL_MS = 2200;
 const MAX_CLIPBOARD_SCAN_LENGTH = 2048;
+const INVISIBLE_UNICODE_RE = /[\u200B-\u200F\u2060\uFEFF]/g;
+const LEADING_SHARE_PREFIX_RE = /^(?:url|link|tautan)\s*:\s*/i;
+const LEADING_WRAPPER_RE = /^[<([{"'«“]+/;
 const TRAILING_PUNCTUATION_RE = /[.,;!?)\]}'"»”]+$/;
 const INLINE_URL_RE = /https?:\/\/[^\s<>"'`]+/i;
 
 /**
  * Mengekstrak satu kandidat URL publik dari teks clipboard secara aman.
+ * - Menghapus karakter Unicode zero-width/BOM (sering muncul di share-sheet mobile)
+ *   dan awalan umum seperti `URL:` / `Link:`.
  * - Mengabaikan teks kosong, paragraf panjang (>2048 karakter), dan teks multi-baris
  *   (agar tidak mengganggu potongan kode atau daftar batch).
  * - Mendukung tautan langsung maupun teks share-sheet 1 baris seperti
  *   `"Lihat video ini https://vt.tiktok.com/ZSN..."`.
  */
 export function extractCandidateClipboardUrl(rawText: string): string | null {
-  const trimmed = rawText.trim();
-  if (!trimmed || trimmed.length > MAX_CLIPBOARD_SCAN_LENGTH) {
+  const sanitized = rawText.replace(INVISIBLE_UNICODE_RE, "").trim();
+  if (!sanitized || sanitized.length > MAX_CLIPBOARD_SCAN_LENGTH) {
     return null;
   }
 
   // Abaikan teks multi-baris agar tidak memicu false-positive pada snippet/batch.
-  if (/[\r\n]/.test(trimmed)) {
+  if (/[\r\n]/.test(sanitized)) {
+    return null;
+  }
+
+  const trimmed = sanitized.replace(LEADING_SHARE_PREFIX_RE, "").trim();
+  if (!trimmed) {
     return null;
   }
 
   // Jika teks tidak mengandung spasi, bersihkan pembungkus sudut & tanda baca akhir.
   if (!/\s/.test(trimmed)) {
     const cleaned = trimmed
+      .replace(LEADING_WRAPPER_RE, "")
       .replace(/^<+|>+$/g, "")
       .replace(TRAILING_PUNCTUATION_RE, "");
     return cleaned || null;
