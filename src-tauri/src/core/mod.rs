@@ -4,6 +4,7 @@ pub mod filesystem;
 pub mod models;
 pub mod platform;
 pub mod queue;
+pub mod storage;
 
 use models::Platform;
 

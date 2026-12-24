@@ -354,6 +354,27 @@ export interface OpenActionResponse {
   message: string | null;
 }
 
+export interface AppSettings {
+  defaultDownloadDir: string | null;
+  defaultQualityPreset: DownloadQualityPreset;
+  defaultAudioQuality: AudioQuality;
+  maxConcurrentDownloads: number;
+  filenameTemplate: string;
+  defaultSubtitleMode: SubtitleDownloadMode;
+  defaultSubtitleLang: string;
+  embedMetadata: boolean;
+  embedThumbnail: boolean;
+  clipboardWatcherEnabled: boolean;
+  theme: "dark" | "light" | null;
+}
+
+export interface SettingsResponse {
+  ok: boolean;
+  settings: AppSettings;
+  configPath: string;
+  errorMessage: string | null;
+}
+
 export interface PingResponse {
   app: string;
   version: string;

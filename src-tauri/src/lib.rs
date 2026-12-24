@@ -1,12 +1,22 @@
 pub mod commands;
 pub mod core;
 
+use tauri::Manager;
+
 use crate::core::queue::DownloadQueueManager;
+use crate::core::storage::SettingsStore;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(DownloadQueueManager::new())
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir().ok();
+            let settings_store = SettingsStore::load_from_config_dir(config_dir);
+            let initial_concurrency = settings_store.get().max_concurrent_downloads;
+            app.manage(settings_store);
+            app.manage(DownloadQueueManager::with_concurrency(initial_concurrency));
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -29,7 +39,10 @@ pub fn run() {
             commands::queue::cancel_download_task,
             commands::queue::retry_download_task,
             commands::queue::remove_download_task,
-            commands::queue::clear_finished_tasks
+            commands::queue::clear_finished_tasks,
+            commands::settings::get_app_settings,
+            commands::settings::update_app_settings,
+            commands::settings::reset_app_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running Simpan Tauri application");
