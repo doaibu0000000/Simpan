@@ -1,5 +1,6 @@
 import {
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
   useId,
@@ -158,7 +159,63 @@ const FILENAME_TEMPLATE_CHIPS: ReadonlyArray<{
 
 const SUBTITLE_LANG_CHIPS = ["id,en", "id", "en", "id,en,ms"] as const;
 
+const THEME_PREFERENCE_CHOICES: ReadonlyArray<{
+  value: "dark" | "light" | null;
+  key: "system" | "dark" | "light";
+  label: string;
+  caption: string;
+}> = [
+  { value: null, key: "system", label: "Ikuti Sistem", caption: "Otomatis OS" },
+  { value: "dark", key: "dark", label: "Gelap", caption: "Nyaman malam hari" },
+  {
+    value: "light",
+    key: "light",
+    label: "Terang",
+    caption: "Kontras siang hari",
+  },
+];
+
 const CONCURRENCY_MARKS = [1, 2, 3, 4, 5, 6] as const;
+
+/**
+ * Navigasi keyboard standar WAI-ARIA untuk `role="radiogroup"` (panah Kiri/Kanan/Atas/Bawah,
+ * Home, End) sekaligus memindahkan fokus keyboard ke opsi radio terpilih.
+ */
+function handleRadioGroupKeyDown<T>(
+  event: ReactKeyboardEvent<HTMLButtonElement>,
+  items: readonly T[],
+  currentIndex: number,
+  onSelect: (item: T) => void,
+): void {
+  if (items.length === 0) return;
+
+  let nextIndex: number | null = null;
+  switch (event.key) {
+    case "ArrowRight":
+    case "ArrowDown":
+      nextIndex = (currentIndex + 1) % items.length;
+      break;
+    case "ArrowLeft":
+    case "ArrowUp":
+      nextIndex = (currentIndex - 1 + items.length) % items.length;
+      break;
+    case "Home":
+      nextIndex = 0;
+      break;
+    case "End":
+      nextIndex = items.length - 1;
+      break;
+    default:
+      return;
+  }
+
+  event.preventDefault();
+  onSelect(items[nextIndex]);
+
+  const group = event.currentTarget.closest('[role="radiogroup"]');
+  const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  radios?.[nextIndex]?.focus();
+}
 
 function describeConcurrency(value: number): string {
   if (value <= 1) {
@@ -670,6 +727,51 @@ export function SettingsView({
     }
   }, [configPath, pushToast]);
 
+  // Shortcut Ctrl/Cmd+S untuk menyimpan perubahan pengaturan dengan cepat.
+  useEffect(() => {
+    function handleWindowKeyDown(event: KeyboardEvent) {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === "s"
+      ) {
+        event.preventDefault();
+        if (
+          isDirty &&
+          !hasValidationError &&
+          !isLoading &&
+          !isSaving &&
+          !isResetting
+        ) {
+          void handleSaveSettings();
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => window.removeEventListener("keydown", handleWindowKeyDown);
+  }, [
+    handleSaveSettings,
+    hasValidationError,
+    isDirty,
+    isLoading,
+    isResetting,
+    isSaving,
+  ]);
+
+  const selectedQualityIndex = QUALITY_PRESET_CHOICES.findIndex(
+    (item) => draft.defaultQualityPreset.type === item.key,
+  );
+  const selectedAudioIndex = AUDIO_QUALITY_CHOICES.findIndex(
+    (choice) => draft.defaultAudioQuality === choice.value,
+  );
+  const selectedSubtitleIndex = SUBTITLE_MODE_CHOICES.findIndex(
+    (choice) => draft.defaultSubtitleMode === choice.value,
+  );
+  const selectedThemeIndex = THEME_PREFERENCE_CHOICES.findIndex(
+    (choice) => draft.theme === choice.value,
+  );
+
   return (
     <form
       className="settings-view"
@@ -722,6 +824,7 @@ export function SettingsView({
             <button
               type="submit"
               className="btn-primary settings-save-btn"
+              title="Simpan Pengaturan (Ctrl+S)"
               disabled={isLoading || isSaving || isResetting || !isDirty || hasValidationError}
             >
               <SaveIcon className="settings-btn-icon" />
@@ -936,14 +1039,17 @@ export function SettingsView({
                 role="radiogroup"
                 aria-label="Preset kualitas unduhan default"
               >
-                {QUALITY_PRESET_CHOICES.map((item) => {
+                {QUALITY_PRESET_CHOICES.map((item, idx) => {
                   const selected = draft.defaultQualityPreset.type === item.key;
+                  const isTabStop =
+                    selected || (selectedQualityIndex === -1 && idx === 0);
                   return (
                     <button
                       key={item.key}
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={isTabStop ? 0 : -1}
                       className={
                         selected
                           ? "settings-radio-card is-selected"
@@ -954,6 +1060,18 @@ export function SettingsView({
                           ...prev,
                           defaultQualityPreset: item.preset,
                         }))
+                      }
+                      onKeyDown={(event) =>
+                        handleRadioGroupKeyDown(
+                          event,
+                          QUALITY_PRESET_CHOICES,
+                          idx,
+                          (choice) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              defaultQualityPreset: choice.preset,
+                            })),
+                        )
                       }
                     >
                       <div className="settings-radio-card-head">
@@ -987,14 +1105,17 @@ export function SettingsView({
                 role="radiogroup"
                 aria-label="Bitrate default ekstraksi audio"
               >
-                {AUDIO_QUALITY_CHOICES.map((choice) => {
+                {AUDIO_QUALITY_CHOICES.map((choice, idx) => {
                   const selected = draft.defaultAudioQuality === choice.value;
+                  const isTabStop =
+                    selected || (selectedAudioIndex === -1 && idx === 0);
                   return (
                     <button
                       key={choice.value}
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={isTabStop ? 0 : -1}
                       className={
                         selected
                           ? "settings-segment-btn is-selected"
@@ -1005,6 +1126,18 @@ export function SettingsView({
                           ...prev,
                           defaultAudioQuality: choice.value,
                         }))
+                      }
+                      onKeyDown={(event) =>
+                        handleRadioGroupKeyDown(
+                          event,
+                          AUDIO_QUALITY_CHOICES,
+                          idx,
+                          (nextChoice) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              defaultAudioQuality: nextChoice.value,
+                            })),
+                        )
                       }
                     >
                       <strong>{choice.label}</strong>
@@ -1170,14 +1303,17 @@ export function SettingsView({
                 role="radiogroup"
                 aria-label="Mode subtitle default"
               >
-                {SUBTITLE_MODE_CHOICES.map((choice) => {
+                {SUBTITLE_MODE_CHOICES.map((choice, idx) => {
                   const selected = draft.defaultSubtitleMode === choice.value;
+                  const isTabStop =
+                    selected || (selectedSubtitleIndex === -1 && idx === 0);
                   return (
                     <button
                       key={choice.value}
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={isTabStop ? 0 : -1}
                       className={
                         selected
                           ? "settings-segment-btn is-selected"
@@ -1188,6 +1324,18 @@ export function SettingsView({
                           ...prev,
                           defaultSubtitleMode: choice.value,
                         }))
+                      }
+                      onKeyDown={(event) =>
+                        handleRadioGroupKeyDown(
+                          event,
+                          SUBTITLE_MODE_CHOICES,
+                          idx,
+                          (nextChoice) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              defaultSubtitleMode: nextChoice.value,
+                            })),
+                        )
                       }
                     >
                       <strong>{choice.label}</strong>
@@ -1294,57 +1442,47 @@ export function SettingsView({
                 role="radiogroup"
                 aria-label="Preferensi tema tampilan"
               >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={draft.theme === null}
-                  className={
-                    draft.theme === null
-                      ? "settings-segment-btn is-selected"
-                      : "settings-segment-btn"
-                  }
-                  onClick={() => handleSelectThemePreference(null)}
-                >
-                  <strong className="settings-theme-choice-title">
-                    <MonitorIcon className="settings-mini-icon" />
-                    Ikuti Sistem
-                  </strong>
-                  <span>Otomatis OS</span>
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={draft.theme === "dark"}
-                  className={
-                    draft.theme === "dark"
-                      ? "settings-segment-btn is-selected"
-                      : "settings-segment-btn"
-                  }
-                  onClick={() => handleSelectThemePreference("dark")}
-                >
-                  <strong className="settings-theme-choice-title">
-                    <MoonIcon className="settings-mini-icon" />
-                    Gelap
-                  </strong>
-                  <span>Nyaman malam hari</span>
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={draft.theme === "light"}
-                  className={
-                    draft.theme === "light"
-                      ? "settings-segment-btn is-selected"
-                      : "settings-segment-btn"
-                  }
-                  onClick={() => handleSelectThemePreference("light")}
-                >
-                  <strong className="settings-theme-choice-title">
-                    <SunIcon className="settings-mini-icon" />
-                    Terang
-                  </strong>
-                  <span>Kontras siang hari</span>
-                </button>
+                {THEME_PREFERENCE_CHOICES.map((choice, idx) => {
+                  const selected = draft.theme === choice.value;
+                  const isTabStop =
+                    selected || (selectedThemeIndex === -1 && idx === 0);
+                  return (
+                    <button
+                      key={choice.key}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={isTabStop ? 0 : -1}
+                      className={
+                        selected
+                          ? "settings-segment-btn is-selected"
+                          : "settings-segment-btn"
+                      }
+                      onClick={() => handleSelectThemePreference(choice.value)}
+                      onKeyDown={(event) =>
+                        handleRadioGroupKeyDown(
+                          event,
+                          THEME_PREFERENCE_CHOICES,
+                          idx,
+                          (nextChoice) =>
+                            handleSelectThemePreference(nextChoice.value),
+                        )
+                      }
+                    >
+                      <strong className="settings-theme-choice-title">
+                        {choice.key === "system" ? (
+                          <MonitorIcon className="settings-mini-icon" />
+                        ) : choice.key === "dark" ? (
+                          <MoonIcon className="settings-mini-icon" />
+                        ) : (
+                          <SunIcon className="settings-mini-icon" />
+                        )}
+                        {choice.label}
+                      </strong>
+                      <span>{choice.caption}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
