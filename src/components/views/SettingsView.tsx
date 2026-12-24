@@ -8,7 +8,9 @@ import {
   useState,
 } from "react";
 import { useToast, type ThemeMode } from "../../hooks";
+import { buildDiagnosticsReport } from "../../lib/diagnostics";
 import {
+  checkDependencies,
   checkYtDlpUpdateStatus,
   getAppSettings,
   getDefaultDownloadDir,
@@ -1026,6 +1028,41 @@ export function SettingsView({
     }
   }, [configPath, pushToast]);
 
+  const handleCopyDiagnostics = useCallback(async () => {
+    try {
+      const deps = isDesktopRuntime
+        ? await checkDependencies().catch(() => null)
+        : null;
+      const report = buildDiagnosticsReport({
+        isDesktopRuntime,
+        settings: savedSettings,
+        dependencies: deps,
+        ytDlpStatus,
+        activeTheme,
+      });
+
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report);
+        pushToast({
+          tone: "success",
+          title: "Info Diagnostik Disalin",
+          message:
+            "Ringkasan versi, engine, dan pengaturan (tanpa path pribadi/kredensial proxy) siap ditempel untuk laporan masalah.",
+          durationMs: 4200,
+        });
+        return;
+      }
+    } catch {
+      // Fallback di bawah bila clipboard tidak tersedia.
+    }
+    pushToast({
+      tone: "warning",
+      title: "Clipboard Tidak Tersedia",
+      message: "Izin clipboard ditolak sehingga ringkasan diagnostik gagal disalin.",
+      durationMs: 3600,
+    });
+  }, [activeTheme, isDesktopRuntime, pushToast, savedSettings, ytDlpStatus]);
+
   // Shortcut Ctrl/Cmd+S untuk menyimpan perubahan pengaturan dengan cepat.
   useEffect(() => {
     function handleWindowKeyDown(event: KeyboardEvent) {
@@ -1941,15 +1978,30 @@ export function SettingsView({
 
               <div className="settings-reset-zone">
                 {!confirmResetOpen ? (
-                  <button
-                    type="button"
-                    className="btn-secondary settings-reset-trigger"
-                    onClick={() => setConfirmResetOpen(true)}
-                    disabled={isSaving || isResetting}
-                  >
-                    <RefreshIcon className="settings-btn-icon" />
-                    <span>Reset ke Default</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn-secondary settings-compact-btn"
+                      onClick={() => {
+                        void handleCopyDiagnostics();
+                      }}
+                      disabled={isSaving || isResetting}
+                      title="Salin ringkasan diagnostik sistem tanpa path pribadi atau password proxy"
+                    >
+                      <CopyIcon className="settings-btn-icon" />
+                      <span>Salin Info Diagnostik</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn-secondary settings-reset-trigger"
+                      onClick={() => setConfirmResetOpen(true)}
+                      disabled={isSaving || isResetting}
+                    >
+                      <RefreshIcon className="settings-btn-icon" />
+                      <span>Reset ke Default</span>
+                    </button>
+                  </>
                 ) : (
                   <div className="settings-reset-confirm" role="alert">
                     <span>Kembalikan semua pengaturan ke nilai bawaan?</span>
