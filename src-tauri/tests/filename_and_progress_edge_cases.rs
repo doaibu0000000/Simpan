@@ -7,12 +7,19 @@ use simpan_lib::core::engine::audio::AudioQuality;
 use simpan_lib::core::engine::download::{
     build_download_args, sanitize_filename_stem, DownloadCommandOptions,
 };
+use simpan_lib::core::engine::formats::{
+    build_quality_presets_for_platform, is_silent_short_video_or_gif, normalize_media_info,
+};
+use simpan_lib::core::engine::metadata::{RawYtDlpFormat, RawYtDlpMetadata};
 use simpan_lib::core::engine::progress::{parse_engine_output_line, ParsedEngineLine};
 use simpan_lib::core::filesystem::{
     resolve_existing_file_path, resolve_reveal_target, resolve_unique_filename_stem,
     resolve_unique_path, RevealTarget,
 };
-use simpan_lib::core::models::{DownloadQualityPreset, DownloadStatus, SubtitleDownloadMode};
+use simpan_lib::core::models::{
+    DownloadQualityPreset, DownloadStatus, Platform, SubtitleDownloadMode,
+};
+use simpan_lib::core::platform::detect_platform_url;
 
 static FS_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -311,4 +318,85 @@ fn progress_parser_handles_classic_ytdlp_lines_units_hms_eta_and_noise() {
     assert_eq!(parse_engine_output_line("t-n", "[youtube] Extracting URL: https://..."), None);
     assert_eq!(parse_engine_output_line("t-n", "SIMPAN_PROGRESS|incomplete|123"), None);
     assert_eq!(parse_engine_output_line("t-n", "SIMPAN_FILEPATH|NA"), None);
+}
+
+#[test]
+fn format_normalizer_handles_tiktok_portrait_video_and_x_silent_gif_presets() {
+    // 1. Video vertikal TikTok (1080x1920) dengan audio + storyboard mhtml yang harus dibuang
+    let tiktok_parsed = detect_platform_url(
+        "https://www.tiktok.com/@kreator.id/video/7345678901234567890?is_from_webapp=1",
+    )
+    .expect("parse tiktok url");
+    let tiktok_raw = RawYtDlpMetadata {
+        id: "7345678901234567890".to_string(),
+        title: Some("Tips FFmpeg Cepat #editing #fyp".to_string()),
+        uploader: Some("@kreator.id".to_string()),
+        duration: Some(28.4),
+        formats: vec![
+            RawYtDlpFormat {
+                format_id: "sb0".to_string(),
+                ext: Some("mhtml".to_string()),
+                vcodec: Some("none".to_string()),
+                acodec: Some("none".to_string()),
+                ..Default::default()
+            },
+            RawYtDlpFormat {
+                format_id: "h264_1080".to_string(),
+                ext: Some("mp4".to_string()),
+                width: Some(1080),
+                height: Some(1920),
+                fps: Some(60.0),
+                vcodec: Some("avc1".to_string()),
+                acodec: Some("mp4a".to_string()),
+                filesize: Some(9_200_000),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let tiktok_media = normalize_media_info(&tiktok_raw, &tiktok_parsed);
+    assert_eq!(tiktok_media.platform, Platform::TikTok);
+    assert_eq!(tiktok_media.formats.len(), 1);
+    assert!(!is_silent_short_video_or_gif(&tiktok_media.formats));
+
+    let tiktok_presets =
+        build_quality_presets_for_platform(&tiktok_media.formats, Platform::TikTok);
+    assert!(tiktok_presets
+        .iter()
+        .any(|p| p.preset == DownloadQualityPreset::Best && p.label.contains("Vertikal")));
+    assert!(tiktok_presets
+        .iter()
+        .any(|p| p.preset == DownloadQualityPreset::AudioMp3 && p.label.contains("Sound TikTok")));
+
+    // 2. GIF animasi senyap di X (video MP4 tanpa audio) -> tidak ada preset audio-only
+    let x_parsed = detect_platform_url("https://x.com/rustlang/status/1890123456789012345")
+        .expect("parse x url");
+    let x_raw = RawYtDlpMetadata {
+        id: "1890123456789012345".to_string(),
+        title: Some("Rust Lang on X: \"Loop animasi cepat https://t.co/demoGif\"".to_string()),
+        uploader: Some("@rustlang".to_string()),
+        duration: Some(3.0),
+        formats: vec![RawYtDlpFormat {
+            format_id: "mp4-gif".to_string(),
+            ext: Some("mp4".to_string()),
+            width: Some(480),
+            height: Some(480),
+            fps: Some(25.0),
+            vcodec: Some("avc1".to_string()),
+            acodec: Some("none".to_string()),
+            filesize: Some(420_000),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let x_media = normalize_media_info(&x_raw, &x_parsed);
+    assert_eq!(x_media.platform, Platform::X);
+    assert_eq!(x_media.title, "Loop animasi cepat");
+    assert!(is_silent_short_video_or_gif(&x_media.formats));
+
+    let x_presets = build_quality_presets_for_platform(&x_media.formats, Platform::X);
+    assert!(!x_presets.is_empty());
+    assert!(x_presets.iter().all(|p| !p.is_audio_only));
 }

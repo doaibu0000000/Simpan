@@ -319,3 +319,32 @@ fn platform_enum_covers_exactly_seven_unique_platforms_with_serde_roundtrip() {
     }
     assert_eq!(seen_json.len(), 7);
 }
+
+#[test]
+fn batch_parser_handles_comments_only_and_classifies_invalid_and_unsupported_path_errors() {
+    let comments_only = "# baris komentar\r\n   \r\n\t# komentar kedua\n";
+    let empty_report = parse_batch_urls(comments_only);
+    assert_eq!(empty_report.total_non_empty_lines, 0);
+    assert!(empty_report.valid.is_empty());
+    assert!(empty_report.invalid.is_empty());
+    assert_eq!(empty_report.duplicate_count, 0);
+
+    let mixed_errors = concat!(
+        "# Cek klasifikasi error per baris\n",
+        "bukan-tautan-valid\n",
+        "https://www.instagram.com/explore/\n",
+        "https://x.com/home\n",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ\n"
+    );
+    let report = parse_batch_urls(mixed_errors);
+    assert_eq!(report.total_non_empty_lines, 4);
+    assert_eq!(report.valid.len(), 1);
+    assert_eq!(report.invalid.len(), 3);
+
+    assert_eq!(report.invalid[0].line_number, 2);
+    assert_eq!(report.invalid[0].error_code, "invalid_url");
+    assert_eq!(report.invalid[1].line_number, 3);
+    assert_eq!(report.invalid[1].error_code, "unsupported_path");
+    assert_eq!(report.invalid[2].line_number, 4);
+    assert_eq!(report.invalid[2].error_code, "unsupported_path");
+}
