@@ -127,4 +127,33 @@ describe("PlatformMatrixModal", () => {
     await user.click(screen.getByRole("button", { name: "Mengerti" }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("mendukung klik backdrop untuk menutup modal dan tombol Salin contoh URL dengan feedback Tersalin", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const { container } = renderModal({ open: true, onClose });
+
+    const copyBtn = screen.getByRole("button", {
+      name: /salin contoh url youtube \(playlist\)/i,
+    });
+    await user.click(copyBtn);
+    expect(writeText).toHaveBeenCalledWith(
+      "https://www.youtube.com/playlist?list=PLSimpanDemo2026",
+    );
+    expect(screen.getByText("Tersalin")).toBeInTheDocument();
+
+    // Klik tepat pada backdrop -> memicu onClose
+    const backdrop = container.querySelector(".modal-backdrop");
+    expect(backdrop).not.toBeNull();
+    if (backdrop) {
+      fireEvent.click(backdrop);
+    }
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
