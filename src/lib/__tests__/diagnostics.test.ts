@@ -131,4 +131,48 @@ describe("buildDiagnosticsReport", () => {
     expect(report).toContain("Clipboard Watcher (Opt-In):** Aktif");
     expect(report).toContain("Tema:** light (preferensi: light)");
   });
+
+  it("melaporkan status yt-dlp dan FFmpeg belum terpasang serta fallback desktop belum diperiksa", () => {
+    const missingDeps: DependencyHealthReport = {
+      allReady: false,
+      missing: ["yt-dlp", "ffmpeg"],
+      platformOs: "linux",
+      dependencies: [
+        {
+          name: "yt-dlp",
+          installed: false,
+          version: null,
+          path: null,
+        },
+        {
+          name: "ffmpeg",
+          installed: false,
+          version: null,
+          path: null,
+        },
+      ],
+    };
+
+    const missingReport = buildDiagnosticsReport({
+      isDesktopRuntime: true,
+      settings: BASE_SETTINGS,
+      dependencies: missingDeps,
+      activeTheme: "dark",
+      generatedAt: new Date("2026-12-24T04:00:00.000Z"),
+    });
+
+    expect(missingReport).toContain("- **Sistem Operasi:** linux");
+    expect(missingReport).toContain("- **yt-dlp:** Belum terpasang");
+    expect(missingReport).toContain("- **FFmpeg:** Belum terpasang");
+
+    const uncheckedDesktopReport = buildDiagnosticsReport({
+      isDesktopRuntime: true,
+      settings: BASE_SETTINGS,
+      activeTheme: "dark",
+      generatedAt: new Date("2026-12-24T04:00:00.000Z"),
+    });
+
+    expect(uncheckedDesktopReport).toContain("- **yt-dlp:** Belum diperiksa");
+    expect(uncheckedDesktopReport).toContain("- **FFmpeg:** Belum diperiksa");
+  });
 });
