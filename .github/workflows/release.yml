@@ -1,0 +1,110 @@
+name: Release Simpan
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag rilis opsional (contoh: v1.0.0) untuk draft release manual"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify Frontend & Rust Suites
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Run Rust checks & tests
+        working-directory: src-tauri
+        run: |
+          cargo check --tests
+          cargo test
+
+  publish-tauri:
+    name: Build & Publish (${{ matrix.label }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows (x64 NSIS/MSI)
+            platform: windows-latest
+            args: ""
+          - label: macOS (Apple Silicon DMG)
+            platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+          - label: macOS (Intel DMG)
+            platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+          - label: Linux (x64 DEB/AppImage)
+            platform: ubuntu-22.04
+            args: ""
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Tauri v2 Linux bundle dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri bundles & upload to GitHub Draft Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
+          releaseName: "Simpan ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}"
+          releaseBody: |
+            ## Simpan Desktop Release
+
+            Aplikasi desktop lintas platform (**Tauri v2: Rust + React/TypeScript**) untuk mengunduh **konten publik & non-DRM** dari 7 platform: **TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, dan Threads**.
+
+            ### Prasyarat Lokal
+            Pastikan `yt-dlp` (versi terbaru) dan `FFmpeg` tersedia di `PATH` sistem Anda. Lihat `docs/USER_GUIDE.md` atau fitur **Dependency Doctor** di dalam aplikasi untuk panduan instalasi cepat.
+
+            ### Catatan Perubahan
+            Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk daftar lengkap fitur dan perbaikan pada rilis ini.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
