@@ -44,6 +44,7 @@ import {
   CheckCircleIcon,
   CloseIcon,
   FolderIcon,
+  HelpCircleIcon,
   LinkIcon,
   ListPlusIcon,
 } from "../Icons";
@@ -413,7 +414,17 @@ function buildBrowserPreviewPlaylist(parsed: ParsedPlatformUrl): PlaylistInfo {
   };
 }
 
-export function DownloadView() {
+export interface DownloadViewProps {
+  /** Membuka modal matriks 7 platform, contoh URL, dan tips penggunaan. */
+  onOpenPlatformGuide?: () => void;
+  /** Permintaan eksternal untuk memasukkan contoh URL ke input tautan tunggal. */
+  exampleUrlRequest?: { url: string; seq: number } | null;
+}
+
+export function DownloadView({
+  onOpenPlatformGuide,
+  exampleUrlRequest = null,
+}: DownloadViewProps = {}) {
   const isDesktopRuntime = isTauriRuntime();
   const { pushToast } = useToast();
 
@@ -516,6 +527,12 @@ export function DownloadView() {
       cancelled = true;
     };
   }, [isDesktopRuntime]);
+
+  useEffect(() => {
+    if (!exampleUrlRequest) return;
+    setInputMode("single");
+    setBatchNotice(null);
+  }, [exampleUrlRequest]);
 
   useEffect(() => {
     const timers = simTimersRef.current;
@@ -2177,6 +2194,7 @@ export function DownloadView() {
           <>
             <SmartUrlInput
               isInspecting={isInspecting}
+              externalUrlRequest={exampleUrlRequest}
               onDetectedPlatformChange={handleDetectedPlatformChange}
               onDetectedParsedChange={setDetectedParsedUrl}
               onInspectMedia={handleInspectMedia}
@@ -2467,7 +2485,20 @@ export function DownloadView() {
               atau anti-bot.
             </p>
           </div>
-          <span className="count-chip">{PLATFORM_LIST.length} Platform</span>
+          <div className="platform-card-actions">
+            <span className="count-chip">{PLATFORM_LIST.length} Platform</span>
+            {onOpenPlatformGuide ? (
+              <button
+                type="button"
+                className="secondary-btn inline-btn platform-guide-link-btn"
+                onClick={onOpenPlatformGuide}
+                aria-haspopup="dialog"
+              >
+                <HelpCircleIcon className="btn-icon-sm" />
+                <span>Lihat Matriks &amp; Contoh URL</span>
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <div className="platform-grid">
