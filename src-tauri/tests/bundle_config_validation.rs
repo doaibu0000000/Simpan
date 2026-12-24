@@ -121,3 +121,30 @@ fn release_profile_version_sync_and_svg_source_icon_are_valid() {
     assert!(trimmed.ends_with("</svg>"), "public/simpan-icon.svg must end with </svg>");
     assert!(trimmed.len() > 100, "public/simpan-icon.svg looks unexpectedly short");
 }
+
+#[test]
+fn diagnostic_version_and_changelog_match_active_release() {
+    let repo_root = tauri_root()
+        .parent()
+        .expect("repo root above src-tauri")
+        .to_path_buf();
+    let cargo_version = env!("CARGO_PKG_VERSION");
+
+    // 1. Pastikan APP_DIAGNOSTIC_VERSION di frontend selalu sinkron dengan Cargo.toml / package.json
+    let diagnostics_ts = fs::read_to_string(repo_root.join("src").join("lib").join("diagnostics.ts"))
+        .expect("read src/lib/diagnostics.ts");
+    let expected_const = format!("export const APP_DIAGNOSTIC_VERSION = \"{cargo_version}\";");
+    assert!(
+        diagnostics_ts.contains(&expected_const),
+        "src/lib/diagnostics.ts must declare `{expected_const}`"
+    );
+
+    // 2. Pastikan CHANGELOG.md memuat tajuk rilis aktif `## [<version>]`
+    let changelog = fs::read_to_string(repo_root.join("CHANGELOG.md"))
+        .expect("read CHANGELOG.md");
+    let expected_heading = format!("## [{cargo_version}]");
+    assert!(
+        changelog.lines().any(|line| line.starts_with(&expected_heading)),
+        "CHANGELOG.md must contain a release heading starting with `{expected_heading}`"
+    );
+}
