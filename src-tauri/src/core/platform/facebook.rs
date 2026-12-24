@@ -7,6 +7,115 @@ const MIN_VIDEO_ID_LEN: usize = 5;
 const MAX_VIDEO_ID_LEN: usize = 32;
 const MIN_SHARE_CODE_LEN: usize = 4;
 const MAX_SHARE_CODE_LEN: usize = 64;
+const MAX_FACEBOOK_TITLE_CHARS: usize = 90;
+
+const GENERIC_FACEBOOK_TITLES: [&str; 9] = [
+    "facebook",
+    "facebook watch",
+    "watch",
+    "reel",
+    "reels",
+    "facebook reel",
+    "facebook reels",
+    "video",
+    "facebook video",
+];
+
+/// Memeriksa apakah URL Facebook merujuk ke video pendek Reel (`/reel/`, `/reels/`, `/share/r/`).
+pub fn is_facebook_reel_url(raw: &str) -> bool {
+    let Some(url) = parse_http_url(raw) else {
+        return false;
+    };
+    let segments = path_segments(&url);
+    matches!(
+        segments.as_slice(),
+        ["reel" | "reels", ..] | ["share", "r", ..]
+    )
+}
+
+/// Mengekstrak nama halaman dari URL `facebook.com/<page>/videos/<id>` sebagai fallback uploader.
+pub fn extract_facebook_page_name(raw: &str) -> Option<String> {
+    let url = parse_http_url(raw)?;
+    let segments = path_segments(&url);
+    match segments.as_slice() {
+        [page, "videos", ..] if is_valid_page_slug(page) => Some((*page).to_string()),
+        _ => None,
+    }
+}
+
+/// Membersihkan judul video/reel Facebook dan menerapkan fallback cerdas bila metadata `yt-dlp`
+/// kosong, generik (`"Facebook"`, `"Watch"`, `"Reel"`), atau hanya berupa ID angka mentah.
+pub fn format_facebook_clean_title(
+    raw_title: Option<&str>,
+    description: Option<&str>,
+    uploader: Option<&str>,
+    content_id: Option<&str>,
+    is_reel: bool,
+) -> String {
+    let cleaned_id = content_id.map(str::trim).filter(|s| !s.is_empty());
+    let cleaned_uploader = uploader.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(title) = pick_meaningful_fb_text(raw_title, cleaned_id) {
+        return title;
+    }
+
+    if let Some(desc_line) = pick_meaningful_fb_text(description, cleaned_id) {
+        return desc_line;
+    }
+
+    let kind_label = if is_reel {
+        "Reel Facebook"
+    } else {
+        "Video Facebook"
+    };
+
+    match (cleaned_uploader, cleaned_id) {
+        (Some(page), Some(id)) => format!("{kind_label} {page} ({id})"),
+        (Some(page), None) => format!("{kind_label} {page}"),
+        (None, Some(id)) => format!("{kind_label} ({id})"),
+        (None, None) => kind_label.to_string(),
+    }
+}
+
+fn pick_meaningful_fb_text(raw: Option<&str>, content_id: Option<&str>) -> Option<String> {
+    let text = raw?;
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+
+    let collapsed = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if GENERIC_FACEBOOK_TITLES.contains(&lower.as_str()) {
+        return None;
+    }
+
+    if let Some(id) = content_id {
+        if trimmed.eq_ignore_ascii_case(id)
+            || lower == format!("video {id}")
+            || lower == format!("reel {id}")
+        {
+            return None;
+        }
+    }
+
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) && trimmed.len() >= MIN_VIDEO_ID_LEN {
+        return None;
+    }
+
+    let truncated: String = trimmed.chars().take(MAX_FACEBOOK_TITLE_CHARS).collect();
+    let final_title = truncated.trim();
+    if final_title.is_empty() {
+        None
+    } else {
+        Some(final_title.to_string())
+    }
+}
 
 const RESERVED_PAGE_PREFIXES: [&str; 19] = [
     "checkpoint",
@@ -324,5 +433,54 @@ mod tests {
         assert!(parse_facebook_url("https://fb.watch/").is_none());
         assert!(parse_facebook_url("https://fb.watch/ab").is_none());
         assert!(parse_facebook_url("https://fb.watch/rK12aBcDeF/extra").is_none());
+    }
+
+    #[test]
+    fn facebook_title_fallback_and_reel_helpers_handle_blank_generic_and_id_titles() {
+        assert!(is_facebook_reel_url(
+            "https://www.facebook.com/reel/987654321098765"
+        ));
+        assert!(is_facebook_reel_url(
+            "https://www.facebook.com/share/r/1A2b3C4d5E"
+        ));
+        assert!(!is_facebook_reel_url(
+            "https://www.facebook.com/watch/?v=1234567890123456"
+        ));
+
+        assert_eq!(
+            extract_facebook_page_name(
+                "https://www.facebook.com/Meta.Official/videos/123456789012345"
+            )
+            .as_deref(),
+            Some("Meta.Official")
+        );
+        assert_eq!(
+            extract_facebook_page_name("https://www.facebook.com/reel/987654321098765"),
+            None
+        );
+
+        // Judul generik "Facebook Watch" jatuh ke deskripsi baris pertama.
+        assert_eq!(
+            format_facebook_clean_title(
+                Some("Facebook Watch"),
+                Some("\nHighlight Peluncuran Produk 2026\nDetail lengkap di komentar"),
+                Some("Meta.Official"),
+                Some("123456789012345"),
+                false,
+            ),
+            "Highlight Peluncuran Produk 2026"
+        );
+
+        // Judul kosong & deskripsi hanya angka ID jatuh ke label Reel + halaman + ID.
+        assert_eq!(
+            format_facebook_clean_title(
+                Some("   "),
+                Some("987654321098765"),
+                Some("KreatorID"),
+                Some("987654321098765"),
+                true,
+            ),
+            "Reel Facebook KreatorID (987654321098765)"
+        );
     }
 }

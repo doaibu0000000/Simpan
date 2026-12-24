@@ -80,11 +80,15 @@ pub struct RawYtDlpMetadata {
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
     pub webpage_url: Option<String>,
     #[serde(default)]
     pub original_url: Option<String>,
     #[serde(default)]
     pub uploader: Option<String>,
+    #[serde(default)]
+    pub uploader_id: Option<String>,
     #[serde(default)]
     pub channel: Option<String>,
     #[serde(default)]

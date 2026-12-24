@@ -6,15 +6,39 @@ use crate::core::engine::metadata::{RawYtDlpFormat, RawYtDlpMetadata, RawYtDlpSu
 use crate::core::models::{
     DownloadQualityPreset, FormatOption, MediaInfo, MediaKind, Platform, SubtitleTrack,
 };
+use crate::core::platform::facebook::{
+    extract_facebook_page_name, format_facebook_clean_title, is_facebook_reel_url,
+};
+use crate::core::platform::pinterest::format_pinterest_clean_title;
 use crate::core::platform::tiktok::{extract_tiktok_handle, format_tiktok_clean_title};
+use crate::core::platform::x::{extract_x_handle, format_x_clean_title, is_likely_x_animated_gif};
 use crate::core::platform::ParsedPlatformUrl;
 
 const NON_MEDIA_EXTENSIONS: [&str; 9] = [
     "mhtml", "jpg", "jpeg", "png", "webp", "vtt", "srt", "json", "ttml",
 ];
 
-const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "webm", "mkv", "mov", "flv", "3gp"];
+const VIDEO_EXTENSIONS: [&str; 7] = ["mp4", "webm", "mkv", "mov", "flv", "3gp", "gif"];
 const AUDIO_EXTENSIONS: [&str; 7] = ["m4a", "mp3", "opus", "ogg", "aac", "wav", "flac"];
+
+/// Memeriksa apakah daftar format merepresentasikan GIF animasi atau video pendek tanpa audio
+/// (sering ditemui pada GIF X/Twitter dan Video/GIF Pin Pinterest).
+pub fn is_silent_short_video_or_gif(formats: &[FormatOption]) -> bool {
+    if formats.is_empty() {
+        return false;
+    }
+
+    if formats
+        .iter()
+        .any(|f| f.extension.eq_ignore_ascii_case("gif"))
+    {
+        return true;
+    }
+
+    let has_video = formats.iter().any(|f| !f.is_audio_only && f.has_video);
+    let has_any_audio = formats.iter().any(|f| f.has_audio || f.is_audio_only);
+    has_video && !has_any_audio
+}
 
 /// Opsi preset kualitas siap pakai untuk UI pemilih kualitas beserta estimasi ukuran file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,21 +73,59 @@ pub fn normalize_media_info(
         .or_else(|| non_empty_trimmed(raw.channel.as_deref()))
         .or_else(|| non_empty_trimmed(raw.creator.as_deref()))
         .or_else(|| {
-            if parsed_url.platform == Platform::TikTok {
-                extract_tiktok_handle(&parsed_url.normalized_url)
-            } else {
-                None
-            }
+            non_empty_trimmed(raw.uploader_id.as_deref()).map(|uid| {
+                if parsed_url.platform == Platform::X && !uid.starts_with('@') {
+                    format!("@{uid}")
+                } else {
+                    uid
+                }
+            })
+        })
+        .or_else(|| match parsed_url.platform {
+            Platform::TikTok => extract_tiktok_handle(&parsed_url.normalized_url),
+            Platform::X => extract_x_handle(&parsed_url.normalized_url),
+            Platform::Facebook => extract_facebook_page_name(&parsed_url.normalized_url),
+            _ => None,
         });
 
-    let title = if parsed_url.platform == Platform::TikTok {
-        format_tiktok_clean_title(raw.title.as_deref(), uploader.as_deref(), Some(&id))
-    } else {
-        non_empty_trimmed(raw.title.as_deref())
-            .unwrap_or_else(|| format!("Media {}", parsed_url.platform.display_name()))
+    let duration_seconds = normalize_duration(raw.duration);
+
+    let title = match parsed_url.platform {
+        Platform::TikTok => {
+            format_tiktok_clean_title(raw.title.as_deref(), uploader.as_deref(), Some(&id))
+        }
+        Platform::Facebook => format_facebook_clean_title(
+            raw.title.as_deref(),
+            raw.description.as_deref(),
+            uploader.as_deref(),
+            Some(&id),
+            is_facebook_reel_url(&parsed_url.normalized_url),
+        ),
+        Platform::X => {
+            let is_gif = is_likely_x_animated_gif(&formats, duration_seconds, raw.title.as_deref());
+            format_x_clean_title(
+                raw.title.as_deref(),
+                raw.description.as_deref(),
+                uploader.as_deref(),
+                Some(&id),
+                is_gif,
+            )
+        }
+        Platform::Pinterest => {
+            let is_gif = is_silent_short_video_or_gif(&formats);
+            format_pinterest_clean_title(
+                raw.title.as_deref(),
+                raw.description.as_deref(),
+                &parsed_url.original_url,
+                uploader.as_deref(),
+                Some(&id),
+                is_gif,
+            )
+        }
+        _ => non_empty_trimmed(raw.title.as_deref())
+            .unwrap_or_else(|| format!("Media {}", parsed_url.platform.display_name())),
     };
 
-    let duration_seconds = normalize_duration(raw.duration);
     let thumbnail_url = non_empty_trimmed(raw.thumbnail.as_deref());
     let kind = infer_media_kind(raw, parsed_url, &formats);
 
@@ -298,6 +360,32 @@ pub fn build_quality_presets_for_platform(
                 DownloadQualityPreset::Custom(_) => {}
             }
         }
+    } else if matches!(
+        platform,
+        Platform::Facebook | Platform::X | Platform::Pinterest
+    ) {
+        let is_silent_gif = is_silent_short_video_or_gif(formats);
+        for option in &mut presets {
+            if option.preset == DownloadQualityPreset::Best {
+                if is_silent_gif {
+                    option.label = match option.resolution.as_deref() {
+                        Some(res) => format!("GIF / Video Pendek ({res})"),
+                        None => "GIF / Video Pendek Terbaik".to_string(),
+                    };
+                    option.description =
+                        "Klip GIF / video pendek tanpa trek audio (MP4/GIF asli)".to_string();
+                } else if platform == Platform::Pinterest {
+                    option.description =
+                        "Video Pin publik kualitas tertinggi (MP4 H.264)".to_string();
+                } else if platform == Platform::X {
+                    option.description =
+                        "Video publik X (Twitter) kualitas tertinggi (MP4)".to_string();
+                } else if platform == Platform::Facebook {
+                    option.description =
+                        "Video / Reel publik Facebook kualitas tertinggi (MP4)".to_string();
+                }
+            }
+        }
     }
 
     presets
@@ -412,15 +500,18 @@ fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
         }
     };
 
+    let is_gif_ext = ext_raw.as_deref() == Some("gif");
+
     let has_audio = match raw.acodec.as_deref() {
-        Some(a) => codec_is_present(a),
+        Some(a) => !is_gif_ext && codec_is_present(a),
         None => {
-            raw.abr.is_some()
-                || ext_raw
-                    .as_deref()
-                    .map(|e| AUDIO_EXTENSIONS.contains(&e))
-                    .unwrap_or(false)
-                || (has_video && raw.vcodec.is_none())
+            !is_gif_ext
+                && (raw.abr.is_some()
+                    || ext_raw
+                        .as_deref()
+                        .map(|e| AUDIO_EXTENSIONS.contains(&e))
+                        .unwrap_or(false)
+                    || (has_video && raw.vcodec.is_none()))
         }
     };
 
@@ -999,7 +1090,7 @@ mod tests {
         assert_eq!(info.url, parsed_url.normalized_url);
         assert_eq!(info.platform, Platform::X);
         assert_eq!(info.kind, MediaKind::Audio);
-        assert_eq!(info.title, "Media X (Twitter)");
+        assert_eq!(info.title, "Postingan X @rustlang (dQw4w9WgXcQ)");
         assert_eq!(info.uploader.as_deref(), Some("@rustlang"));
         assert_eq!(info.duration_seconds, Some(93));
         assert_eq!(
@@ -1103,5 +1194,108 @@ mod tests {
         assert!(presets
             .iter()
             .any(|p| p.preset == DownloadQualityPreset::AudioM4a && p.label == "Sound TikTok M4A"));
+    }
+
+    #[test]
+    fn normalizes_x_gif_facebook_blank_title_and_pinterest_slug_video_cleanly() {
+        // 1. X (Twitter) GIF tanpa judul (MP4 tanpa audio) -> fallback GIF X & tanpa preset Audio
+        let x_parsed = ParsedPlatformUrl {
+            platform: Platform::X,
+            original_url: "https://x.com/rustlang/status/1890123456789012345".to_string(),
+            normalized_url: "https://x.com/rustlang/status/1890123456789012345".to_string(),
+            content_id: Some("1890123456789012345".to_string()),
+            kind_hint: MediaKind::Video,
+            is_short_link: false,
+            has_playlist: false,
+            playlist_id: None,
+        };
+        let x_raw = RawYtDlpMetadata {
+            id: "1890123456789012345".to_string(),
+            title: Some("   ".to_string()),
+            duration: Some(3.4),
+            formats: vec![RawYtDlpFormat {
+                format_id: "http-480".to_string(),
+                ext: Some("mp4".to_string()),
+                width: Some(480),
+                height: Some(270),
+                vcodec: Some("avc1".to_string()),
+                acodec: Some("none".to_string()),
+                filesize: Some(380_000),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let x_media = normalize_media_info(&x_raw, &x_parsed);
+        assert_eq!(x_media.uploader.as_deref(), Some("@rustlang"));
+        assert_eq!(x_media.title, "GIF X @rustlang (1890123456789012345)");
+        let x_presets = build_quality_presets_for_platform(&x_media.formats, Platform::X);
+        assert!(x_presets[0].label.contains("GIF / Video Pendek"));
+        assert!(
+            !x_presets.iter().any(|p| p.is_audio_only),
+            "silent X GIF must not offer broken audio-only extraction presets"
+        );
+
+        // 2. Pinterest GIF tanpa vcodec/acodec tidak dianggap punya audio & fallback judul dari slug
+        let pin_parsed = ParsedPlatformUrl {
+            platform: Platform::Pinterest,
+            original_url: "https://www.pinterest.com/pin/cozy-rain-loop--1234567890123456/"
+                .to_string(),
+            normalized_url: "https://www.pinterest.com/pin/1234567890123456/".to_string(),
+            content_id: Some("1234567890123456".to_string()),
+            kind_hint: MediaKind::Video,
+            is_short_link: false,
+            has_playlist: false,
+            playlist_id: None,
+        };
+        let pin_raw = RawYtDlpMetadata {
+            id: "1234567890123456".to_string(),
+            title: Some("Pinterest".to_string()),
+            formats: vec![RawYtDlpFormat {
+                format_id: "gif-0".to_string(),
+                ext: Some("gif".to_string()),
+                width: Some(500),
+                height: Some(500),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let pin_media = normalize_media_info(&pin_raw, &pin_parsed);
+        assert_eq!(pin_media.title, "Cozy Rain Loop");
+        assert_eq!(pin_media.formats.len(), 1);
+        assert!(!pin_media.formats[0].has_audio);
+        assert!(is_silent_short_video_or_gif(&pin_media.formats));
+
+        // 3. Facebook Reel dengan judul generik "Reel" -> fallback ke deskripsi & nama halaman
+        let fb_parsed = ParsedPlatformUrl {
+            platform: Platform::Facebook,
+            original_url: "https://www.facebook.com/reel/987654321098765".to_string(),
+            normalized_url: "https://www.facebook.com/reel/987654321098765".to_string(),
+            content_id: Some("987654321098765".to_string()),
+            kind_hint: MediaKind::Video,
+            is_short_link: false,
+            has_playlist: false,
+            playlist_id: None,
+        };
+        let fb_raw = RawYtDlpMetadata {
+            id: "987654321098765".to_string(),
+            title: Some("Reel".to_string()),
+            description: Some("Tips Fotografi Malam Hari di Kota\n#photography".to_string()),
+            uploader: Some("Lensa Nusantara".to_string()),
+            formats: vec![raw_video(
+                "hd",
+                "mp4",
+                1080,
+                1920,
+                Some(30.0),
+                "mp4a",
+                Some(6_500_000),
+                None,
+            )],
+            ..Default::default()
+        };
+        let fb_media = normalize_media_info(&fb_raw, &fb_parsed);
+        assert_eq!(fb_media.title, "Tips Fotografi Malam Hari di Kota");
+        let fb_presets = build_quality_presets_for_platform(&fb_media.formats, Platform::Facebook);
+        assert!(fb_presets[0].description.contains("Facebook"));
     }
 }

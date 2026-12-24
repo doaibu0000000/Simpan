@@ -138,11 +138,6 @@ export function FormatSelector({
     return filtered.length > 0 ? filtered : buildFallbackPresets("video", isTikTok);
   }, [presets, isTikTok]);
 
-  const audioPresets = useMemo(() => {
-    const filtered = presets.filter((item) => item.isAudioOnly);
-    return filtered.length > 0 ? filtered : buildFallbackPresets("audio", isTikTok);
-  }, [presets, isTikTok]);
-
   const videoFormats = useMemo(
     () => media.formats.filter((item) => !item.isAudioOnly),
     [media.formats],
@@ -151,6 +146,21 @@ export function FormatSelector({
     () => media.formats.filter((item) => item.isAudioOnly),
     [media.formats],
   );
+
+  // Deteksi klip GIF animasi / video pendek tanpa trek audio (mis. GIF di X atau Pin GIF Pinterest).
+  const isSilentVideoOrGif = useMemo(
+    () =>
+      videoFormats.length > 0 &&
+      audioFormats.length === 0 &&
+      videoFormats.every((item) => !item.hasAudio),
+    [videoFormats, audioFormats],
+  );
+
+  const audioPresets = useMemo(() => {
+    if (isSilentVideoOrGif) return [];
+    const filtered = presets.filter((item) => item.isAudioOnly);
+    return filtered.length > 0 ? filtered : buildFallbackPresets("audio", isTikTok);
+  }, [presets, isTikTok, isSilentVideoOrGif]);
 
   const defaultMode: FormatSelectionMode =
     media.kind === "audio" && videoFormats.length === 0 ? "audio" : "video";
@@ -267,8 +277,42 @@ export function FormatSelector({
     });
   }
 
+  const platformHintChip = useMemo(() => {
+    if (isTikTok) {
+      return mode === "audio"
+        ? "Sound Publik TikTok • Penamaan Rapi"
+        : "Vertikal 9:16 • MP4 H.264";
+    }
+    if (isSilentVideoOrGif) {
+      return "GIF / Video Pendek • Tanpa Audio";
+    }
+    if (media.platform === "x") {
+      return "Video Publik X • MP4";
+    }
+    if (media.platform === "facebook") {
+      return "Video / Reel Facebook • MP4";
+    }
+    if (media.platform === "pinterest") {
+      return "Video Pin Pinterest • MP4";
+    }
+    return null;
+  }, [isTikTok, isSilentVideoOrGif, media.platform, mode]);
+
+  const headerSubtitle = useMemo(() => {
+    if (isTikTok) {
+      return mode === "audio"
+        ? "Ekstrak sound publik TikTok ke MP3/M4A lengkap dengan metadata kreator dan nama file rapi."
+        : "Preset dioptimalkan untuk rasio vertikal TikTok (9:16) agar tetap tajam dalam MP4 H.264.";
+    }
+    if (isSilentVideoOrGif) {
+      return "Klip ini terdeteksi sebagai GIF animasi atau video pendek tanpa trek audio — diunduh langsung ke MP4/GIF terbaik.";
+    }
+    return "Pilih mode Video (MP4/WebM) atau Audio Saja (MP3/M4A) sebelum mengunduh.";
+  }, [isTikTok, isSilentVideoOrGif, mode]);
+
   function handleModeChange(nextMode: FormatSelectionMode) {
     if (nextMode === mode) return;
+    if (nextMode === "audio" && audioPresets.length === 0) return;
     const nextList = nextMode === "audio" ? audioPresets : videoPresets;
     setMode(nextMode);
     setSelectedPresetKey(presetKey(nextList[0].preset));
@@ -309,21 +353,13 @@ export function FormatSelector({
         <div>
           <div className="format-selector-title-row">
             <h4 className="format-selector-title">Pilih Kualitas &amp; Format</h4>
-            {isTikTok ? (
+            {platformHintChip ? (
               <span className="format-platform-hint-chip">
-                {mode === "audio"
-                  ? "Sound Publik TikTok • Penamaan Rapi"
-                  : "Vertikal 9:16 • MP4 H.264"}
+                {platformHintChip}
               </span>
             ) : null}
           </div>
-          <p className="format-selector-sub">
-            {isTikTok
-              ? mode === "audio"
-                ? "Ekstrak sound publik TikTok ke MP3/M4A lengkap dengan metadata kreator dan nama file rapi."
-                : "Preset dioptimalkan untuk rasio vertikal TikTok (9:16) agar tetap tajam dalam MP4 H.264."
-              : "Pilih mode Video (MP4/WebM) atau Audio Saja (MP3/M4A) sebelum mengunduh."}
-          </p>
+          <p className="format-selector-sub">{headerSubtitle}</p>
         </div>
 
         <div className="format-mode-tabs" role="tablist" aria-label="Mode format media">
@@ -338,7 +374,7 @@ export function FormatSelector({
             disabled={disabled}
           >
             <FilmIcon className="btn-icon-sm" />
-            <span>Video</span>
+            <span>{isSilentVideoOrGif ? "GIF / Video" : "Video"}</span>
             <span className="format-mode-count" aria-label={`${videoPresets.length} opsi video`}>
               {videoPresets.length}
             </span>
@@ -352,7 +388,12 @@ export function FormatSelector({
             aria-controls={panelId}
             className={`format-mode-btn${mode === "audio" ? " is-active" : ""}`}
             onClick={() => handleModeChange("audio")}
-            disabled={disabled}
+            disabled={disabled || isSilentVideoOrGif}
+            title={
+              isSilentVideoOrGif
+                ? "Klip GIF / video pendek ini tidak memiliki trek audio"
+                : undefined
+            }
           >
             <MusicIcon className="btn-icon-sm" />
             <span>Audio Saja</span>

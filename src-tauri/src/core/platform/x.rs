@@ -1,8 +1,152 @@
-use crate::core::models::{MediaKind, Platform};
+use crate::core::models::{FormatOption, MediaKind, Platform};
 use crate::core::platform::{host_matches, parse_http_url, path_segments, ParsedPlatformUrl};
 
 const MIN_STATUS_ID_LEN: usize = 5;
 const MAX_STATUS_ID_LEN: usize = 25;
+const MAX_X_TITLE_CHARS: usize = 90;
+
+const GENERIC_X_TITLES: [&str; 7] = [
+    "x",
+    "twitter",
+    "post",
+    "tweet",
+    "video",
+    "x video",
+    "twitter video",
+];
+
+/// Mengekstrak handle `@username` dari URL status X/Twitter (mengabaikan `/i/status/<id>`).
+pub fn extract_x_handle(raw: &str) -> Option<String> {
+    let url = parse_http_url(raw)?;
+    let segments = path_segments(&url);
+    match segments.as_slice() {
+        [user, "status" | "statuses", ..] if is_valid_x_handle(user) => Some(format!("@{user}")),
+        _ => None,
+    }
+}
+
+/// Mendeteksi apakah media X (Twitter) kemungkinan besar berupa animated GIF / video loop pendek
+/// (di X, GIF disimpan sebagai MP4 pendek tanpa trek audio sama sekali).
+pub fn is_likely_x_animated_gif(
+    formats: &[FormatOption],
+    duration_seconds: Option<u64>,
+    raw_title: Option<&str>,
+) -> bool {
+    let has_gif_ext = formats
+        .iter()
+        .any(|f| f.extension.eq_ignore_ascii_case("gif"));
+    if has_gif_ext {
+        return true;
+    }
+
+    let video_formats: Vec<&FormatOption> = formats.iter().filter(|f| !f.is_audio_only).collect();
+    let has_any_audio = formats.iter().any(|f| f.has_audio || f.is_audio_only);
+    if !video_formats.is_empty() && !has_any_audio {
+        // GIF di X selalu tidak memiliki audio dan umumnya berdurasi pendek (<= 60 dtk atau None).
+        return duration_seconds.map(|d| d <= 60).unwrap_or(true);
+    }
+
+    let _ = raw_title;
+    false
+}
+
+/// Membersihkan judul status X/Twitter (memangkas wrapper `"User on X: \"...\""` & tautan ekor
+/// `https://t.co/...`) serta memberikan fallback rapi saat judul kosong atau hanya ID status.
+pub fn format_x_clean_title(
+    raw_title: Option<&str>,
+    description: Option<&str>,
+    uploader: Option<&str>,
+    content_id: Option<&str>,
+    is_gif: bool,
+) -> String {
+    let cleaned_id = content_id.map(str::trim).filter(|s| !s.is_empty());
+    let cleaned_uploader = uploader.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(title) = clean_x_text(raw_title, cleaned_id) {
+        return title;
+    }
+
+    if let Some(desc) = clean_x_text(description, cleaned_id) {
+        return desc;
+    }
+
+    let kind_label = if is_gif { "GIF X" } else { "Postingan X" };
+    match (cleaned_uploader, cleaned_id) {
+        (Some(user), Some(id)) => format!("{kind_label} {user} ({id})"),
+        (Some(user), None) => format!("{kind_label} {user}"),
+        (None, Some(id)) => format!("{kind_label} ({id})"),
+        (None, None) => format!("{kind_label} Publik"),
+    }
+}
+
+fn clean_x_text(raw: Option<&str>, content_id: Option<&str>) -> Option<String> {
+    let text = raw?;
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+
+    // Pangkas prefix standar yt-dlp: `<Nama> on X: "..."` atau `<Nama> on Twitter: "..."`
+    let unwrapped = strip_x_author_prefix(first_line)
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'');
+
+    // Hapus token tautan media pendek `https://t.co/...` di akhir teks.
+    let mut tokens: Vec<&str> = unwrapped.split_whitespace().collect();
+    while let Some(last) = tokens.last() {
+        let lower = last.to_ascii_lowercase();
+        if lower.starts_with("https://t.co/") || lower.starts_with("http://t.co/") {
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+
+    let cleaned = tokens.join(" ");
+    let trimmed = cleaned.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if GENERIC_X_TITLES.contains(&lower.as_str()) {
+        return None;
+    }
+
+    if let Some(id) = content_id {
+        if trimmed.eq_ignore_ascii_case(id)
+            || lower == format!("status {id}")
+            || lower == format!("tweet {id}")
+        {
+            return None;
+        }
+    }
+
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) && trimmed.len() >= MIN_STATUS_ID_LEN {
+        return None;
+    }
+
+    let truncated: String = trimmed.chars().take(MAX_X_TITLE_CHARS).collect();
+    let final_title = truncated.trim();
+    if final_title.is_empty() {
+        None
+    } else {
+        Some(final_title.to_string())
+    }
+}
+
+fn strip_x_author_prefix(line: &str) -> &str {
+    for marker in [" on X: ", " on Twitter: ", " - "] {
+        if marker == " - " {
+            continue;
+        }
+        if let Some((_, rest)) = line.split_once(marker) {
+            return rest;
+        }
+    }
+    line
+}
 
 const RESERVED_USER_SEGMENTS: [&str; 15] = [
     "compose",
@@ -238,5 +382,76 @@ mod tests {
         assert!(parse_x_url("https://x.com/rustlang/status/").is_none());
         assert!(parse_x_url("https://x.com/rustlang/status/1890123456789012345/likes").is_none());
         assert!(parse_x_url("https://x.com/rustlang/status/1890123456789012345/video/abc").is_none());
+    }
+
+    #[test]
+    fn x_title_cleaning_and_gif_detection_handle_blank_tco_and_silent_loops() {
+        assert_eq!(
+            extract_x_handle("https://x.com/rustlang/status/1890123456789012345").as_deref(),
+            Some("@rustlang")
+        );
+        assert_eq!(
+            extract_x_handle("https://x.com/i/status/1890123456789012345"),
+            None
+        );
+
+        // Strip wrapper "on X:" dan tautan media t.co di akhir
+        assert_eq!(
+            format_x_clean_title(
+                Some("Rust Lang on X: \"Rilis baru lebih cepat! https://t.co/abc123XYZ\""),
+                None,
+                Some("@rustlang"),
+                Some("1890123456789012345"),
+                false,
+            ),
+            "Rilis baru lebih cepat!"
+        );
+
+        // Jika status hanya berisi tautan t.co tanpa teks, fallback ke GIF X / Postingan X
+        assert_eq!(
+            format_x_clean_title(
+                Some("Rust Lang on X: \"https://t.co/onlymedia\""),
+                None,
+                Some("@rustlang"),
+                Some("1890123456789012345"),
+                true,
+            ),
+            "GIF X @rustlang (1890123456789012345)"
+        );
+
+        // Deteksi GIF diam (MP4 tanpa audio)
+        let silent_gif_formats = vec![FormatOption {
+            format_id: "mp4-gif".to_string(),
+            label: "480p MP4".to_string(),
+            extension: "mp4".to_string(),
+            resolution: Some("480p".to_string()),
+            fps: Some(25),
+            filesize_bytes: Some(420_000),
+            has_video: true,
+            has_audio: false,
+            is_audio_only: false,
+        }];
+        assert!(is_likely_x_animated_gif(
+            &silent_gif_formats,
+            Some(4),
+            None
+        ));
+
+        let regular_video_formats = vec![FormatOption {
+            format_id: "hls-720".to_string(),
+            label: "720p MP4".to_string(),
+            extension: "mp4".to_string(),
+            resolution: Some("720p".to_string()),
+            fps: Some(30),
+            filesize_bytes: Some(5_000_000),
+            has_video: true,
+            has_audio: true,
+            is_audio_only: false,
+        }];
+        assert!(!is_likely_x_animated_gif(
+            &regular_video_formats,
+            Some(12),
+            None
+        ));
     }
 }
