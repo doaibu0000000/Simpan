@@ -7,6 +7,8 @@ export interface AppShellProps {
   onSelectTab: (tab: AppTabId) => void;
   isDesktopRuntime: boolean;
   queueCount?: number;
+  /** Callback opsional untuk membuka modal ringkasan pintasan keyboard (`?`). */
+  onOpenShortcutsModal?: () => void;
   /** Slot header kanan (disiapkan untuk Theme Toggle di PR #06 dan aksi global lainnya). */
   headerActions?: ReactNode;
   /** Slot banner atas area konten (disiapkan untuk Dependency Doctor banner di PR #05). */
@@ -19,6 +21,7 @@ export function AppShell({
   onSelectTab,
   isDesktopRuntime,
   queueCount = 0,
+  onOpenShortcutsModal,
   headerActions,
   bannerSlot,
   children,
@@ -27,11 +30,16 @@ export function AppShell({
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-to-content-link">
+        Lewati ke konten utama
+      </a>
+
       <Sidebar
         activeTab={activeTab}
         onSelectTab={onSelectTab}
         isDesktopRuntime={isDesktopRuntime}
         queueCount={queueCount}
+        onOpenShortcutsModal={onOpenShortcutsModal}
       />
 
       <div className="shell-main">
@@ -62,7 +70,13 @@ export function AppShell({
           aria-labelledby={`nav-tab-${activeTab}`}
           className="shell-content"
         >
-          <div className="shell-content-inner">{children}</div>
+          <div
+            id="main-content"
+            tabIndex={-1}
+            className="shell-content-inner"
+          >
+            {children}
+          </div>
         </main>
       </div>
     </div>

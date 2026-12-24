@@ -6,6 +6,7 @@ import {
   DependencyDoctorBanner,
   DownloadView,
   HistoryView,
+  KeyboardShortcutsModal,
   PlatformMatrixModal,
   QueueView,
   SettingsView,
@@ -15,8 +16,11 @@ import {
 } from "./components";
 import { HelpCircleIcon } from "./components/Icons";
 import {
+  extractCandidateClipboardUrl,
+  getPrimaryModifierLabel,
   useClipboardWatcher,
   useDownloadEvents,
+  useKeyboardShortcuts,
   useTheme,
   useToast,
   type ToastAction,
@@ -96,14 +100,29 @@ function extractFilenameFromPath(path: string | null | undefined): string | null
   return segments[segments.length - 1] ?? null;
 }
 
+function hasMultipleClipboardLines(rawText: string): boolean {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
+  return lines.length >= 2;
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState<AppTabId>("download");
   const [queueBadgeCount, setQueueBadgeCount] = useState<number>(0);
   const [isPlatformGuideOpen, setIsPlatformGuideOpen] = useState(false);
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
   const [exampleUrlRequest, setExampleUrlRequest] = useState<{
     url: string;
     seq: number;
   } | null>(null);
+  const [batchPasteRequest, setBatchPasteRequest] = useState<{
+    rawText: string;
+    seq: number;
+  } | null>(null);
+  const [downloadFocusSeq, setDownloadFocusSeq] = useState(0);
+  const [historyFocusSeq, setHistoryFocusSeq] = useState(0);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(() =>
     isTauriRuntime() ? null : readPreviewAppSettings(),
   );
@@ -489,6 +508,109 @@ function AppContent() {
     [pushToast],
   );
 
+  const handleGlobalPasteShortcut = useCallback(async () => {
+    setActiveTab("download");
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.clipboard ||
+      typeof navigator.clipboard.readText !== "function"
+    ) {
+      setDownloadFocusSeq((prev) => prev + 1);
+      pushToast({
+        tone: "info",
+        title: "Kolom URL Difokuskan",
+        message: `Akses baca clipboard otomatis dibatasi. Tekan ${getPrimaryModifierLabel()}+V sekali lagi untuk menempel langsung.`,
+        durationMs: 3600,
+      });
+      return;
+    }
+
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        setDownloadFocusSeq((prev) => prev + 1);
+        pushToast({
+          tone: "info",
+          title: "Clipboard Masih Kosong",
+          message:
+            "Salin tautan video publik terlebih dahulu, lalu tekan tempel kembali.",
+          durationMs: 3200,
+        });
+        return;
+      }
+
+      if (hasMultipleClipboardLines(text)) {
+        setBatchPasteRequest((prev) => ({
+          rawText: text,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+        pushToast({
+          tone: "info",
+          title: "Daftar Tautan Batch Ditempel",
+          message:
+            "Beberapa tautan dari clipboard otomatis dimuat ke mode Batch (Multi-URL).",
+          durationMs: 3600,
+        });
+        return;
+      }
+
+      const candidate = extractCandidateClipboardUrl(text) ?? text;
+      setExampleUrlRequest((prev) => ({
+        url: candidate,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      pushToast({
+        tone: "info",
+        title: "Tautan Ditempel dari Clipboard",
+        message: "Tekan Enter untuk memeriksa metadata & pilihan kualitas.",
+        durationMs: 3200,
+      });
+    } catch {
+      setDownloadFocusSeq((prev) => prev + 1);
+      pushToast({
+        tone: "info",
+        title: "Kolom URL Difokuskan",
+        message: `Izin baca clipboard otomatis ditolak. Tekan ${getPrimaryModifierLabel()}+V sekali lagi untuk menempel langsung ke kolom URL.`,
+        durationMs: 3800,
+      });
+    }
+  }, [pushToast]);
+
+  const handleFocusPrimaryInputShortcut = useCallback(() => {
+    if (activeTab === "history") {
+      setHistoryFocusSeq((prev) => prev + 1);
+      return;
+    }
+
+    if (activeTab !== "download") {
+      setActiveTab("download");
+    }
+    setDownloadFocusSeq((prev) => prev + 1);
+  }, [activeTab]);
+
+  const handleToggleShortcutsModal = useCallback(() => {
+    setIsPlatformGuideOpen(false);
+    setIsShortcutsModalOpen((prev) => !prev);
+  }, []);
+
+  const handleGlobalEscape = useCallback(() => {
+    if (clipboardSuggestion) {
+      dismissClipboardSuggestion();
+    }
+  }, [clipboardSuggestion, dismissClipboardSuggestion]);
+
+  useKeyboardShortcuts({
+    isModalOpen: isPlatformGuideOpen || isShortcutsModalOpen,
+    onSelectTab: setActiveTab,
+    onGlobalPaste: () => {
+      void handleGlobalPasteShortcut();
+    },
+    onFocusPrimaryInput: handleFocusPrimaryInputShortcut,
+    onToggleShortcutsModal: handleToggleShortcutsModal,
+    onEscape: handleGlobalEscape,
+  });
+
   function renderActiveView() {
     switch (activeTab) {
       case "download":
@@ -496,6 +618,8 @@ function AppContent() {
           <DownloadView
             onOpenPlatformGuide={() => setIsPlatformGuideOpen(true)}
             exampleUrlRequest={exampleUrlRequest}
+            batchPasteRequest={batchPasteRequest}
+            focusInputSeq={downloadFocusSeq}
             preferredDownloadDir={appSettings?.defaultDownloadDir ?? null}
           />
         );
@@ -508,6 +632,7 @@ function AppContent() {
           <HistoryView
             onRedownloadUrl={handleRedownloadFromHistory}
             onNavigateToDownload={() => setActiveTab("download")}
+            focusSearchSeq={historyFocusSeq}
           />
         );
       case "settings":
@@ -529,6 +654,7 @@ function AppContent() {
         onSelectTab={setActiveTab}
         isDesktopRuntime={isDesktopRuntime}
         queueCount={queueBadgeCount}
+        onOpenShortcutsModal={() => setIsShortcutsModalOpen(true)}
         headerActions={
           <div className="header-actions-group">
             <ClipboardWatcherToggle
@@ -587,6 +713,11 @@ function AppContent() {
         open={isPlatformGuideOpen}
         onClose={() => setIsPlatformGuideOpen(false)}
         onTryExampleUrl={handleTryExampleUrl}
+      />
+
+      <KeyboardShortcutsModal
+        open={isShortcutsModalOpen}
+        onClose={() => setIsShortcutsModalOpen(false)}
       />
     </>
   );

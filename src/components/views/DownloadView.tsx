@@ -420,6 +420,10 @@ export interface DownloadViewProps {
   onOpenPlatformGuide?: () => void;
   /** Permintaan eksternal untuk memasukkan contoh URL ke input tautan tunggal. */
   exampleUrlRequest?: { url: string; seq: number } | null;
+  /** Permintaan eksternal untuk menempel teks multi-baris langsung ke mode Batch. */
+  batchPasteRequest?: { rawText: string; seq: number } | null;
+  /** Penanda urutan untuk memfokuskan input URL aktif melalui pintasan keyboard. */
+  focusInputSeq?: number;
   /** Folder unduhan default dari pengaturan lokal (`settings.json`). */
   preferredDownloadDir?: string | null;
 }
@@ -427,6 +431,8 @@ export interface DownloadViewProps {
 export function DownloadView({
   onOpenPlatformGuide,
   exampleUrlRequest = null,
+  batchPasteRequest = null,
+  focusInputSeq = 0,
   preferredDownloadDir = null,
 }: DownloadViewProps = {}) {
   const isDesktopRuntime = isTauriRuntime();
@@ -496,6 +502,8 @@ export function DownloadView({
   const localRetrySpecsRef = useRef<Map<string, DownloadRetrySpec>>(new Map());
   const earlyEventsRef = useRef<Map<string, BufferedDownloadEvents>>(new Map());
   const hasManualDirRef = useRef<boolean>(false);
+  const lastBatchPasteSeqRef = useRef<number | null>(null);
+  const lastFocusSeqRef = useRef<number>(focusInputSeq);
 
   useEffect(() => {
     if (hasManualDirRef.current) {
@@ -563,6 +571,40 @@ export function DownloadView({
     setInputMode("single");
     setBatchNotice(null);
   }, [exampleUrlRequest]);
+
+  useEffect(() => {
+    if (!batchPasteRequest) return;
+    if (batchPasteRequest.seq === lastBatchPasteSeqRef.current) return;
+    lastBatchPasteSeqRef.current = batchPasteRequest.seq;
+    setBatchRawText(batchPasteRequest.rawText);
+    setInputMode("batch");
+    inspectSeqRef.current += 1;
+    setIsInspecting(false);
+    setInspectedMedia(null);
+    setQualityPresets([]);
+    setInspectedCarouselItems([]);
+    setInspectedPlaylist(null);
+    setIsPlaylistSimulated(false);
+    setInspectError(null);
+    setDetectedPlatform(null);
+    setDetectedParsedUrl(null);
+    setBatchNotice(
+      "Terdeteksi beberapa tautan sekaligus dari clipboard — otomatis dialihkan ke mode Batch (Multi-URL).",
+    );
+    window.setTimeout(() => {
+      document.querySelector<HTMLTextAreaElement>(".batch-url-textarea")?.focus();
+    }, 0);
+  }, [batchPasteRequest]);
+
+  useEffect(() => {
+    if (focusInputSeq <= 0 || focusInputSeq === lastFocusSeqRef.current) {
+      return;
+    }
+    lastFocusSeqRef.current = focusInputSeq;
+    if (inputMode === "batch") {
+      document.querySelector<HTMLTextAreaElement>(".batch-url-textarea")?.focus();
+    }
+  }, [focusInputSeq, inputMode]);
 
   useEffect(() => {
     const timers = simTimersRef.current;
@@ -2226,6 +2268,7 @@ export function DownloadView({
             <SmartUrlInput
               isInspecting={isInspecting}
               externalUrlRequest={exampleUrlRequest}
+              focusRequestSeq={focusInputSeq}
               onDetectedPlatformChange={handleDetectedPlatformChange}
               onDetectedParsedChange={setDetectedParsedUrl}
               onInspectMedia={handleInspectMedia}
