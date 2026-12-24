@@ -766,4 +766,134 @@ mod tests {
             preferred.join(HISTORY_FILENAME)
         );
     }
+
+    #[test]
+    fn history_store_upserts_duplicate_id_and_normalizes_blank_fields() {
+        let guard = TempHistoryGuard::new("upsert_normalize");
+        let store = HistoryStore::load_from_path(guard.history_file());
+
+        // Blank id, blank title, timestamp 0 -> auto-id, filename fallback, timestamp terisi
+        let from_filename = store
+            .record(sample_entry(
+                "   ",
+                Platform::Pinterest,
+                "   ",
+                Some("  Desainer  "),
+                "  https://pin.it/6AbCdEf99  ",
+                Some("  /downloads/inspirasi-ui.mp4  "),
+                0,
+            ))
+            .expect("record normalized entry with filename fallback");
+        assert!(from_filename.id.starts_with("hist-"));
+        assert!(from_filename.downloaded_at_epoch_ms > 0);
+        assert_eq!(from_filename.title, "inspirasi-ui.mp4");
+        assert_eq!(from_filename.uploader.as_deref(), Some("Desainer"));
+        assert_eq!(from_filename.url, "https://pin.it/6AbCdEf99");
+
+        // Blank title tanpa output_path -> fallback ke URL
+        let from_url = store
+            .record(sample_entry(
+                "same-id",
+                Platform::X,
+                "",
+                Some("   "),
+                "https://x.com/rustlang/status/1890123456789012345",
+                None,
+                1_700_000_100_000,
+            ))
+            .expect("record entry with url fallback");
+        assert_eq!(from_url.title, "https://x.com/rustlang/status/1890123456789012345");
+        assert_eq!(from_url.uploader, None);
+
+        // Rekam ulang dengan ID sama -> menggantikan tanpa membuat duplikat
+        let updated = store
+            .record(sample_entry(
+                "same-id",
+                Platform::X,
+                "Klip X Diperbarui",
+                Some("@rustlang"),
+                "https://x.com/rustlang/status/1890123456789012345",
+                Some("/downloads/klip-x.mp4"),
+                1_700_000_200_000,
+            ))
+            .expect("upsert existing entry id");
+        assert_eq!(updated.title, "Klip X Diperbarui");
+        assert_eq!(store.len(), 2);
+
+        // Query mendukung nama tampilan platform & limit = Some(0) tetap menjaga filtered_count
+        let by_platform_label = store.query(Some(HistoryFilter {
+            query: Some("x (twitter)".to_string()),
+            platform: None,
+            limit: None,
+        }));
+        assert_eq!(by_platform_label.filtered_count, 1);
+        assert_eq!(by_platform_label.entries[0].id, "same-id");
+
+        let zero_limit = store.query(Some(HistoryFilter {
+            query: None,
+            platform: None,
+            limit: Some(0),
+        }));
+        assert_eq!(zero_limit.total_count, 2);
+        assert_eq!(zero_limit.filtered_count, 2);
+        assert!(zero_limit.entries.is_empty());
+    }
+
+    #[test]
+    fn from_completed_task_handles_blank_title_and_downloaded_bytes_fallback() {
+        let base_task = DownloadTask {
+            id: "task-fallback-1".to_string(),
+            request: DownloadRequest {
+                url: "https://www.threads.net/@simpan/post/C9AbCdEfGhI".to_string(),
+                platform: Platform::Threads,
+                output_dir: "/downloads".to_string(),
+                preset: DownloadQualityPreset::Best,
+                embed_subtitles: false,
+                subtitle_lang: None,
+            },
+            title: Some("   ".to_string()),
+            thumbnail_url: Some("   ".to_string()),
+            status: DownloadStatus::Completed,
+            progress: Some(DownloadProgress {
+                task_id: "task-fallback-1".to_string(),
+                percent: 100.0,
+                downloaded_bytes: 8192,
+                total_bytes: None,
+                speed_bytes_per_sec: None,
+                eta_seconds: Some(0),
+            }),
+            output_path: Some("/downloads/threads-klip.mp4".to_string()),
+            error_message: None,
+            created_at_epoch_ms: 1_700_000_000_000,
+            updated_at_epoch_ms: 1_700_000_001_000,
+        };
+
+        // Title kosong -> fallback ke nama file dari task.output_path; filesize -> downloaded_bytes
+        let entry_from_task_path = HistoryEntry::from_completed_task(&base_task, None);
+        assert_eq!(entry_from_task_path.title, "threads-klip.mp4");
+        assert_eq!(entry_from_task_path.thumbnail_url, None);
+        assert_eq!(entry_from_task_path.filesize_bytes, Some(8192));
+
+        // Tanpa title, tanpa output_path, dan downloaded_bytes = 0 -> fallback judul ke URL & filesize None
+        let bare_task = DownloadTask {
+            title: None,
+            output_path: None,
+            progress: Some(DownloadProgress {
+                task_id: "task-fallback-1".to_string(),
+                percent: 100.0,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                speed_bytes_per_sec: None,
+                eta_seconds: Some(0),
+            }),
+            ..base_task
+        };
+        let entry_bare = HistoryEntry::from_completed_task(&bare_task, Some("   "));
+        assert_eq!(
+            entry_bare.title,
+            "https://www.threads.net/@simpan/post/C9AbCdEfGhI"
+        );
+        assert_eq!(entry_bare.output_path, None);
+        assert_eq!(entry_bare.filesize_bytes, None);
+    }
 }
