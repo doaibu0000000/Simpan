@@ -29,7 +29,7 @@ const MAX_CLIPBOARD_SCAN_LENGTH = 2048;
 const INVISIBLE_UNICODE_RE = /[\u200B-\u200F\u2060\uFEFF]/g;
 const LEADING_SHARE_PREFIX_RE = /^(?:url|link|tautan)\s*:\s*/i;
 const LEADING_WRAPPER_RE = /^[<([{"'«“]+/;
-const TRAILING_PUNCTUATION_RE = /[.,;!?)\]}'"»”]+$/;
+const TRAILING_PUNCTUATION_RE = /[.,;!?)\]}'"»”>]+$/;
 const INLINE_URL_RE = /https?:\/\/[^\s<>"'`]+/i;
 
 /**
