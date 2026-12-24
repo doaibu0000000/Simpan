@@ -3,7 +3,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::commands::download::{build_options_from_payload, StartDownloadPayload};
+use crate::commands::download::{
+    apply_network_settings_to_options, build_options_from_payload, StartDownloadPayload,
+};
 use crate::core::dependencies::{find_binary_in_path, FFMPEG_BINARY};
 use crate::core::engine::audio::{ensure_ffmpeg_for_audio, is_audio_preset, AudioQuality};
 use crate::core::engine::runner::{
@@ -19,6 +21,7 @@ use crate::core::queue::{
     DownloadQueueManager, EnqueueTaskSpec, QueueEventSink, QueueSnapshot, EVENT_QUEUE_UPDATED,
 };
 use crate::core::storage::history::{HistoryEntry, HistoryStore};
+use crate::core::storage::settings::{AppSettings, SettingsStore};
 
 /// Respons terstruktur dari command IPC `enqueue_download`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -212,15 +215,27 @@ pub fn resolve_platform_for_payload(payload: &StartDownloadPayload) -> Platform 
         .unwrap_or(Platform::YouTube)
 }
 
-/// Menyiapkan `EnqueueTaskSpec` dari payload IPC, termasuk cek ketersediaan FFmpeg
-/// untuk preset audio MP3/M4A dan resolusi kolisi nama file.
+/// Menyiapkan `EnqueueTaskSpec` dari payload IPC tanpa override `AppSettings`.
 pub fn prepare_enqueue_spec(payload: &StartDownloadPayload) -> Result<EnqueueTaskSpec, EngineError> {
+    prepare_enqueue_spec_with_settings(payload, None)
+}
+
+/// Menyiapkan `EnqueueTaskSpec` dari payload IPC, termasuk cek ketersediaan FFmpeg
+/// untuk preset audio MP3/M4A, resolusi kolisi nama file, dan penerapan opsi jaringan
+/// (`download_rate_limit` & `proxy_url`) dari `AppSettings` bila tersedia.
+pub fn prepare_enqueue_spec_with_settings(
+    payload: &StartDownloadPayload,
+    settings: Option<&AppSettings>,
+) -> Result<EnqueueTaskSpec, EngineError> {
     let ffmpeg_location = find_binary_in_path(FFMPEG_BINARY);
     if is_audio_preset(&payload.preset) {
         ensure_ffmpeg_for_audio(ffmpeg_location.is_some())?;
     }
 
-    let options = build_options_from_payload(payload, ffmpeg_location);
+    let mut options = build_options_from_payload(payload, ffmpeg_location);
+    if let Some(saved) = settings {
+        apply_network_settings_to_options(&mut options, saved);
+    }
     let platform = resolve_platform_for_payload(payload);
     let title = payload
         .title
@@ -254,7 +269,8 @@ pub async fn enqueue_download(
     payload: StartDownloadPayload,
 ) -> EnqueueDownloadResponse {
     let queue = app.state::<DownloadQueueManager>();
-    let spec = match prepare_enqueue_spec(&payload) {
+    let saved_settings = app.try_state::<SettingsStore>().map(|s| s.get());
+    let spec = match prepare_enqueue_spec_with_settings(&payload, saved_settings.as_ref()) {
         Ok(spec) => spec,
         Err(err) => {
             return EnqueueDownloadResponse {
@@ -442,11 +458,13 @@ pub async fn enqueue_batch_downloads(
     }
 
     let sink = Arc::new(TauriQueueSink::new(app.clone()));
+    let saved_settings = app.try_state::<SettingsStore>().map(|s| s.get());
     let mut enqueued = Vec::with_capacity(items.len());
 
     for (line_number, item_payload) in items {
         let url_for_error = item_payload.url.clone();
-        match prepare_enqueue_spec(&item_payload).and_then(|spec| queue.enqueue(spec, sink.clone()))
+        match prepare_enqueue_spec_with_settings(&item_payload, saved_settings.as_ref())
+            .and_then(|spec| queue.enqueue(spec, sink.clone()))
         {
             Ok(task) => enqueued.push(task),
             Err(err) => failures.push(BatchEnqueueFailure {
@@ -782,5 +800,40 @@ mod tests {
         assert_eq!(store.len(), 1);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn prepare_enqueue_spec_with_settings_applies_rate_limit_and_proxy_url() {
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: "/tmp/simpan-downloads".to_string(),
+            preset: DownloadQualityPreset::P720,
+            platform: Some(Platform::YouTube),
+            title: Some("Demo Network Settings".to_string()),
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: false,
+            subtitle_mode: None,
+            subtitle_lang: None,
+            include_auto_subtitles: false,
+            embed_metadata: None,
+            embed_thumbnail: None,
+            playlist_items: None,
+        };
+
+        let settings = AppSettings {
+            download_rate_limit: Some("2M".to_string()),
+            proxy_url: Some("http://127.0.0.1:8080".to_string()),
+            ..AppSettings::default()
+        };
+
+        let spec = prepare_enqueue_spec_with_settings(&payload, Some(&settings))
+            .expect("prepare spec with saved network settings");
+        assert_eq!(spec.options.rate_limit.as_deref(), Some("2M"));
+        assert_eq!(
+            spec.options.proxy_url.as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
     }
 }

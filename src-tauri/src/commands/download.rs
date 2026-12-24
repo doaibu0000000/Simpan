@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::commands::queue::{prepare_enqueue_spec, TauriQueueSink};
+use crate::commands::queue::{prepare_enqueue_spec_with_settings, TauriQueueSink};
 use crate::core::engine::audio::{is_audio_preset, AudioQuality};
 use crate::core::engine::download::DownloadCommandOptions;
 use crate::core::filesystem::{expected_extension_for_preset, resolve_unique_filename_stem};
@@ -12,6 +12,7 @@ use crate::core::models::{
     DownloadQualityPreset, DownloadStatus, Platform, SubtitleDownloadMode,
 };
 use crate::core::queue::DownloadQueueManager;
+use crate::core::storage::settings::{AppSettings, SettingsStore};
 
 /// Payload IPC untuk memulai atau memasukkan satu unduhan ke antrean async Rust.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +109,22 @@ pub fn build_options_from_payload(
         embed_thumbnail: payload.embed_thumbnail.unwrap_or(is_audio),
         allow_playlist: has_playlist_items,
         playlist_items: payload.playlist_items.clone(),
+        rate_limit: None,
+        proxy_url: None,
+    }
+}
+
+/// Menerapkan konfigurasi jaringan lanjutan (`download_rate_limit` dan `proxy_url`)
+/// dari `AppSettings` tersimpan ke `DownloadCommandOptions` bila belum terisi.
+pub fn apply_network_settings_to_options(
+    options: &mut DownloadCommandOptions,
+    settings: &AppSettings,
+) {
+    if options.rate_limit.is_none() {
+        options.rate_limit = settings.download_rate_limit.clone();
+    }
+    if options.proxy_url.is_none() {
+        options.proxy_url = settings.proxy_url.clone();
     }
 }
 
@@ -120,7 +137,8 @@ pub async fn start_download(
     payload: StartDownloadPayload,
 ) -> StartDownloadResponse {
     let queue = app.state::<DownloadQueueManager>();
-    let spec = match prepare_enqueue_spec(&payload) {
+    let saved_settings = app.try_state::<SettingsStore>().map(|s| s.get());
+    let spec = match prepare_enqueue_spec_with_settings(&payload, saved_settings.as_ref()) {
         Ok(spec) => spec,
         Err(err) => {
             return StartDownloadResponse {
@@ -400,5 +418,53 @@ mod tests {
         assert!(args.contains(&"--playlist-items".to_string()));
         assert!(args.contains(&"1,3".to_string()));
         assert!(!args.contains(&"--no-playlist".to_string()));
+    }
+
+    #[test]
+    fn apply_network_settings_to_options_fills_missing_fields_and_preserves_explicit_overrides() {
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::P720,
+            platform: Some(Platform::YouTube),
+            title: None,
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: false,
+            subtitle_mode: None,
+            subtitle_lang: None,
+            include_auto_subtitles: false,
+            embed_metadata: None,
+            embed_thumbnail: None,
+            playlist_items: None,
+        };
+
+        let settings = AppSettings {
+            download_rate_limit: Some("2M".to_string()),
+            proxy_url: Some("socks5://127.0.0.1:1080".to_string()),
+            ..AppSettings::default()
+        };
+
+        let mut opts = build_options_from_payload(&payload, None);
+        apply_network_settings_to_options(&mut opts, &settings);
+        assert_eq!(opts.rate_limit.as_deref(), Some("2M"));
+        assert_eq!(opts.proxy_url.as_deref(), Some("socks5://127.0.0.1:1080"));
+
+        let args = build_download_args(&opts).expect("build args with applied network settings");
+        let rate_idx = args.iter().position(|a| a == "--limit-rate").expect("--limit-rate");
+        let proxy_idx = args.iter().position(|a| a == "--proxy").expect("--proxy");
+        let sep_idx = args.iter().position(|a| a == "--").expect("--");
+        assert_eq!(args.get(rate_idx + 1).map(String::as_str), Some("2M"));
+        assert_eq!(args.get(proxy_idx + 1).map(String::as_str), Some("socks5://127.0.0.1:1080"));
+        assert!(rate_idx < sep_idx && proxy_idx < sep_idx);
+
+        // Nilai eksplisit yang sudah ada di options tidak boleh tertimpa oleh settings
+        let mut overridden = build_options_from_payload(&payload, None);
+        overridden.rate_limit = Some("500K".to_string());
+        overridden.proxy_url = Some("http://127.0.0.1:8080".to_string());
+        apply_network_settings_to_options(&mut overridden, &settings);
+        assert_eq!(overridden.rate_limit.as_deref(), Some("500K"));
+        assert_eq!(overridden.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
     }
 }

@@ -12,6 +12,7 @@ use crate::core::platform::tiktok::{
     TIKTOK_SOUND_OUTPUT_TEMPLATE, TIKTOK_VIDEO_OUTPUT_TEMPLATE, TIKTOK_VIDEO_SORT_SPEC,
 };
 use crate::core::platform::detect_platform_url;
+use crate::core::storage::settings::{validate_proxy_url, validate_rate_limit};
 
 /// Prefiks baris progress terstruktur yang dipancarkan `yt-dlp` (diparsing oleh PR #20).
 pub const PROGRESS_PREFIX: &str = "SIMPAN_PROGRESS|";
@@ -56,6 +57,10 @@ pub struct DownloadCommandOptions {
     pub embed_thumbnail: bool,
     pub allow_playlist: bool,
     pub playlist_items: Option<String>,
+    /// Batas kecepatan unduhan opsional `yt-dlp --limit-rate` (mis. `"2M"`, `"500K"`).
+    pub rate_limit: Option<String>,
+    /// URL proxy opsional `yt-dlp --proxy` (`http://`, `https://`, `socks4://`, `socks5://`, `socks5h://`).
+    pub proxy_url: Option<String>,
 }
 
 impl DownloadCommandOptions {
@@ -93,6 +98,8 @@ impl From<&DownloadRequest> for DownloadCommandOptions {
             embed_thumbnail: is_audio,
             allow_playlist: false,
             playlist_items: None,
+            rate_limit: None,
+            proxy_url: None,
         }
     }
 }
@@ -343,6 +350,30 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         }
     }
 
+    if let Some(raw_rate) = options
+        .rate_limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let valid_rate = validate_rate_limit(raw_rate)
+            .map_err(|message| EngineError::InvalidOrUnsupportedUrl { message })?;
+        args.push("--limit-rate".to_string());
+        args.push(valid_rate);
+    }
+
+    if let Some(raw_proxy) = options
+        .proxy_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let valid_proxy = validate_proxy_url(raw_proxy)
+            .map_err(|message| EngineError::InvalidOrUnsupportedUrl { message })?;
+        args.push("--proxy".to_string());
+        args.push(valid_proxy);
+    }
+
     let audio_mode = audio_options_for_preset(
         &options.preset,
         options.audio_quality,
@@ -527,6 +558,8 @@ mod tests {
             embed_thumbnail: false,
             allow_playlist: false,
             playlist_items: None,
+            rate_limit: None,
+            proxy_url: None,
         }
     }
 
@@ -937,5 +970,47 @@ mod tests {
         assert!(fb_m4a_args.contains(&"--audio-format".to_string()));
         assert!(fb_m4a_args.contains(&"m4a".to_string()));
         assert!(!fb_m4a_args.contains(&"bv*+ba/b/bv*".to_string()));
+    }
+
+    #[test]
+    fn build_download_args_includes_validated_limit_rate_and_proxy_and_rejects_unsafe_values() {
+        let mut opts = base_options(DownloadQualityPreset::P1080);
+        opts.rate_limit = Some("2.5m".to_string());
+        opts.proxy_url = Some("socks5://127.0.0.1:1080".to_string());
+
+        let args = build_download_args(&opts).expect("build args with rate limit and proxy");
+        let rate_pos = args
+            .iter()
+            .position(|a| a == "--limit-rate")
+            .expect("--limit-rate flag");
+        assert_eq!(args.get(rate_pos + 1).map(String::as_str), Some("2.5M"));
+
+        let proxy_pos = args
+            .iter()
+            .position(|a| a == "--proxy")
+            .expect("--proxy flag");
+        assert_eq!(
+            args.get(proxy_pos + 1).map(String::as_str),
+            Some("socks5://127.0.0.1:1080")
+        );
+
+        let sep_pos = args.iter().position(|a| a == "--").expect("-- separator");
+        assert!(rate_pos < sep_pos);
+        assert!(proxy_pos < sep_pos);
+
+        // Input flag injection atau skema proxy ilegal harus ditolak
+        let mut bad_rate = base_options(DownloadQualityPreset::Best);
+        bad_rate.rate_limit = Some("--exec=calc".to_string());
+        assert!(matches!(
+            build_download_args(&bad_rate),
+            Err(EngineError::InvalidOrUnsupportedUrl { .. })
+        ));
+
+        let mut bad_proxy = base_options(DownloadQualityPreset::Best);
+        bad_proxy.proxy_url = Some("file:///etc/passwd".to_string());
+        assert!(matches!(
+            build_download_args(&bad_proxy),
+            Err(EngineError::InvalidOrUnsupportedUrl { .. })
+        ));
     }
 }
