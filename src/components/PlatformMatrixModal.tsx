@@ -264,6 +264,7 @@ export function PlatformMatrixModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const skipFocusRestoreRef = useRef<boolean>(false);
 
   const visibleEntries = useMemo(() => {
     if (activeFilter === "all") return PLATFORM_MATRIX_ENTRIES;
@@ -271,8 +272,13 @@ export function PlatformMatrixModal({
   }, [activeFilter]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setActiveFilter("all");
+      setCopiedId(null);
+      return;
+    }
 
+    skipFocusRestoreRef.current = false;
     const previouslyFocused =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -321,7 +327,9 @@ export function PlatformMatrixModal({
       window.clearTimeout(focusTimer);
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
-      previouslyFocused?.focus();
+      if (!skipFocusRestoreRef.current) {
+        previouslyFocused?.focus();
+      }
     };
   }, [open, onClose]);
 
@@ -378,6 +386,7 @@ export function PlatformMatrixModal({
 
   function handleTryExample(example: PlatformUrlExample) {
     if (!onTryExampleUrl) return;
+    skipFocusRestoreRef.current = true;
     onTryExampleUrl(example.url);
   }
 
