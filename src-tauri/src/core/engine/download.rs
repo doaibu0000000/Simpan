@@ -420,6 +420,24 @@ fn append_video_format_args(
         }
     }
 
+    // Facebook, X (Twitter), dan Pinterest sering menyediakan GIF animasi / klip pendek
+    // tanpa trek audio (`acodec=none`). Tambahkan fallback `/bv*` agar `yt-dlp` tetap
+    // berhasil mengunduh video-only/GIF tanpa error format tidak tersedia.
+    if matches!(
+        platform,
+        Platform::Facebook | Platform::X | Platform::Pinterest
+    ) {
+        if let Some(short_selector) = build_short_clip_or_gif_format_selector(preset) {
+            args.extend([
+                "-f".to_string(),
+                short_selector,
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+            ]);
+            return Ok(());
+        }
+    }
+
     match preset {
         DownloadQualityPreset::Best => {
             args.extend([
@@ -466,6 +484,26 @@ fn append_video_format_args(
     }
 
     Ok(())
+}
+
+/// Merakit selector format `yt-dlp` yang aman untuk video pendek & GIF tanpa audio
+/// di Facebook, X (Twitter), dan Pinterest (termasuk fallback `/bv*` ketika tidak ada trek audio).
+pub fn build_short_clip_or_gif_format_selector(preset: &DownloadQualityPreset) -> Option<String> {
+    match preset {
+        DownloadQualityPreset::Best => Some("bv*+ba/b/bv*".to_string()),
+        DownloadQualityPreset::P1080 => Some(
+            "bv*[height<=1080]+ba/b[height<=1080]/bv*[height<=1080]/b/bv*".to_string(),
+        ),
+        DownloadQualityPreset::P720 => {
+            Some("bv*[height<=720]+ba/b[height<=720]/bv*[height<=720]/b/bv*".to_string())
+        }
+        DownloadQualityPreset::P480 => {
+            Some("bv*[height<=480]+ba/b[height<=480]/bv*[height<=480]/b/bv*".to_string())
+        }
+        DownloadQualityPreset::AudioMp3
+        | DownloadQualityPreset::AudioM4a
+        | DownloadQualityPreset::Custom(_) => None,
+    }
 }
 
 #[cfg(test)]
@@ -845,5 +883,59 @@ mod tests {
             build_download_args(&unsafe_opts),
             Err(EngineError::InvalidOrUnsupportedUrl { .. })
         ));
+    }
+
+    #[test]
+    fn build_download_args_uses_silent_gif_safe_fallback_for_fb_x_and_pinterest() {
+        let mut x_opts = base_options(DownloadQualityPreset::Best);
+        x_opts.url = "https://x.com/rustlang/status/1890123456789012345".to_string();
+        let x_args = build_download_args(&x_opts).expect("build X GIF/video args");
+        assert!(x_args.contains(&"bv*+ba/b/bv*".to_string()));
+
+        let mut pin_opts = base_options(DownloadQualityPreset::P720);
+        pin_opts.url = "https://www.pinterest.com/pin/1234567890123456/".to_string();
+        let pin_args = build_download_args(&pin_opts).expect("build Pinterest 720p args");
+        assert!(pin_args.contains(
+            &"bv*[height<=720]+ba/b[height<=720]/bv*[height<=720]/b/bv*".to_string()
+        ));
+
+        let mut fb_opts = base_options(DownloadQualityPreset::P1080);
+        fb_opts.url = "https://www.facebook.com/reel/987654321098765".to_string();
+        let fb_args = build_download_args(&fb_opts).expect("build Facebook reel args");
+        assert!(fb_args.contains(
+            &"bv*[height<=1080]+ba/b[height<=1080]/bv*[height<=1080]/b/bv*".to_string()
+        ));
+
+        assert!(build_short_clip_or_gif_format_selector(&DownloadQualityPreset::AudioMp3).is_none());
+        assert!(build_short_clip_or_gif_format_selector(&DownloadQualityPreset::Custom(
+            "http-720".to_string()
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn build_short_clip_or_gif_format_selector_covers_p480_and_audio_m4a() {
+        assert_eq!(
+            build_short_clip_or_gif_format_selector(&DownloadQualityPreset::P480).as_deref(),
+            Some("bv*[height<=480]+ba/b[height<=480]/bv*[height<=480]/b/bv*")
+        );
+        assert!(
+            build_short_clip_or_gif_format_selector(&DownloadQualityPreset::AudioM4a).is_none()
+        );
+
+        let mut x_480_opts = base_options(DownloadQualityPreset::P480);
+        x_480_opts.url = "https://x.com/rustlang/status/1890123456789012345".to_string();
+        let x_480_args = build_download_args(&x_480_opts).expect("build X 480p args");
+        assert!(x_480_args.contains(
+            &"bv*[height<=480]+ba/b[height<=480]/bv*[height<=480]/b/bv*".to_string()
+        ));
+
+        let mut fb_m4a_opts = base_options(DownloadQualityPreset::AudioM4a);
+        fb_m4a_opts.url = "https://www.facebook.com/reel/987654321098765".to_string();
+        let fb_m4a_args = build_download_args(&fb_m4a_opts).expect("build Facebook M4A args");
+        assert!(fb_m4a_args.contains(&"-x".to_string()));
+        assert!(fb_m4a_args.contains(&"--audio-format".to_string()));
+        assert!(fb_m4a_args.contains(&"m4a".to_string()));
+        assert!(!fb_m4a_args.contains(&"bv*+ba/b/bv*".to_string()));
     }
 }

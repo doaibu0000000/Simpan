@@ -216,13 +216,22 @@ function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
   };
 
   const isTikTok = parsed.platform === "tiktok";
+  const isPinterest = parsed.platform === "pinterest";
+  const isX = parsed.platform === "x";
+  const isFacebook = parsed.platform === "facebook";
   const presets: QualityPresetOption[] = [
     {
       preset: { type: "best" },
       label: isTikTok ? "Terbaik Vertikal (1080p)" : "Kualitas Terbaik (1080p)",
       description: isTikTok
         ? "Video vertikal TikTok kualitas tertinggi (MP4 H.264)"
-        : "Otomatis memilih video & audio kualitas tertinggi",
+        : isPinterest
+          ? "Video Pin publik kualitas tertinggi (MP4 H.264)"
+          : isX
+            ? "Video publik X (Twitter) kualitas tertinggi (MP4)"
+            : isFacebook
+              ? "Video / Reel publik Facebook kualitas tertinggi (MP4)"
+              : "Otomatis memilih video & audio kualitas tertinggi",
       resolution: "1080p",
       extension: "mp4",
       isAudioOnly: false,

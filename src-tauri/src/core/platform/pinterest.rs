@@ -5,6 +5,134 @@ const MIN_PIN_ID_LEN: usize = 5;
 const MAX_PIN_ID_LEN: usize = 32;
 const MIN_SHORT_CODE_LEN: usize = 4;
 const MAX_SHORT_CODE_LEN: usize = 32;
+const MAX_PINTEREST_TITLE_CHARS: usize = 90;
+
+const GENERIC_PINTEREST_TITLES: [&str; 8] = [
+    "pinterest",
+    "pin",
+    "video pin",
+    "idea pin",
+    "pinterest video",
+    "pinterest pin",
+    "gif",
+    "video",
+];
+
+/// Mengekstrak judul terbaca dari slug URL Pinterest modern (`/pin/minimalist-desk-setup--12345/`).
+pub fn extract_pinterest_slug_title(raw: &str) -> Option<String> {
+    let url = parse_http_url(raw)?;
+    let segments = path_segments(&url);
+    let ["pin", pin_segment, ..] = segments.as_slice() else {
+        return None;
+    };
+
+    let (slug, trailing_id) = pin_segment.rsplit_once("--")?;
+    if !is_valid_numeric_pin_id(trailing_id) {
+        return None;
+    }
+
+    let words: Vec<String> = slug
+        .split(['-', '_'])
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect();
+
+    if words.is_empty() {
+        return None;
+    }
+
+    let joined = words.join(" ");
+    let truncated: String = joined.chars().take(MAX_PINTEREST_TITLE_CHARS).collect();
+    Some(truncated.trim().to_string())
+}
+
+/// Membersihkan judul Pin Pinterest dengan fallback berurutan:
+/// 1. Judul asli non-generik dari `yt-dlp`.
+/// 2. Baris pertama deskripsi Pin (jika ada).
+/// 3. Judul hasil ekstrak slug URL asli (`/pin/<slug>--<id>/`).
+/// 4. Label rapi `Pin GIF Pinterest` / `Video Pin Pinterest` + uploader/ID.
+pub fn format_pinterest_clean_title(
+    raw_title: Option<&str>,
+    description: Option<&str>,
+    original_url: &str,
+    uploader: Option<&str>,
+    content_id: Option<&str>,
+    is_gif: bool,
+) -> String {
+    let cleaned_id = content_id.map(str::trim).filter(|s| !s.is_empty());
+    let cleaned_uploader = uploader.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(title) = pick_meaningful_pinterest_text(raw_title, cleaned_id) {
+        return title;
+    }
+
+    if let Some(desc) = pick_meaningful_pinterest_text(description, cleaned_id) {
+        return desc;
+    }
+
+    if let Some(slug_title) = extract_pinterest_slug_title(original_url) {
+        return slug_title;
+    }
+
+    let kind_label = if is_gif {
+        "Pin GIF Pinterest"
+    } else {
+        "Video Pin Pinterest"
+    };
+
+    match (cleaned_uploader, cleaned_id) {
+        (Some(user), Some(id)) => format!("{kind_label} {user} ({id})"),
+        (Some(user), None) => format!("{kind_label} {user}"),
+        (None, Some(id)) => format!("{kind_label} ({id})"),
+        (None, None) => kind_label.to_string(),
+    }
+}
+
+fn pick_meaningful_pinterest_text(raw: Option<&str>, content_id: Option<&str>) -> Option<String> {
+    let text = raw?;
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let collapsed = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if GENERIC_PINTEREST_TITLES.contains(&lower.as_str()) {
+        return None;
+    }
+
+    if let Some(id) = content_id {
+        if trimmed.eq_ignore_ascii_case(id)
+            || lower == format!("pin {id}")
+            || lower == format!("pin #{id}")
+        {
+            return None;
+        }
+    }
+
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) && trimmed.len() >= MIN_PIN_ID_LEN {
+        return None;
+    }
+
+    let truncated: String = trimmed.chars().take(MAX_PINTEREST_TITLE_CHARS).collect();
+    let final_title = truncated.trim();
+    if final_title.is_empty() {
+        None
+    } else {
+        Some(final_title.to_string())
+    }
+}
 
 const PINTEREST_MAIN_DOMAINS: [&str; 22] = [
     "pinterest.com",
@@ -218,5 +346,46 @@ mod tests {
         assert!(parse_pinterest_url("https://pin.it/a/b").is_none());
         assert!(parse_pinterest_url("https://notpinterest.com/pin/1234567890/").is_none());
         assert!(parse_pinterest_url("https://pinterest.com.evil.test/pin/1234567890/").is_none());
+    }
+
+    #[test]
+    fn pinterest_slug_and_title_fallbacks_handle_blank_generic_and_gif_pins() {
+        assert_eq!(
+            extract_pinterest_slug_title(
+                "https://www.pinterest.com/pin/minimalist-desk-setup--1234567890123456/"
+            )
+            .as_deref(),
+            Some("Minimalist Desk Setup")
+        );
+        assert_eq!(
+            extract_pinterest_slug_title("https://www.pinterest.com/pin/1234567890123456/"),
+            None
+        );
+
+        // Judul kosong/generik memanfaatkan slug URL jika deskripsi juga kosong.
+        assert_eq!(
+            format_pinterest_clean_title(
+                Some("Pinterest"),
+                None,
+                "https://www.pinterest.com/pin/minimalist-desk-setup--1234567890123456/",
+                None,
+                Some("1234567890123456"),
+                false,
+            ),
+            "Minimalist Desk Setup"
+        );
+
+        // Pin GIF tanpa judul, deskripsi, dan slug jatuh ke label Pin GIF Pinterest + ID.
+        assert_eq!(
+            format_pinterest_clean_title(
+                Some("   "),
+                Some("1234567890123456"),
+                "https://www.pinterest.com/pin/1234567890123456/",
+                Some("DesainStudio"),
+                Some("1234567890123456"),
+                true,
+            ),
+            "Pin GIF Pinterest DesainStudio (1234567890123456)"
+        );
     }
 }
