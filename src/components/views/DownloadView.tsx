@@ -6,6 +6,7 @@ import {
   enqueueBatchDownloads,
   fetchMediaInfo,
   fetchPlaylistInfo,
+  getAppSettings,
   getDefaultDownloadDir,
   isTauriRuntime,
   openDownloadedFile,
@@ -419,11 +420,14 @@ export interface DownloadViewProps {
   onOpenPlatformGuide?: () => void;
   /** Permintaan eksternal untuk memasukkan contoh URL ke input tautan tunggal. */
   exampleUrlRequest?: { url: string; seq: number } | null;
+  /** Folder unduhan default dari pengaturan lokal (`settings.json`). */
+  preferredDownloadDir?: string | null;
 }
 
 export function DownloadView({
   onOpenPlatformGuide,
   exampleUrlRequest = null,
+  preferredDownloadDir = null,
 }: DownloadViewProps = {}) {
   const isDesktopRuntime = isTauriRuntime();
   const { pushToast } = useToast();
@@ -491,9 +495,24 @@ export function DownloadView({
   const simSpecsRef = useRef<Map<string, DownloadRetrySpec>>(new Map());
   const localRetrySpecsRef = useRef<Map<string, DownloadRetrySpec>>(new Map());
   const earlyEventsRef = useRef<Map<string, BufferedDownloadEvents>>(new Map());
+  const hasManualDirRef = useRef<boolean>(false);
 
   useEffect(() => {
+    if (hasManualDirRef.current) {
+      return;
+    }
+
+    const trimmedPreferred = preferredDownloadDir?.trim() || null;
+
     if (!isDesktopRuntime) {
+      setOutputDir(trimmedPreferred ?? BROWSER_PREVIEW_DIR);
+      setIsLoadingDir(false);
+      return;
+    }
+
+    if (trimmedPreferred) {
+      setOutputDir(trimmedPreferred);
+      setDirError(null);
       setIsLoadingDir(false);
       return;
     }
@@ -501,8 +520,19 @@ export function DownloadView({
     let cancelled = false;
     async function loadDefaultDir() {
       try {
+        const settingsResp = await getAppSettings().catch(() => null);
+        const savedDir =
+          settingsResp?.settings.defaultDownloadDir?.trim() || null;
+        if (savedDir) {
+          if (!cancelled && !hasManualDirRef.current) {
+            setOutputDir(savedDir);
+            setDirError(null);
+          }
+          return;
+        }
+
         const defaultDir = await getDefaultDownloadDir();
-        if (!cancelled) {
+        if (!cancelled && !hasManualDirRef.current) {
           setOutputDir(defaultDir);
           setDirError(null);
         }
@@ -526,7 +556,7 @@ export function DownloadView({
     return () => {
       cancelled = true;
     };
-  }, [isDesktopRuntime]);
+  }, [isDesktopRuntime, preferredDownloadDir]);
 
   useEffect(() => {
     if (!exampleUrlRequest) return;
@@ -784,6 +814,7 @@ export function DownloadView({
 
       const validation = await validateDownloadDir(selected);
       if (validation.valid && validation.writable) {
+        hasManualDirRef.current = true;
         setOutputDir(validation.normalizedPath ?? selected);
         setDirError(null);
       } else {

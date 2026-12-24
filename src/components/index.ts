@@ -66,6 +66,10 @@ export {
   type QueueViewProps,
 } from "./views/QueueView";
 export {
+  SettingsView,
+  type SettingsViewProps,
+} from "./views/SettingsView";
+export {
   TabPlaceholderView,
   type TabPlaceholderViewProps,
 } from "./views/TabPlaceholderView";
