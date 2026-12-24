@@ -454,4 +454,43 @@ mod tests {
             None
         ));
     }
+
+    #[test]
+    fn format_x_clean_title_handles_twitter_wrapper_and_description_fallback() {
+        // Strip wrapper "on Twitter:" dan tautan t.co di akhir
+        assert_eq!(
+            format_x_clean_title(
+                Some("Simpan App on Twitter: \"Demo klip pendek hari ini! http://t.co/xyz789\""),
+                None,
+                Some("@simpan"),
+                Some("1890123456789012345"),
+                false,
+            ),
+            "Demo klip pendek hari ini!"
+        );
+
+        // Saat judul hanya generik "Twitter", gunakan fallback dari description
+        assert_eq!(
+            format_x_clean_title(
+                Some("Twitter"),
+                Some("Cuplikan rilis fitur antrean baru https://t.co/demoLink"),
+                Some("@simpan"),
+                Some("1890123456789012345"),
+                false,
+            ),
+            "Cuplikan rilis fitur antrean baru"
+        );
+
+        // Saat judul generik & deskripsi juga kosong/tautan saja, fallback ke Postingan X
+        assert_eq!(
+            format_x_clean_title(
+                Some("Twitter"),
+                Some("https://t.co/onlylink"),
+                None,
+                Some("1890123456789012345"),
+                false,
+            ),
+            "Postingan X (1890123456789012345)"
+        );
+    }
 }

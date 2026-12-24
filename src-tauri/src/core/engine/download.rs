@@ -912,4 +912,30 @@ mod tests {
         ))
         .is_none());
     }
+
+    #[test]
+    fn build_short_clip_or_gif_format_selector_covers_p480_and_audio_m4a() {
+        assert_eq!(
+            build_short_clip_or_gif_format_selector(&DownloadQualityPreset::P480).as_deref(),
+            Some("bv*[height<=480]+ba/b[height<=480]/bv*[height<=480]/b/bv*")
+        );
+        assert!(
+            build_short_clip_or_gif_format_selector(&DownloadQualityPreset::AudioM4a).is_none()
+        );
+
+        let mut x_480_opts = base_options(DownloadQualityPreset::P480);
+        x_480_opts.url = "https://x.com/rustlang/status/1890123456789012345".to_string();
+        let x_480_args = build_download_args(&x_480_opts).expect("build X 480p args");
+        assert!(x_480_args.contains(
+            &"bv*[height<=480]+ba/b[height<=480]/bv*[height<=480]/b/bv*".to_string()
+        ));
+
+        let mut fb_m4a_opts = base_options(DownloadQualityPreset::AudioM4a);
+        fb_m4a_opts.url = "https://www.facebook.com/reel/987654321098765".to_string();
+        let fb_m4a_args = build_download_args(&fb_m4a_opts).expect("build Facebook M4A args");
+        assert!(fb_m4a_args.contains(&"-x".to_string()));
+        assert!(fb_m4a_args.contains(&"--audio-format".to_string()));
+        assert!(fb_m4a_args.contains(&"m4a".to_string()));
+        assert!(!fb_m4a_args.contains(&"bv*+ba/b/bv*".to_string()));
+    }
 }
