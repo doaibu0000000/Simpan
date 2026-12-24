@@ -1,4 +1,11 @@
 export {
+  extractCandidateClipboardUrl,
+  useClipboardWatcher,
+  type ClipboardPermissionState,
+  type ClipboardSuggestion,
+  type UseClipboardWatcherOptions,
+} from "./useClipboardWatcher";
+export {
   useDownloadEvents,
   type UseDownloadEventsOptions,
 } from "./useDownloadEvents";
