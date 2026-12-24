@@ -909,4 +909,63 @@ mod tests {
         assert!(!res_missing.ok);
         assert_eq!(res_missing.outcome, YtDlpUpdateOutcome::NotInstalled);
     }
+
+    #[test]
+    fn classify_update_output_handles_failed_network_error_and_truncates_long_raw_output() {
+        let (ok_empty, outcome_empty, msg_empty) = classify_update_output(
+            false,
+            "",
+            Some("2026.07.01"),
+            Some("2026.07.01"),
+            "yt-dlp -U",
+        );
+        assert!(!ok_empty);
+        assert_eq!(outcome_empty, YtDlpUpdateOutcome::Failed);
+        assert!(msg_empty.contains("yt-dlp -U"));
+
+        let (ok_net, outcome_net, msg_net) = classify_update_output(
+            false,
+            "ERROR: Unable to connect to GitHub API: network unreachable",
+            Some("2026.07.01"),
+            Some("2026.07.01"),
+            "pipx upgrade yt-dlp",
+        );
+        assert!(!ok_net);
+        assert_eq!(outcome_net, YtDlpUpdateOutcome::Failed);
+        assert!(msg_net.contains("pipx upgrade yt-dlp"));
+
+        // Truncation raw_output > MAX_RAW_OUTPUT_CHARS (600 karakter)
+        assert_eq!(truncate_output("   \n\t "), None);
+        let exact = "x".repeat(MAX_RAW_OUTPUT_CHARS);
+        assert_eq!(truncate_output(&exact).as_deref(), Some(exact.as_str()));
+
+        let oversized = "a".repeat(MAX_RAW_OUTPUT_CHARS + 42);
+        let truncated = truncate_output(&oversized).expect("truncated raw_output");
+        assert!(truncated.ends_with("..."));
+        assert_eq!(truncated.chars().count(), MAX_RAW_OUTPUT_CHARS + 3);
+    }
+
+    #[test]
+    fn evaluate_ytdlp_status_handles_installed_with_missing_or_blank_version() {
+        let ref_day = days_from_civil(2026, 12, 24);
+
+        for version in [None, Some("   \t  ".to_string())] {
+            let dep = DependencyStatus {
+                name: YT_DLP_BINARY.to_string(),
+                installed: true,
+                version,
+                path: Some("/home/user/.local/bin/yt-dlp".to_string()),
+            };
+
+            let status = evaluate_ytdlp_status(&dep, ref_day, "linux");
+            assert!(status.installed);
+            assert_eq!(status.current_version, None);
+            assert_eq!(status.freshness, YtDlpFreshness::Unknown);
+            assert_eq!(status.age_days, None);
+            assert!(!status.is_outdated);
+            assert!(!status.needs_attention);
+            assert!(status.can_self_update);
+            assert!(status.summary_message.contains("tidak terbaca"));
+        }
+    }
 }
