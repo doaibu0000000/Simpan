@@ -68,6 +68,19 @@ pub struct SubtitleTrack {
     pub is_auto_generated: bool,
 }
 
+/// Mode penanganan subtitle publik saat mengunduh video (mis. YouTube CC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleDownloadMode {
+    /// Tidak mengunduh subtitle.
+    #[default]
+    None,
+    /// Unduh file subtitle terpisah berformat `.srt` di samping video.
+    SrtFile,
+    /// Tanamkan (embed) subtitle langsung ke dalam kontainer video via FFmpeg.
+    Embed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaInfo {

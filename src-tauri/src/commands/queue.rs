@@ -12,6 +12,7 @@ use crate::core::engine::runner::{
 use crate::core::engine::EngineError;
 use crate::core::models::{
     DownloadProgress, DownloadQualityPreset, DownloadRequest, DownloadTask, Platform,
+    SubtitleDownloadMode,
 };
 use crate::core::platform::{parse_batch_urls, parse_supported_url, ParsedPlatformUrl};
 use crate::core::queue::{
@@ -60,7 +61,11 @@ pub struct EnqueueBatchPayload {
     #[serde(default)]
     pub embed_subtitles: bool,
     #[serde(default)]
+    pub subtitle_mode: Option<SubtitleDownloadMode>,
+    #[serde(default)]
     pub subtitle_lang: Option<String>,
+    #[serde(default)]
+    pub include_auto_subtitles: bool,
     #[serde(default)]
     pub embed_metadata: Option<bool>,
     #[serde(default)]
@@ -129,7 +134,9 @@ pub fn build_batch_item_payloads(
                 audio_quality: payload.audio_quality,
                 custom_filename_stem: None,
                 embed_subtitles: payload.embed_subtitles,
+                subtitle_mode: payload.subtitle_mode,
                 subtitle_lang: payload.subtitle_lang.clone(),
+                include_auto_subtitles: payload.include_auto_subtitles,
                 embed_metadata: payload.embed_metadata,
                 embed_thumbnail: payload.embed_thumbnail,
             };
@@ -201,7 +208,7 @@ pub fn prepare_enqueue_spec(payload: &StartDownloadPayload) -> Result<EnqueueTas
         platform,
         output_dir: payload.output_dir.clone(),
         preset: payload.preset.clone(),
-        embed_subtitles: payload.embed_subtitles,
+        embed_subtitles: options.subtitle_mode == SubtitleDownloadMode::Embed,
         subtitle_lang: payload.subtitle_lang.clone(),
     };
 
@@ -457,7 +464,9 @@ mod tests {
             audio_quality: None,
             custom_filename_stem: None,
             embed_subtitles: false,
+            subtitle_mode: None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
         };
@@ -513,7 +522,9 @@ mod tests {
             audio_quality: None,
             custom_filename_stem: None,
             embed_subtitles: false,
+            subtitle_mode: None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
         };
@@ -540,7 +551,9 @@ mod tests {
             audio_quality: None,
             custom_filename_stem: Some("Reel Liburan Publik".to_string()),
             embed_subtitles: false,
+            subtitle_mode: None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
         };
@@ -606,7 +619,9 @@ mod tests {
             preset: DownloadQualityPreset::P720,
             audio_quality: None,
             embed_subtitles: false,
+            subtitle_mode: None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
         };
