@@ -11,7 +11,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:desktop": "tauri build",
+    "icons:generate": "tauri icon public/simpan-icon.svg"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",
