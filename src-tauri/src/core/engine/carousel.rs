@@ -153,6 +153,10 @@ pub fn hydrate_carousel_parent_metadata(raw: &RawYtDlpMetadata) -> RawYtDlpMetad
         hydrated.subtitles = first.subtitles.clone();
     }
 
+    if hydrated.automatic_captions.is_empty() {
+        hydrated.automatic_captions = first.automatic_captions.clone();
+    }
+
     hydrated
 }
 
@@ -283,5 +287,32 @@ mod tests {
             detect_platform_url("https://www.instagram.com/reel/C8xYz12AbCd/").expect("ig reel");
         let raw = parse_raw_metadata_json(single_fixture).expect("parse single reel");
         assert!(normalize_carousel_items(&raw, &parsed_url).is_empty());
+    }
+
+    #[test]
+    fn normalizes_audio_only_items_skips_null_entries_and_hydrates_captions() {
+        let fixture = r#"
+{"id":"CxNull12345","_type":"playlist","entries":[null,{"id":"aud_1","duration":31.2,"uploader":"@sound.ig","formats":[{"format_id":"a1","ext":"m4a","vcodec":"none","acodec":"mp4a","abr":128}],"automatic_captions":{"id":[{"ext":"vtt","name":"Indonesian"}]}},{"id":"vid_2","height":720,"ext":"MP4"}]}
+"#;
+        let parsed_url =
+            detect_platform_url("https://www.instagram.com/p/CxNull12345/").expect("ig post");
+        let raw = parse_raw_metadata_json(fixture).expect("parse mixed carousel");
+
+        let items = normalize_carousel_items(&raw, &parsed_url);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].index, 2);
+        assert_eq!(items[0].kind, MediaKind::Audio);
+        assert_eq!(items[0].title, "Instagram Klip #2");
+        assert_eq!(items[0].duration_seconds, Some(31));
+
+        assert_eq!(items[1].index, 3);
+        assert_eq!(items[1].kind, MediaKind::Video);
+        assert_eq!(items[1].resolution.as_deref(), Some("720p"));
+        assert_eq!(items[1].extension.as_deref(), Some("mp4"));
+
+        let hydrated = hydrate_carousel_parent_metadata(&raw);
+        assert_eq!(hydrated.uploader.as_deref(), Some("@sound.ig"));
+        assert_eq!(hydrated.duration, Some(31.2));
+        assert!(hydrated.automatic_captions.contains_key("id"));
     }
 }
