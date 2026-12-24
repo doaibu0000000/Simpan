@@ -1,5 +1,6 @@
 import {
   type FocusEvent,
+  type KeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -99,6 +100,13 @@ function ToastCard({ toast, onDismiss }: ToastCardProps) {
     }
   }
 
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      onDismiss(toast.id);
+    }
+  }
+
   async function handleActionClick(
     index: number,
     callback: () => void | Promise<void>,
@@ -127,6 +135,7 @@ function ToastCard({ toast, onDismiss }: ToastCardProps) {
       onMouseLeave={() => setIsPaused(false)}
       onFocus={() => setIsPaused(true)}
       onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
     >
       <div className="toast-icon-wrap" aria-hidden="true">
         <ToastToneIcon tone={toast.tone} />
@@ -175,12 +184,19 @@ export function ToastProvider({
 }: ToastProviderProps) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const seqRef = useRef(0);
+  const dedupeIdMapRef = useRef<Map<string, string>>(new Map());
 
   const dismissToast = useCallback((id: string) => {
+    for (const [key, mappedId] of dedupeIdMapRef.current.entries()) {
+      if (mappedId === id) {
+        dedupeIdMapRef.current.delete(key);
+      }
+    }
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
   const clearToasts = useCallback(() => {
+    dedupeIdMapRef.current.clear();
     setToasts([]);
   }, []);
 
@@ -191,7 +207,15 @@ export function ToastProvider({
           ? Math.max(0, input.durationMs)
           : defaultDurationForTone(input.tone);
       const createdAt = Date.now();
-      const generatedId = `toast-${createdAt}-${++seqRef.current}`;
+      const existingMappedId = input.dedupeKey
+        ? dedupeIdMapRef.current.get(input.dedupeKey)
+        : undefined;
+      const resolvedId =
+        existingMappedId ?? `toast-${createdAt}-${++seqRef.current}`;
+
+      if (input.dedupeKey) {
+        dedupeIdMapRef.current.set(input.dedupeKey, resolvedId);
+      }
 
       setToasts((prev) => {
         const existingIndex = input.dedupeKey
@@ -200,7 +224,7 @@ export function ToastProvider({
 
         const nextItem: ToastItem = {
           ...input,
-          id: existingIndex !== -1 ? prev[existingIndex].id : generatedId,
+          id: resolvedId,
           durationMs,
           createdAt,
         };
@@ -212,12 +236,18 @@ export function ToastProvider({
 
         const nextList = [...withoutDup, nextItem];
         if (nextList.length > maxToasts) {
+          const evicted = nextList.slice(0, nextList.length - maxToasts);
+          for (const item of evicted) {
+            if (item.dedupeKey) {
+              dedupeIdMapRef.current.delete(item.dedupeKey);
+            }
+          }
           return nextList.slice(nextList.length - maxToasts);
         }
         return nextList;
       });
 
-      return generatedId;
+      return resolvedId;
     },
     [maxToasts],
   );
