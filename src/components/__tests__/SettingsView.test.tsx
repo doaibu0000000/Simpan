@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { APP_DIAGNOSTIC_VERSION } from "../../lib/diagnostics";
 import { ToastProvider } from "../ToastProvider";
 import { SettingsView } from "../views/SettingsView";
 
@@ -187,7 +188,9 @@ describe("SettingsView", () => {
     });
 
     const copiedReport = writeText.mock.calls[0]?.[0] as string;
-    expect(copiedReport).toContain("### Diagnostik Simpan v1.0.0");
+    expect(copiedReport).toContain(
+      `### Diagnostik Simpan v${APP_DIAGNOSTIC_VERSION}`,
+    );
     expect(copiedReport).toContain("Preview Browser (Vite)");
     expect(copiedReport).toContain("Langsung (tanpa proxy)");
     expect(screen.getByText("Info Diagnostik Disalin")).toBeInTheDocument();
