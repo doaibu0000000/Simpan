@@ -162,4 +162,34 @@ describe("SettingsView", () => {
     expect(saveBtn).toBeDisabled();
     expect(onApplyThemePreference).toHaveBeenLastCalledWith(null);
   });
+
+  it("tombol Salin Info Diagnostik menyalin laporan Markdown aman ke clipboard dan menampilkan toast konfirmasi", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(
+      <ToastProvider>
+        <SettingsView activeTheme="dark" />
+      </ToastProvider>,
+    );
+
+    const copyDiagBtn = await screen.findByRole("button", {
+      name: /salin info diagnostik/i,
+    });
+    await user.click(copyDiagBtn);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+
+    const copiedReport = writeText.mock.calls[0]?.[0] as string;
+    expect(copiedReport).toContain("### Diagnostik Simpan v1.0.0");
+    expect(copiedReport).toContain("Preview Browser (Vite)");
+    expect(copiedReport).toContain("Langsung (tanpa proxy)");
+    expect(screen.getByText("Info Diagnostik Disalin")).toBeInTheDocument();
+  });
 });
