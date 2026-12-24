@@ -262,10 +262,20 @@ pub fn normalize_subtitles(
     result.sort_by(|a, b| {
         a.is_auto_generated
             .cmp(&b.is_auto_generated)
+            .then_with(|| subtitle_priority(&a.lang).cmp(&subtitle_priority(&b.lang)))
             .then_with(|| a.lang.to_ascii_lowercase().cmp(&b.lang.to_ascii_lowercase()))
     });
 
     result
+}
+
+fn subtitle_priority(lang: &str) -> u8 {
+    match lang.to_ascii_lowercase().as_str() {
+        "id" | "in" => 0,
+        "en" | "en-us" | "en-gb" | "en-orig" => 1,
+        "ms" => 2,
+        _ => 3,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -594,6 +604,8 @@ fn fallback_language_label(lang: &str) -> String {
     match lang.to_ascii_lowercase().as_str() {
         "id" | "in" => "Indonesian".to_string(),
         "en" | "en-us" | "en-gb" => "English".to_string(),
+        "en-orig" => "English (Original)".to_string(),
+        "ms" => "Bahasa Melayu".to_string(),
         "ja" => "Japanese".to_string(),
         "ko" => "Korean".to_string(),
         "es" => "Spanish".to_string(),
@@ -877,6 +889,26 @@ mod tests {
         assert_eq!(subs[1].lang, "en");
         assert_eq!(subs[1].label, "English");
         assert!(subs[1].is_auto_generated);
+    }
+
+    #[test]
+    fn normalize_subtitles_prioritizes_indonesian_and_english_before_alphabetical() {
+        let mut manual = HashMap::new();
+        for lang in ["ar", "de", "en", "fr", "id", "ms"] {
+            manual.insert(
+                lang.to_string(),
+                vec![RawYtDlpSubtitleTrack {
+                    ext: Some("vtt".to_string()),
+                    name: None,
+                    url: None,
+                }],
+            );
+        }
+
+        let subs = normalize_subtitles(&manual, &HashMap::new());
+        let langs: Vec<&str> = subs.iter().map(|s| s.lang.as_str()).collect();
+        assert_eq!(langs, vec!["id", "en", "ms", "ar", "de", "fr"]);
+        assert_eq!(subs[2].label, "Bahasa Melayu");
     }
 
     #[test]

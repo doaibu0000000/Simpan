@@ -3559,3 +3559,189 @@ code {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   PR #31: YouTube Subtitle Selection & Embedding Panel
+   ========================================================================== */
+
+.subtitle-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.subtitle-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.subtitle-panel-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.subtitle-panel-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.subtitle-panel-title {
+  display: block;
+  font-size: 0.84rem;
+  font-weight: 680;
+  color: var(--text);
+}
+
+.subtitle-panel-count {
+  display: block;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.subtitle-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.subtitle-mode-pill {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.subtitle-mode-pill:hover:not(:disabled):not(.is-selected) {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.subtitle-mode-pill.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.subtitle-mode-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.subtitle-tracks-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.subtitle-panel-hint {
+  margin: 0;
+  font-size: 0.77rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.subtitle-track-grid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.subtitle-track-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 0.77rem;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.subtitle-track-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.subtitle-track-chip.is-selected {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.subtitle-track-label {
+  font-weight: 600;
+}
+
+.subtitle-track-code {
+  font-size: 0.71rem;
+  color: var(--muted);
+}
+
+.subtitle-track-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 680;
+}
+
+.subtitle-track-badge.is-manual {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.subtitle-track-badge.is-auto {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.subtitle-show-all-btn {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.77rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.subtitle-show-all-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.subtitle-summary-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 680;
+}

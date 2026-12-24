@@ -4,7 +4,7 @@ use crate::core::engine::audio::{
     audio_options_for_preset, build_audio_extraction_args, is_audio_preset, AudioQuality,
 };
 use crate::core::engine::EngineError;
-use crate::core::models::{DownloadQualityPreset, DownloadRequest};
+use crate::core::models::{DownloadQualityPreset, DownloadRequest, SubtitleDownloadMode};
 use crate::core::platform::detect_platform_url;
 
 /// Prefiks baris progress terstruktur yang dipancarkan `yt-dlp` (diparsing oleh PR #20).
@@ -43,10 +43,25 @@ pub struct DownloadCommandOptions {
     pub custom_filename_stem: Option<String>,
     pub ffmpeg_location: Option<PathBuf>,
     pub embed_subtitles: bool,
+    pub subtitle_mode: SubtitleDownloadMode,
     pub subtitle_lang: Option<String>,
+    pub include_auto_subtitles: bool,
     pub embed_metadata: bool,
     pub embed_thumbnail: bool,
     pub allow_playlist: bool,
+}
+
+impl DownloadCommandOptions {
+    /// Menentukan mode subtitle efektif dengan kompatibilitas mundur terhadap `embed_subtitles`.
+    pub fn effective_subtitle_mode(&self) -> SubtitleDownloadMode {
+        if self.subtitle_mode != SubtitleDownloadMode::None {
+            self.subtitle_mode
+        } else if self.embed_subtitles {
+            SubtitleDownloadMode::Embed
+        } else {
+            SubtitleDownloadMode::None
+        }
+    }
 }
 
 impl From<&DownloadRequest> for DownloadCommandOptions {
@@ -60,7 +75,13 @@ impl From<&DownloadRequest> for DownloadCommandOptions {
             custom_filename_stem: None,
             ffmpeg_location: None,
             embed_subtitles: req.embed_subtitles,
+            subtitle_mode: if req.embed_subtitles {
+                SubtitleDownloadMode::Embed
+            } else {
+                SubtitleDownloadMode::None
+            },
             subtitle_lang: req.subtitle_lang.clone(),
+            include_auto_subtitles: false,
             embed_metadata: is_audio,
             embed_thumbnail: is_audio,
             allow_playlist: false,
@@ -222,7 +243,8 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
     } else {
         append_video_format_args(&mut args, &options.preset)?;
 
-        if options.embed_subtitles {
+        let effective_sub_mode = options.effective_subtitle_mode();
+        if effective_sub_mode != SubtitleDownloadMode::None {
             let lang = options
                 .subtitle_lang
                 .as_deref()
@@ -230,7 +252,23 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
                 .unwrap_or("id,en");
             let valid_lang = validate_subtitle_lang(lang)?;
             args.push("--write-subs".to_string());
-            args.push("--embed-subs".to_string());
+            if options.include_auto_subtitles {
+                args.push("--write-auto-subs".to_string());
+            }
+
+            match effective_sub_mode {
+                SubtitleDownloadMode::SrtFile => {
+                    args.push("--sub-format".to_string());
+                    args.push("srt/best".to_string());
+                    args.push("--convert-subs".to_string());
+                    args.push("srt".to_string());
+                }
+                SubtitleDownloadMode::Embed => {
+                    args.push("--embed-subs".to_string());
+                }
+                SubtitleDownloadMode::None => {}
+            }
+
             args.push("--sub-langs".to_string());
             args.push(valid_lang.to_string());
         }
@@ -317,7 +355,9 @@ mod tests {
             custom_filename_stem: None,
             ffmpeg_location: None,
             embed_subtitles: false,
+            subtitle_mode: SubtitleDownloadMode::None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: false,
             embed_thumbnail: false,
             allow_playlist: false,
@@ -502,5 +542,62 @@ mod tests {
         assert!(args.contains(&"--merge-output-format".to_string()));
         assert!(args.contains(&"mp4".to_string()));
         assert!(!args.contains(&"--no-playlist".to_string()));
+    }
+
+    #[test]
+    fn build_download_args_supports_srt_file_and_auto_subtitles_for_youtube() {
+        let mut srt_opts = base_options(DownloadQualityPreset::P1080);
+        srt_opts.subtitle_mode = SubtitleDownloadMode::SrtFile;
+        srt_opts.subtitle_lang = Some("id,en".to_string());
+        srt_opts.include_auto_subtitles = true;
+
+        let srt_args = build_download_args(&srt_opts).expect("build SRT subtitle args");
+        assert!(srt_args.contains(&"--write-subs".to_string()));
+        assert!(srt_args.contains(&"--write-auto-subs".to_string()));
+        assert!(srt_args.contains(&"--sub-format".to_string()));
+        assert!(srt_args.contains(&"srt/best".to_string()));
+        assert!(srt_args.contains(&"--convert-subs".to_string()));
+        assert!(srt_args.contains(&"srt".to_string()));
+        assert!(srt_args.contains(&"--sub-langs".to_string()));
+        assert!(srt_args.contains(&"id,en".to_string()));
+        assert!(!srt_args.contains(&"--embed-subs".to_string()));
+
+        let mut embed_opts = base_options(DownloadQualityPreset::Best);
+        embed_opts.subtitle_mode = SubtitleDownloadMode::Embed;
+        embed_opts.subtitle_lang = Some("id".to_string());
+        embed_opts.include_auto_subtitles = true;
+
+        let embed_args = build_download_args(&embed_opts).expect("build embed subtitle args");
+        assert!(embed_args.contains(&"--write-subs".to_string()));
+        assert!(embed_args.contains(&"--write-auto-subs".to_string()));
+        assert!(embed_args.contains(&"--embed-subs".to_string()));
+        assert!(!embed_args.contains(&"--convert-subs".to_string()));
+
+        // Mode audio-only harus mengabaikan opsi subtitle.
+        let mut audio_opts = base_options(DownloadQualityPreset::AudioMp3);
+        audio_opts.subtitle_mode = SubtitleDownloadMode::SrtFile;
+        audio_opts.subtitle_lang = Some("id".to_string());
+        let audio_args = build_download_args(&audio_opts).expect("build audio args");
+        assert!(!audio_args.contains(&"--write-subs".to_string()));
+        assert!(!audio_args.contains(&"--convert-subs".to_string()));
+    }
+
+    #[test]
+    fn build_download_args_omits_auto_subs_for_manual_srt_and_defaults_blank_lang() {
+        let mut opts = base_options(DownloadQualityPreset::P720);
+        opts.subtitle_mode = SubtitleDownloadMode::SrtFile;
+        opts.include_auto_subtitles = false;
+        opts.subtitle_lang = Some("   ".to_string());
+
+        let args = build_download_args(&opts).expect("build manual SRT args");
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--sub-format".to_string()));
+        assert!(args.contains(&"srt/best".to_string()));
+        assert!(args.contains(&"--convert-subs".to_string()));
+        assert!(args.contains(&"srt".to_string()));
+        assert!(args.contains(&"--sub-langs".to_string()));
+        assert!(args.contains(&"id,en".to_string()));
+        assert!(!args.contains(&"--write-auto-subs".to_string()));
+        assert!(!args.contains(&"--embed-subs".to_string()));
     }
 }

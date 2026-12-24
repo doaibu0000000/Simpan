@@ -8,7 +8,9 @@ use crate::commands::queue::{prepare_enqueue_spec, TauriQueueSink};
 use crate::core::engine::audio::{is_audio_preset, AudioQuality};
 use crate::core::engine::download::DownloadCommandOptions;
 use crate::core::filesystem::{expected_extension_for_preset, resolve_unique_filename_stem};
-use crate::core::models::{DownloadQualityPreset, DownloadStatus, Platform};
+use crate::core::models::{
+    DownloadQualityPreset, DownloadStatus, Platform, SubtitleDownloadMode,
+};
 use crate::core::queue::DownloadQueueManager;
 
 /// Payload IPC untuk memulai atau memasukkan satu unduhan ke antrean async Rust.
@@ -31,7 +33,11 @@ pub struct StartDownloadPayload {
     #[serde(default)]
     pub embed_subtitles: bool,
     #[serde(default)]
+    pub subtitle_mode: Option<SubtitleDownloadMode>,
+    #[serde(default)]
     pub subtitle_lang: Option<String>,
+    #[serde(default)]
+    pub include_auto_subtitles: bool,
     #[serde(default)]
     pub embed_metadata: Option<bool>,
     #[serde(default)]
@@ -71,6 +77,11 @@ pub fn build_options_from_payload(
         });
 
     let is_audio = is_audio_preset(&payload.preset);
+    let subtitle_mode = payload.subtitle_mode.unwrap_or(if payload.embed_subtitles {
+        SubtitleDownloadMode::Embed
+    } else {
+        SubtitleDownloadMode::None
+    });
 
     DownloadCommandOptions {
         url: payload.url.clone(),
@@ -79,8 +90,10 @@ pub fn build_options_from_payload(
         audio_quality: payload.audio_quality,
         custom_filename_stem: resolved_stem,
         ffmpeg_location,
-        embed_subtitles: payload.embed_subtitles,
+        embed_subtitles: subtitle_mode == SubtitleDownloadMode::Embed,
+        subtitle_mode,
         subtitle_lang: payload.subtitle_lang.clone(),
+        include_auto_subtitles: payload.include_auto_subtitles,
         // Untuk mode audio MP3/M4A, embed metadata & cover thumbnail aktif default bila tidak dimatikan eksplisit.
         embed_metadata: payload.embed_metadata.unwrap_or(is_audio),
         embed_thumbnail: payload.embed_thumbnail.unwrap_or(is_audio),
@@ -143,7 +156,9 @@ mod tests {
             audio_quality: None,
             custom_filename_stem: Some("Simpan Demo".to_string()),
             embed_subtitles: true,
+            subtitle_mode: Some(SubtitleDownloadMode::Embed),
             subtitle_lang: Some("id".to_string()),
+            include_auto_subtitles: false,
             embed_metadata: Some(true),
             embed_thumbnail: Some(false),
         };
@@ -189,7 +204,9 @@ mod tests {
             audio_quality: None,
             custom_filename_stem: Some("Simpan Clip".to_string()),
             embed_subtitles: false,
+            subtitle_mode: None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: Some(false),
             embed_thumbnail: Some(false),
         };
@@ -215,7 +232,9 @@ mod tests {
             audio_quality: Some(AudioQuality::Kbps192),
             custom_filename_stem: None,
             embed_subtitles: false,
+            subtitle_mode: None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
         };
@@ -245,7 +264,9 @@ mod tests {
             audio_quality: Some(AudioQuality::Kbps320),
             custom_filename_stem: None,
             embed_subtitles: false,
+            subtitle_mode: None,
             subtitle_lang: None,
+            include_auto_subtitles: false,
             embed_metadata: Some(false),
             embed_thumbnail: Some(false),
         };
@@ -261,5 +282,74 @@ mod tests {
         assert!(!args.contains(&"--embed-metadata".to_string()));
         assert!(!args.contains(&"--embed-thumbnail".to_string()));
         assert!(!args.contains(&"--convert-thumbnails".to_string()));
+    }
+
+    #[test]
+    fn build_options_maps_srt_file_subtitle_mode_and_auto_captions_from_payload() {
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::P1080,
+            platform: Some(Platform::YouTube),
+            title: Some("YouTube CC Demo".to_string()),
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: false,
+            subtitle_mode: Some(SubtitleDownloadMode::SrtFile),
+            subtitle_lang: Some("id,en".to_string()),
+            include_auto_subtitles: true,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+
+        let json = serde_json::to_string(&payload).expect("serialize subtitle payload");
+        assert!(json.contains("\"subtitleMode\":\"srt_file\""));
+        assert!(json.contains("\"includeAutoSubtitles\":true"));
+
+        let opts = build_options_from_payload(&payload, None);
+        assert_eq!(opts.subtitle_mode, SubtitleDownloadMode::SrtFile);
+        assert!(!opts.embed_subtitles);
+        assert!(opts.include_auto_subtitles);
+
+        let args = build_download_args(&opts).expect("build SRT args from payload");
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--write-auto-subs".to_string()));
+        assert!(args.contains(&"--convert-subs".to_string()));
+        assert!(args.contains(&"srt".to_string()));
+        assert!(!args.contains(&"--embed-subs".to_string()));
+    }
+
+    #[test]
+    fn build_options_preserves_legacy_embed_subtitles_fallback_when_subtitle_mode_is_none() {
+        let payload = StartDownloadPayload {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::Best,
+            platform: Some(Platform::YouTube),
+            title: None,
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: None,
+            embed_subtitles: true,
+            subtitle_mode: None,
+            subtitle_lang: Some("id".to_string()),
+            include_auto_subtitles: false,
+            embed_metadata: None,
+            embed_thumbnail: None,
+        };
+
+        let opts = build_options_from_payload(&payload, None);
+        assert_eq!(opts.subtitle_mode, SubtitleDownloadMode::Embed);
+        assert_eq!(opts.effective_subtitle_mode(), SubtitleDownloadMode::Embed);
+        assert!(opts.embed_subtitles);
+        assert!(!opts.include_auto_subtitles);
+
+        let args = build_download_args(&opts).expect("build legacy embed subtitle args");
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"id".to_string()));
+        assert!(!args.contains(&"--write-auto-subs".to_string()));
+        assert!(!args.contains(&"--convert-subs".to_string()));
     }
 }

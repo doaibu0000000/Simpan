@@ -535,3 +535,23 @@ export function InfoCircleIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function SubtitlesIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+      <path d="M7 13h4" />
+      <path d="M13 13h4" />
+      <path d="M7 16h7" />
+    </svg>
+  );
+}
