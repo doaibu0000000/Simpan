@@ -65,3 +65,59 @@ fn tauri_conf_declares_valid_window_metadata_targets_and_existing_icons() {
         assert!(meta.len() > 256, "icon '{}' looks unexpectedly empty ({} bytes)", full.display(), meta.len());
     }
 }
+
+#[test]
+fn release_profile_version_sync_and_svg_source_icon_are_valid() {
+    let repo_root = tauri_root()
+        .parent()
+        .expect("repo root above src-tauri")
+        .to_path_buf();
+
+    // 1. Verifikasi profil release pada Cargo.toml memuat optimasi ukuran (lto & strip)
+    let cargo_toml = fs::read_to_string(tauri_root().join("Cargo.toml"))
+        .expect("read src-tauri/Cargo.toml");
+    let release_section = cargo_toml
+        .split("[profile.release]")
+        .nth(1)
+        .expect("Cargo.toml must define [profile.release]");
+    assert!(
+        release_section.contains("lto = true"),
+        "expected lto = true in [profile.release]"
+    );
+    assert!(
+        release_section.contains("strip = true"),
+        "expected strip = true in [profile.release]"
+    );
+
+    // 2. Verifikasi sinkronisasi nomor versi antara Cargo.toml, tauri.conf.json, dan package.json
+    let cargo_version = env!("CARGO_PKG_VERSION");
+    let tauri_conf: Value = serde_json::from_str(
+        &fs::read_to_string(tauri_root().join("tauri.conf.json"))
+            .expect("read src-tauri/tauri.conf.json"),
+    )
+    .expect("parse tauri.conf.json");
+    let package_json: Value = serde_json::from_str(
+        &fs::read_to_string(repo_root.join("package.json")).expect("read package.json"),
+    )
+    .expect("parse package.json");
+
+    assert_eq!(
+        tauri_conf["version"].as_str(),
+        Some(cargo_version),
+        "tauri.conf.json version must match Cargo.toml ({cargo_version})"
+    );
+    assert_eq!(
+        package_json["version"].as_str(),
+        Some(cargo_version),
+        "package.json version must match Cargo.toml ({cargo_version})"
+    );
+
+    // 3. Verifikasi aset sumber ikon SVG tersedia & valid
+    let svg_path = repo_root.join("public").join("simpan-icon.svg");
+    let svg_content = fs::read_to_string(&svg_path)
+        .unwrap_or_else(|err| panic!("missing source SVG icon '{}': {err}", svg_path.display()));
+    let trimmed = svg_content.trim();
+    assert!(trimmed.starts_with("<svg"), "public/simpan-icon.svg must start with <svg");
+    assert!(trimmed.ends_with("</svg>"), "public/simpan-icon.svg must end with </svg>");
+    assert!(trimmed.len() > 100, "public/simpan-icon.svg looks unexpectedly short");
+}
