@@ -46,6 +46,8 @@ export interface SmartUrlInputProps {
   onDetectedParsedChange?: (parsed: ParsedPlatformUrl | null) => void;
   /** Callback opsional saat pengguna menempel >=2 baris URL agar otomatis beralih ke mode Batch. */
   onMultiLinePaste?: (rawText: string) => void;
+  /** Permintaan eksternal untuk mengisi URL contoh (mis. dari modal Panduan Platform). */
+  externalUrlRequest?: { url: string; seq: number } | null;
   /** Status loading saat metadata media sedang diambil (digunakan oleh Fase 3). */
   isInspecting?: boolean;
 }
@@ -55,6 +57,7 @@ export function SmartUrlInput({
   onDetectedPlatformChange,
   onDetectedParsedChange,
   onMultiLinePaste,
+  externalUrlRequest = null,
   isInspecting = false,
 }: SmartUrlInputProps) {
   const [rawUrl, setRawUrl] = useState("");
@@ -65,6 +68,16 @@ export function SmartUrlInput({
 
   const inputRef = useRef<HTMLInputElement>(null);
   const requestSeqRef = useRef(0);
+  const lastExternalSeqRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!externalUrlRequest) return;
+    if (externalUrlRequest.seq === lastExternalSeqRef.current) return;
+    lastExternalSeqRef.current = externalUrlRequest.seq;
+    setRawUrl(externalUrlRequest.url);
+    setClipboardMessage(null);
+    inputRef.current?.focus();
+  }, [externalUrlRequest]);
 
   useEffect(() => {
     const trimmed = rawUrl.trim();

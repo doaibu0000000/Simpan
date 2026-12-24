@@ -3,12 +3,14 @@ import {
   AppShell,
   DependencyDoctorBanner,
   DownloadView,
+  PlatformMatrixModal,
   QueueView,
   TabPlaceholderView,
   ThemeToggle,
   ToastProvider,
   type AppTabId,
 } from "./components";
+import { HelpCircleIcon } from "./components/Icons";
 import {
   useDownloadEvents,
   useTheme,
@@ -41,6 +43,11 @@ function extractFilenameFromPath(path: string | null | undefined): string | null
 function AppContent() {
   const [activeTab, setActiveTab] = useState<AppTabId>("download");
   const [queueBadgeCount, setQueueBadgeCount] = useState<number>(0);
+  const [isPlatformGuideOpen, setIsPlatformGuideOpen] = useState(false);
+  const [exampleUrlRequest, setExampleUrlRequest] = useState<{
+    url: string;
+    seq: number;
+  } | null>(null);
   const { theme, toggleTheme } = useTheme();
   const { pushToast } = useToast();
   const isDesktopRuntime = isTauriRuntime();
@@ -237,10 +244,34 @@ function AppContent() {
     enabled: isDesktopRuntime,
   });
 
+  const handleTryExampleUrl = useCallback(
+    (url: string) => {
+      setActiveTab("download");
+      setIsPlatformGuideOpen(false);
+      setExampleUrlRequest((prev) => ({
+        url,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      pushToast({
+        tone: "info",
+        title: "Contoh URL Dimuat",
+        message:
+          "Tautan contoh dimasukkan ke kolom URL. Klik Periksa Media untuk menguji pratinjau.",
+        durationMs: 3800,
+      });
+    },
+    [pushToast],
+  );
+
   function renderActiveView() {
     switch (activeTab) {
       case "download":
-        return <DownloadView />;
+        return (
+          <DownloadView
+            onOpenPlatformGuide={() => setIsPlatformGuideOpen(true)}
+            exampleUrlRequest={exampleUrlRequest}
+          />
+        );
       case "queue":
         return (
           <QueueView onNavigateToDownload={() => setActiveTab("download")} />
@@ -279,16 +310,41 @@ function AppContent() {
   }
 
   return (
-    <AppShell
-      activeTab={activeTab}
-      onSelectTab={setActiveTab}
-      isDesktopRuntime={isDesktopRuntime}
-      queueCount={queueBadgeCount}
-      headerActions={<ThemeToggle theme={theme} onToggle={toggleTheme} />}
-      bannerSlot={<DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />}
-    >
-      {renderActiveView()}
-    </AppShell>
+    <>
+      <AppShell
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        isDesktopRuntime={isDesktopRuntime}
+        queueCount={queueBadgeCount}
+        headerActions={
+          <div className="header-actions-group">
+            <button
+              type="button"
+              className="header-help-btn"
+              onClick={() => setIsPlatformGuideOpen(true)}
+              aria-label="Buka panduan 7 platform, contoh URL, dan tips penggunaan"
+              aria-haspopup="dialog"
+              title="Panduan 7 Platform & Tips"
+            >
+              <span className="header-help-icon-wrap" aria-hidden="true">
+                <HelpCircleIcon className="theme-toggle-icon" />
+              </span>
+              <span className="header-help-label">Panduan Platform</span>
+            </button>
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          </div>
+        }
+        bannerSlot={<DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />}
+      >
+        {renderActiveView()}
+      </AppShell>
+
+      <PlatformMatrixModal
+        open={isPlatformGuideOpen}
+        onClose={() => setIsPlatformGuideOpen(false)}
+        onTryExampleUrl={handleTryExampleUrl}
+      />
+    </>
   );
 }
 

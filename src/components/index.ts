@@ -41,6 +41,10 @@ export {
   type MultiMediaPickerProps,
 } from "./MultiMediaPicker";
 export {
+  PlatformMatrixModal,
+  type PlatformMatrixModalProps,
+} from "./PlatformMatrixModal";
+export {
   PlaylistPicker,
   type PlaylistDownloadSubmission,
   type PlaylistPickerProps,
@@ -55,7 +59,7 @@ export {
   type AppTabId,
   type NavTabItem,
 } from "./navigation";
-export { DownloadView } from "./views/DownloadView";
+export { DownloadView, type DownloadViewProps } from "./views/DownloadView";
 export {
   QueueView,
   type QueueFilterId,
