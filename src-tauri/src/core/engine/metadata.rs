@@ -61,7 +61,18 @@ pub struct RawYtDlpSubtitleTrack {
     pub url: Option<String>,
 }
 
-/// Representasi mentah metadata publik yang dikembalikan oleh `yt-dlp --dump-json --no-playlist`.
+/// Representasi mentah satu thumbnail pada output JSON `yt-dlp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RawYtDlpThumbnail {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+/// Representasi mentah metadata publik yang dikembalikan oleh `yt-dlp --dump-json` / `--dump-single-json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct RawYtDlpMetadata {
     #[serde(default)]
@@ -83,6 +94,16 @@ pub struct RawYtDlpMetadata {
     #[serde(default)]
     pub thumbnail: Option<String>,
     #[serde(default)]
+    pub thumbnails: Vec<RawYtDlpThumbnail>,
+    #[serde(default)]
+    pub ext: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub playlist_index: Option<usize>,
+    #[serde(default)]
     pub extractor: Option<String>,
     #[serde(default)]
     pub extractor_key: Option<String>,
@@ -92,6 +113,8 @@ pub struct RawYtDlpMetadata {
     pub entry_type: Option<String>,
     #[serde(default)]
     pub formats: Vec<RawYtDlpFormat>,
+    #[serde(default)]
+    pub entries: Vec<Option<RawYtDlpMetadata>>,
     #[serde(default)]
     pub subtitles: HashMap<String, Vec<RawYtDlpSubtitleTrack>>,
     #[serde(default)]
@@ -104,6 +127,19 @@ pub fn build_metadata_args(url: &str) -> Vec<String> {
     vec![
         "--dump-json".to_string(),
         "--no-playlist".to_string(),
+        "--skip-download".to_string(),
+        "--no-warnings".to_string(),
+        "--no-color".to_string(),
+        "--".to_string(),
+        url.trim().to_string(),
+    ]
+}
+
+/// Menyusun argumen aman untuk inspeksi postingan multi-media (Instagram Carousel & Threads)
+/// memakai `--dump-single-json` tanpa `--no-playlist` agar seluruh klip dalam `entries` terdeteksi.
+pub fn build_multi_media_metadata_args(url: &str) -> Vec<String> {
+    vec![
+        "--dump-single-json".to_string(),
         "--skip-download".to_string(),
         "--no-warnings".to_string(),
         "--no-color".to_string(),
@@ -188,20 +224,63 @@ pub fn classify_ytdlp_stderr(stderr: &str) -> EngineError {
     EngineError::ProcessFailed { stderr: truncated }
 }
 
-/// Mem-parsing output stdout JSON dari `yt-dlp --dump-json`.
+/// Mem-parsing output stdout JSON dari `yt-dlp --dump-json` / `--dump-single-json`.
+/// Mendukung satu objek JSON (termasuk objek carousel dengan array `entries`)
+/// maupun beberapa baris JSON (NDJSON) yang otomatis dirangkum ke dalam `entries`.
 pub fn parse_raw_metadata_json(stdout: &str) -> Result<RawYtDlpMetadata, EngineError> {
-    let json_line = stdout
+    let json_lines: Vec<&str> = stdout
         .lines()
         .map(str::trim)
-        .find(|line| line.starts_with('{'))
-        .ok_or_else(|| EngineError::InvalidMetadataJson {
-            message: "Output JSON dari yt-dlp kosong atau tidak valid.".to_string(),
-        })?;
+        .filter(|line| line.starts_with('{'))
+        .collect();
 
-    serde_json::from_str::<RawYtDlpMetadata>(json_line).map_err(|err| {
-        EngineError::InvalidMetadataJson {
-            message: err.to_string(),
-        }
+    if json_lines.is_empty() {
+        return Err(EngineError::InvalidMetadataJson {
+            message: "Output JSON dari yt-dlp kosong atau tidak valid.".to_string(),
+        });
+    }
+
+    if json_lines.len() == 1 {
+        return serde_json::from_str::<RawYtDlpMetadata>(json_lines[0]).map_err(|err| {
+            EngineError::InvalidMetadataJson {
+                message: err.to_string(),
+            }
+        });
+    }
+
+    let mut parsed_entries = Vec::with_capacity(json_lines.len());
+    for line in json_lines {
+        let entry = serde_json::from_str::<RawYtDlpMetadata>(line).map_err(|err| {
+            EngineError::InvalidMetadataJson {
+                message: err.to_string(),
+            }
+        })?;
+        parsed_entries.push(Some(entry));
+    }
+
+    let first = parsed_entries
+        .first()
+        .and_then(|item| item.as_ref())
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(RawYtDlpMetadata {
+        id: first.id,
+        title: first.title,
+        webpage_url: first.webpage_url,
+        original_url: first.original_url,
+        uploader: first.uploader,
+        channel: first.channel,
+        creator: first.creator,
+        duration: first.duration,
+        thumbnail: first.thumbnail,
+        thumbnails: first.thumbnails,
+        entry_type: Some("playlist".to_string()),
+        formats: first.formats,
+        entries: parsed_entries,
+        subtitles: first.subtitles,
+        automatic_captions: first.automatic_captions,
+        ..Default::default()
     })
 }
 
@@ -226,7 +305,23 @@ pub async fn fetch_raw_metadata_with_binary(
     url: &str,
     timeout: Duration,
 ) -> Result<RawYtDlpMetadata, EngineError> {
-    let args = build_metadata_args(url);
+    fetch_raw_metadata_with_binary_mode(binary, url, false, timeout).await
+}
+
+/// Menjalankan inspeksi metadata `yt-dlp` secara async. Ketika `allow_multi_media` bernilai `true`
+/// (untuk Instagram Carousel / Threads multi-media), memakai `--dump-single-json` tanpa `--no-playlist`
+/// agar seluruh klip dalam postingan terdeteksi.
+pub async fn fetch_raw_metadata_with_binary_mode(
+    binary: &Path,
+    url: &str,
+    allow_multi_media: bool,
+    timeout: Duration,
+) -> Result<RawYtDlpMetadata, EngineError> {
+    let args = if allow_multi_media {
+        build_multi_media_metadata_args(url)
+    } else {
+        build_metadata_args(url)
+    };
     let child = spawn_with_etxtbsy_retry(binary, &args).await?;
 
     let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
@@ -598,5 +693,37 @@ mod tests {
         .expect_err("missing binary must return YtDlpNotFound");
 
         assert_eq!(err, EngineError::YtDlpNotFound);
+    }
+
+    #[test]
+    fn build_multi_media_metadata_args_uses_dump_single_json_without_no_playlist() {
+        let args = build_multi_media_metadata_args("  https://www.instagram.com/p/Cx9AbC12345/  ");
+        assert_eq!(
+            args,
+            vec![
+                "--dump-single-json",
+                "--skip-download",
+                "--no-warnings",
+                "--no-color",
+                "--",
+                "https://www.instagram.com/p/Cx9AbC12345/",
+            ]
+        );
+        assert!(!args.contains(&"--no-playlist".to_string()));
+    }
+
+    #[test]
+    fn parse_raw_metadata_json_wraps_ndjson_lines_into_entries() {
+        let ndjson = concat!(
+            r#"{"id":"clip1","title":"Clip 1","duration":10}"#,
+            "\n",
+            r#"{"id":"clip2","title":"Clip 2","duration":20}"#,
+            "\n"
+        );
+        let parsed = parse_raw_metadata_json(ndjson).expect("parse ndjson multi-media");
+        assert_eq!(parsed.entry_type.as_deref(), Some("playlist"));
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(parsed.entries[0].as_ref().unwrap().id, "clip1");
+        assert_eq!(parsed.entries[1].as_ref().unwrap().id, "clip2");
     }
 }

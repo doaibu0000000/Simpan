@@ -502,6 +502,7 @@ mod tests {
             embed_metadata: false,
             embed_thumbnail: false,
             allow_playlist: false,
+            playlist_items: None,
         }
     }
 

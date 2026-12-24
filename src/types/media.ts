@@ -179,6 +179,7 @@ export interface EnqueueBatchPayload {
   includeAutoSubtitles?: boolean;
   embedMetadata?: boolean | null;
   embedThumbnail?: boolean | null;
+  playlistItems?: string | null;
 }
 
 export interface BatchEnqueueFailure {
@@ -226,10 +227,23 @@ export interface MediaFetchErrorPayload {
   isRetryable: boolean;
 }
 
+export interface CarouselMediaItem {
+  index: number;
+  id: string;
+  title: string;
+  url: string;
+  kind: MediaKind;
+  durationSeconds: number | null;
+  thumbnailUrl: string | null;
+  resolution: string | null;
+  extension: string | null;
+}
+
 export interface FetchMediaInfoResponse {
   ok: boolean;
   media: MediaInfo | null;
   presets: QualityPresetOption[];
+  carouselItems?: CarouselMediaItem[];
   parsedUrl: ParsedPlatformUrl | null;
   error: MediaFetchErrorPayload | null;
 }
@@ -287,6 +301,7 @@ export interface StartDownloadPayload {
   includeAutoSubtitles?: boolean;
   embedMetadata?: boolean | null;
   embedThumbnail?: boolean | null;
+  playlistItems?: string | null;
 }
 
 export interface StartDownloadResponse {

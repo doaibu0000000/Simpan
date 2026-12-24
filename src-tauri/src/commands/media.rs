@@ -4,16 +4,22 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
+use crate::core::engine::carousel::{
+    hydrate_carousel_parent_metadata, normalize_carousel_items, supports_multi_media_inspection,
+    CarouselMediaItem,
+};
 use crate::core::engine::formats::{
     build_quality_presets_for_platform, normalize_media_info, QualityPresetOption,
 };
-use crate::core::engine::metadata::{fetch_raw_metadata_with_binary, DEFAULT_METADATA_TIMEOUT};
+use crate::core::engine::metadata::{
+    fetch_raw_metadata_with_binary_mode, DEFAULT_METADATA_TIMEOUT,
+};
 use crate::core::engine::playlist::{
     fetch_playlist_with_binary, resolve_youtube_playlist_url, PlaylistInfo,
     DEFAULT_PLAYLIST_TIMEOUT,
 };
 use crate::core::engine::EngineError;
-use crate::core::models::MediaInfo;
+use crate::core::models::{MediaInfo, MediaKind};
 use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
 
 /// Payload error terstruktur yang dikirim ke frontend saat inspeksi metadata gagal.
@@ -32,6 +38,8 @@ pub struct FetchMediaInfoResponse {
     pub ok: bool,
     pub media: Option<MediaInfo>,
     pub presets: Vec<QualityPresetOption>,
+    #[serde(default)]
+    pub carousel_items: Vec<CarouselMediaItem>,
     pub parsed_url: Option<ParsedPlatformUrl>,
     pub error: Option<MediaFetchErrorPayload>,
 }
@@ -86,21 +94,42 @@ pub async fn fetch_media_info_with_binary(
                 ok: false,
                 media: None,
                 presets: Vec::new(),
+                carousel_items: Vec::new(),
                 parsed_url: None,
                 error: Some(map_engine_error(&engine_err)),
             };
         }
     };
 
-    match fetch_raw_metadata_with_binary(binary, &parsed_url.normalized_url, timeout).await {
+    let allow_multi_media = supports_multi_media_inspection(&parsed_url);
+
+    match fetch_raw_metadata_with_binary_mode(
+        binary,
+        &parsed_url.normalized_url,
+        allow_multi_media,
+        timeout,
+    )
+    .await
+    {
         Ok(raw_meta) => {
-            let media = normalize_media_info(&raw_meta, &parsed_url);
+            let carousel_items = normalize_carousel_items(&raw_meta, &parsed_url);
+            let effective_meta = if carousel_items.len() > 1 {
+                hydrate_carousel_parent_metadata(&raw_meta)
+            } else {
+                raw_meta
+            };
+
+            let mut media = normalize_media_info(&effective_meta, &parsed_url);
+            if carousel_items.len() > 1 {
+                media.kind = MediaKind::Carousel;
+            }
             let presets = build_quality_presets_for_platform(&media.formats, media.platform);
 
             FetchMediaInfoResponse {
                 ok: true,
                 media: Some(media),
                 presets,
+                carousel_items,
                 parsed_url: Some(parsed_url),
                 error: None,
             }
@@ -109,6 +138,7 @@ pub async fn fetch_media_info_with_binary(
             ok: false,
             media: None,
             presets: Vec::new(),
+            carousel_items: Vec::new(),
             parsed_url: Some(parsed_url),
             error: Some(map_engine_error(&err)),
         },
@@ -469,6 +499,55 @@ mod tests {
         assert!(json.contains("\"isAvailable\":false"));
         let roundtrip: FetchPlaylistInfoResponse =
             serde_json::from_str(&json).expect("deserialize FetchPlaylistInfoResponse");
+        assert_eq!(roundtrip, response);
+    }
+
+    #[tokio::test]
+    async fn fetch_media_info_with_binary_extracts_instagram_carousel_and_threads_multi_media() {
+        let dir = TempDirGuard::new("multi_media");
+        let fixture_path = dir.path.join("ig_carousel.json");
+        fs::write(
+            &fixture_path,
+            r#"{"id":"Cx9AbC12345","_type":"playlist","title":"Carousel Publik IG","uploader":"simpan.ig","entries":[{"id":"ig_1","playlist_index":1,"title":"Klip Pertama","duration":14,"thumbnail":"https://cdn.example/1.jpg","formats":[{"format_id":"v1","ext":"mp4","width":1080,"height":1920,"vcodec":"avc1","acodec":"mp4a"}]},{"id":"ig_2","playlist_index":2,"title":"Klip Kedua","duration":19,"thumbnail":"https://cdn.example/2.jpg","formats":[{"format_id":"v2","ext":"mp4","width":720,"height":1280,"vcodec":"avc1","acodec":"mp4a"}]}]}"#,
+        )
+        .expect("write ig carousel fixture");
+
+        let fixture_str = fixture_path.to_string_lossy().into_owned();
+        // Pastikan flag `--no-playlist` tidak diteruskan saat menginspeksi Instagram Carousel!
+        let mock_bin = write_mock_script(
+            &dir.path,
+            "mock-ytdlp-ig-carousel",
+            &format!(
+                "for arg in \"$@\"; do if [ \"$arg\" = \"--no-playlist\" ]; then echo 'ERROR: unexpected --no-playlist' >&2; exit 2; fi; done\ncat '{fixture_str}'"
+            ),
+            &format!("type \"{fixture_str}\""),
+        );
+
+        let response = fetch_media_info_with_binary(
+            &mock_bin,
+            "https://www.instagram.com/p/Cx9AbC12345/",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert!(response.ok, "unexpected error: {:?}", response.error);
+        let media = response.media.as_ref().expect("media payload");
+        assert_eq!(media.platform, Platform::Instagram);
+        assert_eq!(media.kind, MediaKind::Carousel);
+        assert_eq!(media.title, "Carousel Publik IG");
+        assert_eq!(
+            media.thumbnail_url.as_deref(),
+            Some("https://cdn.example/1.jpg")
+        );
+        assert_eq!(response.carousel_items.len(), 2);
+        assert_eq!(response.carousel_items[0].index, 1);
+        assert_eq!(response.carousel_items[1].index, 2);
+        assert!(!response.presets.is_empty());
+
+        let json = serde_json::to_string(&response).expect("serialize carousel response");
+        assert!(json.contains("\"carouselItems\""));
+        let roundtrip: FetchMediaInfoResponse =
+            serde_json::from_str(&json).expect("deserialize carousel response");
         assert_eq!(roundtrip, response);
     }
 }

@@ -19,6 +19,7 @@ import {
 } from "../../lib/tauri";
 import {
   PLATFORM_LIST,
+  type CarouselMediaItem,
   type DownloadProgress,
   type DownloadStatus,
   type DownloadStatusEvent,
@@ -49,6 +50,10 @@ import {
 import { InspectErrorAlert } from "../InspectErrorAlert";
 import { MediaPreviewCard } from "../MediaPreviewCard";
 import { MediaPreviewSkeleton } from "../MediaPreviewSkeleton";
+import {
+  MultiMediaPicker,
+  type MultiMediaDownloadSubmission,
+} from "../MultiMediaPicker";
 import {
   PlaylistPicker,
   type PlaylistDownloadSubmission,
@@ -152,6 +157,7 @@ function formatSelectionCardLabel(selection: FormatSelection): string {
 function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
   media: MediaInfo;
   presets: QualityPresetOption[];
+  carouselItems: CarouselMediaItem[];
 } {
   const platformName =
     PLATFORM_LIST.find((item) => item.id === parsed.platform)?.name ??
@@ -261,7 +267,75 @@ function buildBrowserPreviewSample(parsed: ParsedPlatformUrl): {
     },
   ];
 
-  return { media, presets };
+  const carouselItems: CarouselMediaItem[] =
+    parsed.platform === "instagram" && parsed.kindHint === "carousel"
+      ? [
+          {
+            index: 1,
+            id: `${contentId}-clip-1`,
+            title: "Klip Pembuka — Panorama Pagi",
+            url: parsed.normalizedUrl,
+            kind: "video",
+            durationSeconds: 16,
+            thumbnailUrl: null,
+            resolution: "1080p",
+            extension: "mp4",
+          },
+          {
+            index: 2,
+            id: `${contentId}-clip-2`,
+            title: "Klip Kedua — Highlight Perjalanan",
+            url: parsed.normalizedUrl,
+            kind: "video",
+            durationSeconds: 24,
+            thumbnailUrl: null,
+            resolution: "1080p",
+            extension: "mp4",
+          },
+          {
+            index: 3,
+            id: `${contentId}-clip-3`,
+            title: "Klip Penutup — Sunset & Behind the Scenes",
+            url: parsed.normalizedUrl,
+            kind: "video",
+            durationSeconds: 12,
+            thumbnailUrl: null,
+            resolution: "720p",
+            extension: "mp4",
+          },
+        ]
+      : parsed.platform === "threads"
+        ? [
+            {
+              index: 1,
+              id: `${contentId}-th-1`,
+              title: "Threads Klip #1 — Demo Fitur Utama",
+              url: parsed.normalizedUrl,
+              kind: "video",
+              durationSeconds: 19,
+              thumbnailUrl: null,
+              resolution: "1080p",
+              extension: "mp4",
+            },
+            {
+              index: 2,
+              id: `${contentId}-th-2`,
+              title: "Threads Klip #2 — Perbandingan Hasil Akhir",
+              url: parsed.normalizedUrl,
+              kind: "video",
+              durationSeconds: 14,
+              thumbnailUrl: null,
+              resolution: "720p",
+              extension: "mp4",
+            },
+          ]
+        : [];
+
+  if (carouselItems.length > 1) {
+    media.kind = "carousel";
+  }
+
+  return { media, presets, carouselItems };
 }
 
 function buildBrowserPreviewPlaylist(parsed: ParsedPlatformUrl): PlaylistInfo {
@@ -361,6 +435,10 @@ export function DownloadView() {
   const [qualityPresets, setQualityPresets] = useState<QualityPresetOption[]>(
     [],
   );
+  const [inspectedCarouselItems, setInspectedCarouselItems] = useState<
+    CarouselMediaItem[]
+  >([]);
+  const [isSubmittingCarousel, setIsSubmittingCarousel] = useState(false);
   const [isSimulatedPreview, setIsSimulatedPreview] = useState(false);
   const [inspectedPlaylist, setInspectedPlaylist] =
     useState<PlaylistInfo | null>(null);
@@ -500,6 +578,7 @@ export function DownloadView() {
         setIsInspecting(false);
         setInspectedMedia(null);
         setQualityPresets([]);
+        setInspectedCarouselItems([]);
         setIsSimulatedPreview(false);
         setInspectedPlaylist(null);
         setIsPlaylistSimulated(false);
@@ -517,6 +596,7 @@ export function DownloadView() {
     setInspectError(null);
     setInspectedMedia(null);
     setQualityPresets([]);
+    setInspectedCarouselItems([]);
     setIsSimulatedPreview(false);
     setInspectedPlaylist(null);
 
@@ -587,6 +667,7 @@ export function DownloadView() {
         if (requestSeq !== inspectSeqRef.current) return;
         setInspectedMedia(sample.media);
         setQualityPresets(sample.presets);
+        setInspectedCarouselItems(sample.carouselItems);
         setIsSimulatedPreview(true);
         setIsInspecting(false);
         return;
@@ -599,11 +680,13 @@ export function DownloadView() {
         if (response.ok && response.media) {
           setInspectedMedia(response.media);
           setQualityPresets(response.presets);
+          setInspectedCarouselItems(response.carouselItems ?? []);
           setIsSimulatedPreview(false);
           setInspectError(null);
         } else {
           setInspectedMedia(null);
           setQualityPresets([]);
+          setInspectedCarouselItems([]);
           setIsSimulatedPreview(false);
           setInspectError(
             response.error ?? {
@@ -617,6 +700,7 @@ export function DownloadView() {
         if (requestSeq !== inspectSeqRef.current) return;
         setInspectedMedia(null);
         setQualityPresets([]);
+        setInspectedCarouselItems([]);
         setIsSimulatedPreview(false);
         setInspectError({
           code: "process_failed",
@@ -1069,6 +1153,7 @@ export function DownloadView() {
     setIsInspecting(false);
     setInspectedMedia(null);
     setQualityPresets([]);
+    setInspectedCarouselItems([]);
     setInspectedPlaylist(null);
     setIsPlaylistSimulated(false);
     setInspectError(null);
@@ -1246,6 +1331,168 @@ export function DownloadView() {
         });
       } finally {
         setIsSubmittingPlaylist(false);
+      }
+    },
+    [outputDir, pushToast, startBrowserPreviewDownload],
+  );
+
+  const handleStartMultiMediaDownload = useCallback(
+    async (submission: MultiMediaDownloadSubmission) => {
+      if (submission.items.length === 0) return;
+
+      setDirError(null);
+      setDirHint(null);
+      setQueueActionError(null);
+      setBatchNotice(null);
+
+      if (!isTauriRuntime()) {
+        const previewDir = outputDir || BROWSER_PREVIEW_DIR;
+        for (const item of submission.items) {
+          const itemMedia: MediaInfo = {
+            ...submission.media,
+            id: item.id,
+            title: `${submission.media.title} (#${item.index})`,
+            url: item.url,
+            kind: item.kind,
+            durationSeconds: item.durationSeconds,
+            thumbnailUrl: item.thumbnailUrl,
+          };
+          const selection: FormatSelection = {
+            mode: submission.mode,
+            preset: submission.preset,
+            label: submission.presetLabel,
+            extension: submission.extension,
+            estimatedFilesizeBytes:
+              submission.mode === "audio" ? 2_900_000 : 12_400_000,
+            subtitleMode: "none",
+            subtitleLang: null,
+            includeAutoSubtitles: false,
+          };
+          startBrowserPreviewDownload(itemMedia, selection, previewDir);
+        }
+
+        const summary = `${submission.items.length} item multi-media (#${submission.playlistItemsSpec}) dimasukkan ke simulasi antrean.`;
+        setBatchNotice(summary);
+        pushToast({
+          tone: "success",
+          title: "Multi-Media Masuk Antrean",
+          message: summary,
+          dedupeKey: "carousel-enqueued",
+        });
+        return;
+      }
+
+      setIsSubmittingCarousel(true);
+      try {
+        let targetDir = outputDir.trim();
+        if (!targetDir) {
+          targetDir = (await getDefaultDownloadDir()).trim();
+          setOutputDir(targetDir);
+        }
+
+        if (!targetDir) {
+          setDirError("Pilih folder tujuan unduhan terlebih dahulu.");
+          return;
+        }
+
+        const validation = await validateDownloadDir(targetDir);
+        if (!validation.valid || !validation.writable) {
+          setDirError(
+            validation.message ??
+              "Folder tujuan tidak valid atau tidak dapat ditulisi.",
+          );
+          return;
+        }
+
+        const resolvedDir = validation.normalizedPath ?? targetDir;
+        if (resolvedDir !== outputDir) {
+          setOutputDir(resolvedDir);
+        }
+
+        let enqueuedCount = 0;
+        let failedCount = 0;
+        const createdItems: ActiveDownloadItem[] = [];
+
+        for (const item of submission.items) {
+          const itemTitle = `${submission.media.title} (#${item.index})`;
+          try {
+            const response = await startDownload({
+              url: submission.media.url,
+              outputDir: resolvedDir,
+              preset: submission.preset,
+              platform: submission.media.platform,
+              title: itemTitle,
+              thumbnailUrl: item.thumbnailUrl ?? submission.media.thumbnailUrl,
+              customFilenameStem: itemTitle,
+              playlistItems: String(item.index),
+            });
+
+            if (response.ok && response.taskId) {
+              enqueuedCount += 1;
+              const taskId = response.taskId;
+              const buffered = earlyEventsRef.current.get(taskId);
+              earlyEventsRef.current.delete(taskId);
+
+              let created: ActiveDownloadItem = {
+                taskId,
+                title: itemTitle,
+                platform: submission.media.platform,
+                presetLabel: submission.presetLabel,
+                extension: submission.extension,
+                outputDir: resolvedDir,
+                outputPath: null,
+                status: response.status,
+                progress: buffered?.progress ?? null,
+                postprocessor: null,
+                errorMessage: null,
+                isSimulatedPreview: false,
+              };
+
+              if (buffered?.progress && created.status === "queued") {
+                created = { ...created, status: "downloading" };
+              }
+              if (buffered?.statusEvent) {
+                created = applyStatusEventToItem(created, buffered.statusEvent);
+              }
+              createdItems.push(created);
+            } else {
+              failedCount += 1;
+            }
+          } catch {
+            failedCount += 1;
+          }
+        }
+
+        if (createdItems.length > 0) {
+          const newIds = new Set(createdItems.map((item) => item.taskId));
+          setActiveDownloads((prev) => [
+            ...createdItems.reverse(),
+            ...prev.filter((item) => !newIds.has(item.taskId)),
+          ]);
+        }
+
+        if (enqueuedCount > 0) {
+          const suffix =
+            failedCount > 0 ? ` (${failedCount} item gagal dimulai)` : "";
+          const summary = `${enqueuedCount} item multi-media (#${submission.playlistItemsSpec}) dimasukkan ke antrean${suffix}.`;
+          setBatchNotice(summary);
+          pushToast({
+            tone: "success",
+            title: "Multi-Media Masuk Antrean",
+            message: summary,
+            dedupeKey: "carousel-enqueued",
+          });
+        } else {
+          const errMsg = "Gagal memasukkan klip multi-media ke antrean unduhan.";
+          setQueueActionError(errMsg);
+          pushToast({
+            tone: "error",
+            title: "Multi-Media Gagal Diantrekan",
+            message: errMsg,
+          });
+        }
+      } finally {
+        setIsSubmittingCarousel(false);
       }
     },
     [outputDir, pushToast, startBrowserPreviewDownload],
@@ -2068,7 +2315,31 @@ export function DownloadView() {
         />
       ) : null}
 
-      {inputMode === "single" && inspectedMedia && !isInspecting ? (
+      {inputMode === "single" &&
+      inspectedMedia &&
+      inspectedCarouselItems.length > 1 &&
+      !isInspecting ? (
+        <MultiMediaPicker
+          media={inspectedMedia}
+          items={inspectedCarouselItems}
+          isSimulatedPreview={isSimulatedPreview}
+          isSubmitting={isSubmittingCarousel}
+          onSubmitSelection={(submission) => {
+            void handleStartMultiMediaDownload(submission);
+          }}
+          onClose={() => {
+            setInspectedMedia(null);
+            setQualityPresets([]);
+            setInspectedCarouselItems([]);
+            setIsSimulatedPreview(false);
+          }}
+        />
+      ) : null}
+
+      {inputMode === "single" &&
+      inspectedMedia &&
+      inspectedCarouselItems.length <= 1 &&
+      !isInspecting ? (
         <MediaPreviewCard
           media={inspectedMedia}
           presets={qualityPresets}

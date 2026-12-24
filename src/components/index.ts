@@ -36,6 +36,11 @@ export {
   type MediaPreviewSkeletonProps,
 } from "./MediaPreviewSkeleton";
 export {
+  MultiMediaPicker,
+  type MultiMediaDownloadSubmission,
+  type MultiMediaPickerProps,
+} from "./MultiMediaPicker";
+export {
   PlaylistPicker,
   type PlaylistDownloadSubmission,
   type PlaylistPickerProps,

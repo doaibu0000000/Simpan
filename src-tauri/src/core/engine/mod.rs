@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod carousel;
 pub mod download;
 pub mod formats;
 pub mod metadata;

@@ -55,6 +55,7 @@ pub struct DownloadCommandOptions {
     pub embed_metadata: bool,
     pub embed_thumbnail: bool,
     pub allow_playlist: bool,
+    pub playlist_items: Option<String>,
 }
 
 impl DownloadCommandOptions {
@@ -91,6 +92,7 @@ impl From<&DownloadRequest> for DownloadCommandOptions {
             embed_metadata: is_audio,
             embed_thumbnail: is_audio,
             allow_playlist: false,
+            playlist_items: None,
         }
     }
 }
@@ -186,6 +188,73 @@ pub fn validate_subtitle_lang(lang: &str) -> Result<&str, EngineError> {
     Ok(trimmed)
 }
 
+/// Memvalidasi spesifikasi `--playlist-items` `yt-dlp` (mis. `"1"`, `"1,3"`, `"2-4"`, `"1,3-5"`).
+/// Hanya mengizinkan indeks 1-based positif, koma, dan rentang `start-end` (`start <= end`)
+/// untuk mencegah flag injection seperti `--exec=...`.
+pub fn validate_playlist_items(spec: &str) -> Result<&str, EngineError> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.starts_with('-') {
+        return Err(EngineError::InvalidOrUnsupportedUrl {
+            message: "Spesifikasi pilihan item carousel/playlist tidak valid.".to_string(),
+        });
+    }
+
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'-'))
+    {
+        return Err(EngineError::InvalidOrUnsupportedUrl {
+            message: "Spesifikasi pilihan item hanya boleh berisi angka, koma, dan tanda hubung."
+                .to_string(),
+        });
+    }
+
+    for part in trimmed.split(',') {
+        if part.is_empty() {
+            return Err(EngineError::InvalidOrUnsupportedUrl {
+                message: "Spesifikasi pilihan item mengandung pemisah koma kosong.".to_string(),
+            });
+        }
+
+        if let Some((start_str, end_str)) = part.split_once('-') {
+            if start_str.is_empty() || end_str.is_empty() || end_str.contains('-') {
+                return Err(EngineError::InvalidOrUnsupportedUrl {
+                    message: "Rentang item carousel/playlist tidak valid.".to_string(),
+                });
+            }
+            let start = start_str.parse::<u32>().map_err(|_| {
+                EngineError::InvalidOrUnsupportedUrl {
+                    message: "Nomor awal rentang item tidak valid.".to_string(),
+                }
+            })?;
+            let end = end_str.parse::<u32>().map_err(|_| {
+                EngineError::InvalidOrUnsupportedUrl {
+                    message: "Nomor akhir rentang item tidak valid.".to_string(),
+                }
+            })?;
+            if start == 0 || end < start {
+                return Err(EngineError::InvalidOrUnsupportedUrl {
+                    message: "Rentang item harus dimulai minimal dari 1 dengan batas akhir >= awal."
+                        .to_string(),
+                });
+            }
+        } else {
+            let index = part.parse::<u32>().map_err(|_| {
+                EngineError::InvalidOrUnsupportedUrl {
+                    message: "Nomor item carousel/playlist tidak valid.".to_string(),
+                }
+            })?;
+            if index == 0 {
+                return Err(EngineError::InvalidOrUnsupportedUrl {
+                    message: "Nomor item carousel/playlist harus >= 1.".to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(trimmed)
+}
+
 /// Merakit argumen CLI `yt-dlp` yang aman untuk mengunduh konten publik & muxing via FFmpeg.
 pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<String>, EngineError> {
     let parsed_url = detect_platform_url(&options.url).map_err(|err| {
@@ -203,6 +272,19 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
 
     let is_tiktok = parsed_url.platform == Platform::TikTok;
     let is_audio = is_audio_preset(&options.preset);
+    let validated_playlist_items = match options
+        .playlist_items
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(spec) => Some(validate_playlist_items(spec)?.to_string()),
+        None => None,
+    };
+    let is_multi_item_selection = validated_playlist_items
+        .as_deref()
+        .map(|spec| spec.contains(',') || spec.contains('-'))
+        .unwrap_or(false);
 
     let output_template = match options.custom_filename_stem.as_deref() {
         Some(stem) if !stem.trim().is_empty() => {
@@ -217,7 +299,12 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
             } else {
                 stem.to_string()
             };
-            format!("{}.%(ext)s", sanitize_filename_stem(&effective_stem))
+            let sanitized = sanitize_filename_stem(&effective_stem);
+            if is_multi_item_selection {
+                format!("{sanitized} - %(playlist_index)s.%(ext)s")
+            } else {
+                format!("{sanitized}.%(ext)s")
+            }
         }
         _ if is_tiktok && is_audio => TIKTOK_SOUND_OUTPUT_TEMPLATE.to_string(),
         _ if is_tiktok => TIKTOK_VIDEO_OUTPUT_TEMPLATE.to_string(),
@@ -241,7 +328,10 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         output_template,
     ];
 
-    if !options.allow_playlist {
+    if let Some(items_spec) = validated_playlist_items {
+        args.push("--playlist-items".to_string());
+        args.push(items_spec);
+    } else if !options.allow_playlist {
         args.push("--no-playlist".to_string());
     }
 
@@ -398,6 +488,7 @@ mod tests {
             embed_metadata: false,
             embed_thumbnail: false,
             allow_playlist: false,
+            playlist_items: None,
         }
     }
 
@@ -689,5 +780,70 @@ mod tests {
         assert!(args.contains(&"--merge-output-format".to_string()));
         assert!(args.contains(&"mp4".to_string()));
         assert!(!args.contains(&TIKTOK_VIDEO_SORT_SPEC.to_string()));
+    }
+
+    #[test]
+    fn validate_playlist_items_accepts_valid_specs_and_rejects_unsafe_inputs() {
+        for valid in ["1", " 2 ", "1,3", "1-3", "1,3-5,8"] {
+            assert!(
+                validate_playlist_items(valid).is_ok(),
+                "expected '{valid}' to be valid"
+            );
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "0",
+            "1,0",
+            "3-1",
+            "-1",
+            "1-",
+            "1--2",
+            "1,",
+            ",2",
+            "--exec=calc",
+            "1;whoami",
+            "1 2",
+        ] {
+            assert!(
+                validate_playlist_items(invalid).is_err(),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn build_download_args_includes_playlist_items_and_omits_no_playlist_for_carousel() {
+        let mut opts = base_options(DownloadQualityPreset::P1080);
+        opts.url = "https://www.instagram.com/p/Cx9AbC12345/".to_string();
+        opts.custom_filename_stem = Some("Carousel Liburan".to_string());
+        opts.playlist_items = Some("1,3".to_string());
+
+        let args = build_download_args(&opts).expect("build carousel multi-item args");
+        assert!(args.contains(&"--playlist-items".to_string()));
+        assert!(args.contains(&"1,3".to_string()));
+        assert!(!args.contains(&"--no-playlist".to_string()));
+        assert!(args.contains(&"Carousel Liburan - %(playlist_index)s.%(ext)s".to_string()));
+
+        // Single-item selection menjaga nama file tunggal yang rapi.
+        let mut single_item = base_options(DownloadQualityPreset::Best);
+        single_item.url = "https://www.threads.com/@simpan/post/CuX_uyAB012".to_string();
+        single_item.custom_filename_stem = Some("Threads Klip #2".to_string());
+        single_item.playlist_items = Some("2".to_string());
+
+        let single_args = build_download_args(&single_item).expect("build single-item threads args");
+        assert!(single_args.contains(&"--playlist-items".to_string()));
+        assert!(single_args.contains(&"2".to_string()));
+        assert!(!single_args.contains(&"--no-playlist".to_string()));
+        assert!(single_args.contains(&"Threads Klip #2.%(ext)s".to_string()));
+
+        // Input playlist_items berbahaya harus ditolak.
+        let mut unsafe_opts = base_options(DownloadQualityPreset::Best);
+        unsafe_opts.playlist_items = Some("--exec=calc".to_string());
+        assert!(matches!(
+            build_download_args(&unsafe_opts),
+            Err(EngineError::InvalidOrUnsupportedUrl { .. })
+        ));
     }
 }
