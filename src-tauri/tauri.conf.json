@@ -12,25 +12,66 @@
   "app": {
     "windows": [
       {
-        "title": "Simpan — Multi-Platform Video Downloader",
-        "width": 1024,
-        "height": 720,
-        "minWidth": 760,
-        "minHeight": 560,
-        "resizable": true
+        "label": "main",
+        "title": "Simpan — Public Multi-Platform Media Downloader",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 820,
+        "minHeight": 580,
+        "center": true,
+        "resizable": true,
+        "maximized": false,
+        "fullscreen": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' asset: http://asset.localhost https://asset.localhost https: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "msi", "dmg", "app", "deb", "appimage"],
+    "publisher": "Doa Ibu & Dev Vis",
+    "copyright": "Copyright © 2026 Simpan Contributors",
+    "category": "Utility",
+    "shortDescription": "Pengunduh video & audio publik lintas 7 platform berbasis Tauri v2, yt-dlp, dan FFmpeg.",
+    "longDescription": "Simpan adalah aplikasi desktop lintas platform (Windows, macOS, Linux) untuk mengunduh video dan audio publik (non-DRM) dari TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, dan Threads lengkap dengan antrean paralel, ekstraksi audio FFmpeg, subtitle, dan riwayat lokal.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "languages": ["Indonesian", "English"]
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "dmg": {
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        }
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "video"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
   }
 }
