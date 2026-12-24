@@ -24,6 +24,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::ping,
             commands::dependencies::check_dependencies,
+            commands::dependencies::check_ytdlp_update_status,
+            commands::dependencies::run_ytdlp_update,
             commands::platform::detect_platform,
             commands::platform::detect_batch_platforms,
             commands::media::fetch_media_info,

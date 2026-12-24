@@ -6,6 +6,7 @@ pub mod metadata;
 pub mod playlist;
 pub mod progress;
 pub mod runner;
+pub mod updater;
 
 use serde::{Deserialize, Serialize};
 
