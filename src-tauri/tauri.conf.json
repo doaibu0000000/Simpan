@@ -31,10 +31,10 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "dmg", "app", "deb", "appimage"],
-    "publisher": "Doa Ibu & Dev Vis",
-    "copyright": "Copyright © 2026 Simpan Contributors",
+    "publisher": "Simpan Contributors",
+    "copyright": "Copyright (c) 2026 Simpan Contributors",
     "category": "Utility",
-    "shortDescription": "Cross-platform public video & audio downloader for 7 platforms powered by Tauri v2, yt-dlp, and FFmpeg.",
+    "shortDescription": "Cross-platform public video and audio downloader for 7 platforms powered by Tauri v2, yt-dlp, and FFmpeg.",
     "longDescription": "Simpan is a cross-platform desktop application (Windows, macOS, Linux) for downloading public (non-DRM) video and audio from TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, and Threads with a parallel queue, FFmpeg audio extraction, subtitles, and local history.",
     "icon": [
       "icons/32x32.png",
