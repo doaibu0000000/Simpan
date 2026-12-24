@@ -8,6 +8,10 @@ use crate::core::engine::formats::{
     build_quality_presets, normalize_media_info, QualityPresetOption,
 };
 use crate::core::engine::metadata::{fetch_raw_metadata_with_binary, DEFAULT_METADATA_TIMEOUT};
+use crate::core::engine::playlist::{
+    fetch_playlist_with_binary, resolve_youtube_playlist_url, PlaylistInfo,
+    DEFAULT_PLAYLIST_TIMEOUT,
+};
 use crate::core::engine::EngineError;
 use crate::core::models::MediaInfo;
 use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
@@ -28,6 +32,16 @@ pub struct FetchMediaInfoResponse {
     pub ok: bool,
     pub media: Option<MediaInfo>,
     pub presets: Vec<QualityPresetOption>,
+    pub parsed_url: Option<ParsedPlatformUrl>,
+    pub error: Option<MediaFetchErrorPayload>,
+}
+
+/// Respons lengkap Tauri IPC command `fetch_playlist_info`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchPlaylistInfoResponse {
+    pub ok: bool,
+    pub playlist: Option<PlaylistInfo>,
     pub parsed_url: Option<ParsedPlatformUrl>,
     pub error: Option<MediaFetchErrorPayload>,
 }
@@ -107,6 +121,63 @@ pub async fn fetch_media_info(url: String) -> FetchMediaInfoResponse {
     let binary =
         find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
     fetch_media_info_with_binary(&binary, &url, DEFAULT_METADATA_TIMEOUT).await
+}
+
+/// Helper testable untuk alur inspeksi playlist publik YouTube memakai `--flat-playlist`.
+pub async fn fetch_playlist_info_with_binary(
+    binary: &Path,
+    raw_url: &str,
+    timeout: Duration,
+) -> FetchPlaylistInfoResponse {
+    let parsed_url = match detect_platform_url(raw_url) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            let engine_err = EngineError::InvalidOrUnsupportedUrl {
+                message: err.message(),
+            };
+            return FetchPlaylistInfoResponse {
+                ok: false,
+                playlist: None,
+                parsed_url: None,
+                error: Some(map_engine_error(&engine_err)),
+            };
+        }
+    };
+
+    let playlist_url = match resolve_youtube_playlist_url(&parsed_url) {
+        Ok(url) => url,
+        Err(err) => {
+            return FetchPlaylistInfoResponse {
+                ok: false,
+                playlist: None,
+                parsed_url: Some(parsed_url),
+                error: Some(map_engine_error(&err)),
+            };
+        }
+    };
+
+    match fetch_playlist_with_binary(binary, &playlist_url, timeout).await {
+        Ok(playlist) => FetchPlaylistInfoResponse {
+            ok: true,
+            playlist: Some(playlist),
+            parsed_url: Some(parsed_url),
+            error: None,
+        },
+        Err(err) => FetchPlaylistInfoResponse {
+            ok: false,
+            playlist: None,
+            parsed_url: Some(parsed_url),
+            error: Some(map_engine_error(&err)),
+        },
+    }
+}
+
+/// Tauri async IPC command untuk mengambil daftar video dalam playlist publik YouTube.
+#[tauri::command]
+pub async fn fetch_playlist_info(url: String) -> FetchPlaylistInfoResponse {
+    let binary =
+        find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+    fetch_playlist_info_with_binary(&binary, &url, DEFAULT_PLAYLIST_TIMEOUT).await
 }
 
 #[cfg(test)]
@@ -340,5 +411,64 @@ mod tests {
                 serde_json::from_str(&json).expect("deserialize MediaFetchErrorPayload");
             assert_eq!(roundtrip, payload);
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_playlist_info_rejects_non_playlist_url_before_spawning_binary() {
+        let response = fetch_playlist_info_with_binary(
+            Path::new("simpan-nonexistent-binary"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            Duration::from_secs(2),
+        )
+        .await;
+
+        assert!(!response.ok);
+        assert!(response.playlist.is_none());
+        assert!(response.parsed_url.is_some());
+        let err = response.error.expect("structured error expected");
+        assert_eq!(err.code, "invalid_or_unsupported_url");
+        assert!(!err.is_retryable);
+    }
+
+    #[tokio::test]
+    async fn fetch_playlist_info_with_binary_parses_watch_list_url_and_serializes_camel_case() {
+        let dir = TempDirGuard::new("playlist_ok");
+        let fixture_path = dir.path.join("playlist_cmd.json");
+        fs::write(
+            &fixture_path,
+            r#"{"id":"PLSimpanCmd","title":"Koleksi Tutorial Publik","uploader":"Simpan Dev","entries":[{"id":"dQw4w9WgXcQ","title":"Episode 1","duration":210},{"id":"del00000001","title":"[Deleted video]"}]}"#,
+        )
+        .expect("write playlist cmd fixture");
+
+        let fixture_str = fixture_path.to_string_lossy().into_owned();
+        let mock_bin = write_mock_script(
+            &dir.path,
+            "mock-ytdlp-cmd-playlist",
+            &format!("cat '{fixture_str}'"),
+            &format!("type \"{fixture_str}\""),
+        );
+
+        let response = fetch_playlist_info_with_binary(
+            &mock_bin,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLSimpanCmd",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert!(response.ok);
+        assert!(response.error.is_none());
+        let playlist = response.playlist.as_ref().expect("playlist payload");
+        assert_eq!(playlist.id, "PLSimpanCmd");
+        assert_eq!(playlist.total_count, 2);
+        assert_eq!(playlist.available_count, 1);
+
+        let json =
+            serde_json::to_string(&response).expect("serialize FetchPlaylistInfoResponse");
+        assert!(json.contains("\"totalCount\":2"));
+        assert!(json.contains("\"availableCount\":1"));
+        assert!(json.contains("\"isAvailable\":false"));
+        let roundtrip: FetchPlaylistInfoResponse =
+            serde_json::from_str(&json).expect("deserialize FetchPlaylistInfoResponse");
+        assert_eq!(roundtrip, response);
     }
 }

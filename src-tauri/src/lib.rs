@@ -15,6 +15,7 @@ pub fn run() {
             commands::platform::detect_platform,
             commands::platform::detect_batch_platforms,
             commands::media::fetch_media_info,
+            commands::media::fetch_playlist_info,
             commands::download::start_download,
             commands::filesystem::get_default_download_dir,
             commands::filesystem::validate_download_dir,

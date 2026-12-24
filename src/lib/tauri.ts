@@ -13,6 +13,7 @@ import type {
   EnqueueBatchResponse,
   EnqueueDownloadResponse,
   FetchMediaInfoResponse,
+  FetchPlaylistInfoResponse,
   OpenActionResponse,
   PingResponse,
   PlatformDetectionResponse,
@@ -74,6 +75,15 @@ export async function fetchMediaInfo(
   url: string,
 ): Promise<FetchMediaInfoResponse> {
   return invoke<FetchMediaInfoResponse>("fetch_media_info", { url });
+}
+
+/**
+ * Mengambil daftar item video dari playlist publik YouTube melalui `yt-dlp --flat-playlist`.
+ */
+export async function fetchPlaylistInfo(
+  url: string,
+): Promise<FetchPlaylistInfoResponse> {
+  return invoke<FetchPlaylistInfoResponse>("fetch_playlist_info", { url });
 }
 
 /**
