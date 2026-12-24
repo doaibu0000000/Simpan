@@ -139,6 +139,7 @@ pub fn build_batch_item_payloads(
                 include_auto_subtitles: payload.include_auto_subtitles,
                 embed_metadata: payload.embed_metadata,
                 embed_thumbnail: payload.embed_thumbnail,
+                playlist_items: None,
             };
             (item.line_number, single)
         })
@@ -469,6 +470,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
+            playlist_items: None,
         };
         assert_eq!(resolve_platform_for_payload(&tiktok_payload), Platform::TikTok);
 
@@ -527,6 +529,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
+            playlist_items: None,
         };
 
         let spec = prepare_enqueue_spec(&payload).expect("build enqueue spec");
@@ -556,6 +559,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
+            playlist_items: None,
         };
 
         let spec = prepare_enqueue_spec(&payload).expect("build fallback spec");

@@ -42,6 +42,8 @@ pub struct StartDownloadPayload {
     pub embed_metadata: Option<bool>,
     #[serde(default)]
     pub embed_thumbnail: Option<bool>,
+    #[serde(default)]
+    pub playlist_items: Option<String>,
 }
 
 /// Respons segera dari IPC command `start_download`.
@@ -83,6 +85,13 @@ pub fn build_options_from_payload(
         SubtitleDownloadMode::None
     });
 
+    let has_playlist_items = payload
+        .playlist_items
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+
     DownloadCommandOptions {
         url: payload.url.clone(),
         output_dir: payload.output_dir.clone(),
@@ -97,7 +106,8 @@ pub fn build_options_from_payload(
         // Untuk mode audio MP3/M4A, embed metadata & cover thumbnail aktif default bila tidak dimatikan eksplisit.
         embed_metadata: payload.embed_metadata.unwrap_or(is_audio),
         embed_thumbnail: payload.embed_thumbnail.unwrap_or(is_audio),
-        allow_playlist: false,
+        allow_playlist: has_playlist_items,
+        playlist_items: payload.playlist_items.clone(),
     }
 }
 
@@ -161,6 +171,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: Some(true),
             embed_thumbnail: Some(false),
+            playlist_items: None,
         };
 
         let json = serde_json::to_string(&payload).expect("serialize StartDownloadPayload");
@@ -209,6 +220,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: Some(false),
             embed_thumbnail: Some(false),
+            playlist_items: None,
         };
 
         let opts = build_options_from_payload(&payload, None);
@@ -237,6 +249,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
+            playlist_items: None,
         };
 
         let opts = build_options_from_payload(&payload, None);
@@ -269,6 +282,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: Some(false),
             embed_thumbnail: Some(false),
+            playlist_items: None,
         };
 
         let opts = build_options_from_payload(&payload, None);
@@ -301,6 +315,7 @@ mod tests {
             include_auto_subtitles: true,
             embed_metadata: None,
             embed_thumbnail: None,
+            playlist_items: None,
         };
 
         let json = serde_json::to_string(&payload).expect("serialize subtitle payload");
@@ -337,6 +352,7 @@ mod tests {
             include_auto_subtitles: false,
             embed_metadata: None,
             embed_thumbnail: None,
+            playlist_items: None,
         };
 
         let opts = build_options_from_payload(&payload, None);
@@ -351,5 +367,38 @@ mod tests {
         assert!(args.contains(&"id".to_string()));
         assert!(!args.contains(&"--write-auto-subs".to_string()));
         assert!(!args.contains(&"--convert-subs".to_string()));
+    }
+
+    #[test]
+    fn build_options_forwards_playlist_items_and_serializes_camel_case() {
+        let payload = StartDownloadPayload {
+            url: "https://www.instagram.com/p/Cx9AbC12345/".to_string(),
+            output_dir: "C:/Users/demo/Downloads".to_string(),
+            preset: DownloadQualityPreset::Best,
+            platform: Some(Platform::Instagram),
+            title: Some("Carousel Bali".to_string()),
+            thumbnail_url: None,
+            audio_quality: None,
+            custom_filename_stem: Some("Carousel Bali".to_string()),
+            embed_subtitles: false,
+            subtitle_mode: None,
+            subtitle_lang: None,
+            include_auto_subtitles: false,
+            embed_metadata: None,
+            embed_thumbnail: None,
+            playlist_items: Some("1,3".to_string()),
+        };
+
+        let json = serde_json::to_string(&payload).expect("serialize carousel payload");
+        assert!(json.contains("\"playlistItems\":\"1,3\""));
+
+        let opts = build_options_from_payload(&payload, None);
+        assert!(opts.allow_playlist);
+        assert_eq!(opts.playlist_items.as_deref(), Some("1,3"));
+
+        let args = build_download_args(&opts).expect("build carousel download args");
+        assert!(args.contains(&"--playlist-items".to_string()));
+        assert!(args.contains(&"1,3".to_string()));
+        assert!(!args.contains(&"--no-playlist".to_string()));
     }
 }
