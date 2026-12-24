@@ -38,6 +38,7 @@ export {
 export { Sidebar, type SidebarProps } from "./Sidebar";
 export { SmartUrlInput, type SmartUrlInputProps } from "./SmartUrlInput";
 export { ThemeToggle, type ThemeToggleProps } from "./ThemeToggle";
+export { ToastProvider, type ToastProviderProps } from "./ToastProvider";
 export {
   APP_NAV_TABS,
   getNavTab,

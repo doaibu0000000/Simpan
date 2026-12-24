@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppShell,
   DependencyDoctorBanner,
@@ -6,20 +6,58 @@ import {
   QueueView,
   TabPlaceholderView,
   ThemeToggle,
+  ToastProvider,
   type AppTabId,
 } from "./components";
-import { useTheme } from "./hooks";
+import {
+  useDownloadEvents,
+  useTheme,
+  useToast,
+  type ToastAction,
+} from "./hooks";
 import {
   getDownloadQueue,
   isTauriRuntime,
   listenQueueUpdated,
+  openDownloadedFile,
+  revealInFolder,
 } from "./lib/tauri";
+import type { DownloadStatus, DownloadStatusEvent, QueueSnapshot } from "./types";
 
-export default function App() {
+interface CachedTaskMeta {
+  title: string;
+  outputDir: string;
+  outputPath: string | null;
+}
+
+function extractFilenameFromPath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const trimmed = path.trim();
+  if (!trimmed) return null;
+  const segments = trimmed.split(/[\\/]/).filter(Boolean);
+  return segments[segments.length - 1] ?? null;
+}
+
+function AppContent() {
   const [activeTab, setActiveTab] = useState<AppTabId>("download");
   const [queueBadgeCount, setQueueBadgeCount] = useState<number>(0);
   const { theme, toggleTheme } = useTheme();
+  const { pushToast } = useToast();
   const isDesktopRuntime = isTauriRuntime();
+
+  const taskMetaRef = useRef<Map<string, CachedTaskMeta>>(new Map());
+  const lastNotifiedStatusRef = useRef<Map<string, DownloadStatus>>(new Map());
+
+  const syncTaskMetaFromSnapshot = useCallback((snapshot: QueueSnapshot) => {
+    const map = taskMetaRef.current;
+    for (const task of snapshot.tasks) {
+      map.set(task.id, {
+        title: task.title?.trim() || task.request.url,
+        outputDir: task.request.outputDir,
+        outputPath: task.outputPath,
+      });
+    }
+  }, []);
 
   useEffect(() => {
     if (!isDesktopRuntime) return;
@@ -31,6 +69,7 @@ export default function App() {
       try {
         const snapshot = await getDownloadQueue();
         if (!disposed) {
+          syncTaskMetaFromSnapshot(snapshot);
           setQueueBadgeCount(snapshot.activeCount + snapshot.queuedCount);
         }
       } catch {
@@ -40,6 +79,7 @@ export default function App() {
       try {
         const unlisten = await listenQueueUpdated((snapshot) => {
           if (!disposed) {
+            syncTaskMetaFromSnapshot(snapshot);
             setQueueBadgeCount(snapshot.activeCount + snapshot.queuedCount);
           }
         });
@@ -61,7 +101,141 @@ export default function App() {
         unlistenQueue();
       }
     };
-  }, [isDesktopRuntime]);
+  }, [isDesktopRuntime, syncTaskMetaFromSnapshot]);
+
+  const handleGlobalDownloadStatus = useCallback(
+    (event: DownloadStatusEvent) => {
+      // Saat tugas dimulai/diulang kembali, bersihkan penanda terminal sebelumnya
+      // agar hasil percobaan baru dapat memunculkan toast kembali.
+      if (
+        event.status === "queued" ||
+        event.status === "inspecting" ||
+        event.status === "downloading"
+      ) {
+        lastNotifiedStatusRef.current.delete(event.taskId);
+        return;
+      }
+
+      if (
+        event.status !== "completed" &&
+        event.status !== "failed" &&
+        event.status !== "cancelled"
+      ) {
+        return;
+      }
+
+      if (lastNotifiedStatusRef.current.get(event.taskId) === event.status) {
+        return;
+      }
+      lastNotifiedStatusRef.current.set(event.taskId, event.status);
+
+      const meta = taskMetaRef.current.get(event.taskId);
+      const displayName =
+        meta?.title ??
+        extractFilenameFromPath(event.outputPath) ??
+        "Media publik";
+
+      if (event.status === "completed") {
+        const outputPath = event.outputPath ?? meta?.outputPath ?? null;
+        const outputDir = meta?.outputDir ?? null;
+        const actions: ToastAction[] = [];
+
+        if (outputPath) {
+          actions.push({
+            label: "Buka File",
+            onClick: async () => {
+              try {
+                const resp = await openDownloadedFile(outputPath);
+                if (!resp.ok) {
+                  pushToast({
+                    tone: "error",
+                    title: "Gagal Membuka File",
+                    message:
+                      resp.message ?? "File hasil unduhan tidak dapat dibuka.",
+                  });
+                }
+              } catch (err) {
+                pushToast({
+                  tone: "error",
+                  title: "Gagal Membuka File",
+                  message:
+                    err instanceof Error
+                      ? err.message
+                      : "Terjadi kesalahan saat membuka file.",
+                });
+              }
+            },
+          });
+        }
+
+        if (outputPath || outputDir) {
+          actions.push({
+            label: "Lihat Folder",
+            onClick: async () => {
+              try {
+                const resp = await revealInFolder(outputPath, outputDir);
+                if (!resp.ok) {
+                  pushToast({
+                    tone: "error",
+                    title: "Gagal Membuka Folder",
+                    message:
+                      resp.message ??
+                      "Folder hasil unduhan tidak dapat ditampilkan.",
+                  });
+                }
+              } catch (err) {
+                pushToast({
+                  tone: "error",
+                  title: "Gagal Membuka Folder",
+                  message:
+                    err instanceof Error
+                      ? err.message
+                      : "Terjadi kesalahan saat menampilkan folder.",
+                });
+              }
+            },
+          });
+        }
+
+        pushToast({
+          tone: "success",
+          title: "Unduhan Selesai",
+          message: displayName,
+          dedupeKey: `dl-status:${event.taskId}:completed`,
+          durationMs: 6500,
+          actions,
+        });
+        return;
+      }
+
+      if (event.status === "failed") {
+        pushToast({
+          tone: "error",
+          title: "Unduhan Gagal",
+          message: event.errorMessage
+            ? `${displayName} — ${event.errorMessage}`
+            : displayName,
+          dedupeKey: `dl-status:${event.taskId}:failed`,
+          durationMs: 7000,
+        });
+        return;
+      }
+
+      pushToast({
+        tone: "warning",
+        title: "Unduhan Dibatalkan",
+        message: displayName,
+        dedupeKey: `dl-status:${event.taskId}:cancelled`,
+        durationMs: 4200,
+      });
+    },
+    [pushToast],
+  );
+
+  useDownloadEvents({
+    onStatus: handleGlobalDownloadStatus,
+    enabled: isDesktopRuntime,
+  });
 
   function renderActiveView() {
     switch (activeTab) {
@@ -115,5 +289,13 @@ export default function App() {
     >
       {renderActiveView()}
     </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <AppContent />
+    </ToastProvider>
   );
 }
