@@ -1,67 +1,118 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AppShell,
-  ClipboardSuggestionBanner,
-  ClipboardWatcherToggle,
-  DependencyDoctorBanner,
-  DownloadView,
-  HistoryView,
-  KeyboardShortcutsModal,
-  PlatformMatrixModal,
-  QueueView,
-  SettingsView,
-  ThemeToggle,
+  type ClipboardEvent,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  BatchModal,
+  DependencyInstallModal,
+  DownloadOptionsModal,
+  DownloadRowCard,
+  HistoryPopover,
+  PlatformsModal,
+  SettingsModal,
   ToastProvider,
-  type AppTabId,
+  type SingleFormatChoice,
 } from "./components";
-import { HelpCircleIcon } from "./components/Icons";
 import {
-  extractCandidateClipboardUrl,
-  getPrimaryModifierLabel,
+  AlertTriangleIcon,
+  CloseIcon,
+  DownloadTrayIcon,
+  FolderOutlineIcon,
+  FolderSolidIcon,
+  GlobeIcon,
+  HistoryIcon,
+  ListPlusIcon,
+  PencilIcon,
+  RefreshIcon,
+  SettingsIcon,
+  TrashIcon,
+} from "./components/Icons";
+import {
   useClipboardWatcher,
   useDownloadEvents,
-  useKeyboardShortcuts,
   useTheme,
   useToast,
   type ToastAction,
 } from "./hooks";
+import {
+  detectBatchPlatformsInBrowser,
+  detectPlatformInBrowser,
+} from "./lib/platformFallback";
+import {
+  buildBrowserPreviewPlaylist,
+  buildBrowserPreviewSample,
+  buildInitialPreviewHistory,
+} from "./lib/previewFixtures";
 import {
   DEFAULT_APP_SETTINGS,
   readPreviewAppSettings,
   writePreviewAppSettings,
 } from "./lib/settings";
 import {
+  cancelDownloadTask,
+  checkDependencies,
+  checkYtDlpUpdateStatus,
+  clearDownloadHistory,
+  clearFinishedTasks,
+  deleteHistoryEntry,
+  detectPlatform,
+  enqueueBatchDownloads,
+  fetchMediaInfo,
+  fetchPlaylistInfo,
   getAppSettings,
+  getDefaultDownloadDir,
+  getDownloadHistory,
   getDownloadQueue,
+  isAndroidBridge,
   isTauriRuntime,
+  listenAndroidShareUrl,
   listenQueueUpdated,
   openDownloadedFile,
+  pickDownloadDirectory,
+  removeDownloadTask,
+  resetAppSettings,
+  retryDownloadTask,
   revealInFolder,
+  runYtDlpUpdate,
+  setQueueConcurrency,
+  startDownload,
   updateAppSettings,
+  validateDownloadDir,
 } from "./lib/tauri";
-import type {
-  AppSettings,
-  DownloadStatus,
-  DownloadStatusEvent,
-  QueueSnapshot,
+import {
+  PLATFORM_LIST,
+  type AppSettings,
+  type CarouselMediaItem,
+  type DependencyHealthReport,
+  type DownloadProgress,
+  type DownloadQualityPreset,
+  type DownloadStatus,
+  type DownloadStatusEvent,
+  type DownloadTask,
+  type HistoryEntry,
+  type MediaInfo,
+  type ParsedPlatformUrl,
+  type PlaylistEntry,
+  type PlaylistInfo,
+  type QualityPresetOption,
+  type YtDlpUpdateStatus,
 } from "./types";
 
-interface CachedTaskMeta {
-  title: string;
-  outputDir: string;
-  outputPath: string | null;
+const BROWSER_PREVIEW_DIR = "~/Downloads/Simpan";
+
+function isTerminalStatus(status: DownloadStatus): boolean {
+  return (
+    status === "completed" || status === "failed" || status === "cancelled"
+  );
 }
 
-function extractFilenameFromPath(path: string | null | undefined): string | null {
-  if (!path) return null;
-  const trimmed = path.trim();
-  if (!trimmed) return null;
-  const segments = trimmed.split(/[\\/]/).filter(Boolean);
-  return segments[segments.length - 1] ?? null;
-}
-
-function hasMultipleClipboardLines(rawText: string): boolean {
-  const lines = rawText
+function hasMultipleUrlLines(text: string): boolean {
+  const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("#"));
@@ -69,130 +120,226 @@ function hasMultipleClipboardLines(rawText: string): boolean {
 }
 
 function AppContent() {
-  const [activeTab, setActiveTab] = useState<AppTabId>("download");
-  const [queueBadgeCount, setQueueBadgeCount] = useState<number>(0);
-  const [isPlatformGuideOpen, setIsPlatformGuideOpen] = useState(false);
-  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
-  const [exampleUrlRequest, setExampleUrlRequest] = useState<{
-    url: string;
-    seq: number;
-  } | null>(null);
-  const [batchPasteRequest, setBatchPasteRequest] = useState<{
-    rawText: string;
-    seq: number;
-  } | null>(null);
-  const [downloadFocusSeq, setDownloadFocusSeq] = useState(0);
-  const [historyFocusSeq, setHistoryFocusSeq] = useState(0);
-  const [appSettings, setAppSettings] = useState<AppSettings | null>(() =>
-    isTauriRuntime() ? null : readPreviewAppSettings(),
-  );
-  const [isTogglingClipboard, setIsTogglingClipboard] = useState(false);
-  const [clipboardNoticeDismissed, setClipboardNoticeDismissed] =
-    useState(false);
-  const { theme, applyThemePreference, toggleTheme } = useTheme();
-  const { pushToast } = useToast();
   const isDesktopRuntime = isTauriRuntime();
+  const isAndroid = isAndroidBridge();
+  const { theme, applyThemePreference } = useTheme();
+  const { pushToast } = useToast();
 
-  const clipboardWatcherEnabled = Boolean(appSettings?.clipboardWatcherEnabled);
+  // Primary URL bar & error teaching tip
+  const [urlText, setUrlText] = useState("");
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const [isInspecting, setIsInspecting] = useState(false);
+  const urlInputRef = useRef<HTMLInputElement>(null);
+
+  // Download options modal state (Videos/Audio, Carousel, or Playlist)
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [inspectedMedia, setInspectedMedia] = useState<MediaInfo | null>(null);
+  const [inspectedPresets, setInspectedPresets] = useState<
+    QualityPresetOption[]
+  >([]);
+  const [inspectedCarousel, setInspectedCarousel] = useState<
+    CarouselMediaItem[]
+  >([]);
+  const [inspectedPlaylist, setInspectedPlaylist] =
+    useState<PlaylistInfo | null>(null);
+  const [inspectedParsedUrl, setInspectedParsedUrl] =
+    useState<ParsedPlatformUrl | null>(null);
+  const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false);
+
+  // Active & past session downloads shown in the center list
+  const [tasks, setTasks] = useState<DownloadTask[]>([]);
+  const [postprocessors, setPostprocessors] = useState<Record<string, string>>(
+    {},
+  );
+  const [pendingTaskMap, setPendingTaskMap] = useState<Record<string, boolean>>(
+    {},
+  );
+
+  // Destination folder ("Save to" bottom bar)
+  const [downloadDir, setDownloadDir] = useState<string>(
+    isDesktopRuntime ? "" : BROWSER_PREVIEW_DIR,
+  );
+
+  // Popovers & secondary modals
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>(() =>
+    isDesktopRuntime ? [] : buildInitialPreviewHistory(),
+  );
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchInitialText, setBatchInitialText] = useState("");
+  const [isSubmittingBatch, setIsSubmittingBatch] = useState(false);
+  const [platformsOpen, setPlatformsOpen] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  // Settings & dependencies
+  const [settings, setSettings] = useState<AppSettings>(() =>
+    isDesktopRuntime ? DEFAULT_APP_SETTINGS : readPreviewAppSettings(),
+  );
+  const [dependencies, setDependencies] =
+    useState<DependencyHealthReport | null>(null);
+  const [ytDlpStatus, setYtDlpStatus] = useState<YtDlpUpdateStatus | null>(
+    null,
+  );
+  const [isUpdatingYtDlp, setIsUpdatingYtDlp] = useState(false);
+
+  const lastNotifiedStatusRef = useRef<Map<string, DownloadStatus>>(new Map());
+  const previewTimersRef = useRef<Map<string, number>>(new Map());
+
+  // Live lightweight platform badge while typing in the URL input
+  const liveDetected = useMemo(() => {
+    const trimmed = urlText.trim();
+    if (!trimmed) return null;
+    const res = detectPlatformInBrowser(trimmed);
+    return res.supported ? res.parsed : null;
+  }, [urlText]);
+
+  const livePlatformMeta = useMemo(() => {
+    if (!liveDetected) return null;
+    return PLATFORM_LIST.find((p) => p.id === liveDetected.platform) ?? null;
+  }, [liveDetected]);
+
+  // Opt-in clipboard link detector
   const {
     suggestion: clipboardSuggestion,
-    permissionState: clipboardPermissionState,
-    isChecking: isCheckingClipboard,
     dismissSuggestion: dismissClipboardSuggestion,
     acceptSuggestion: acceptClipboardSuggestion,
-    checkNow: checkClipboardNow,
   } = useClipboardWatcher({
-    enabled: clipboardWatcherEnabled,
-    ignoreUrl: exampleUrlRequest?.url ?? null,
+    enabled: settings.clipboardWatcherEnabled,
+    ignoreUrl: urlText.trim() || null,
   });
 
-  const taskMetaRef = useRef<Map<string, CachedTaskMeta>>(new Map());
-  const lastNotifiedStatusRef = useRef<Map<string, DownloadStatus>>(new Map());
-
-  const syncTaskMetaFromSnapshot = useCallback((snapshot: QueueSnapshot) => {
-    const map = taskMetaRef.current;
-    for (const task of snapshot.tasks) {
-      map.set(task.id, {
-        title: task.title?.trim() || task.request.url,
-        outputDir: task.request.outputDir,
-        outputPath: task.outputPath,
-      });
-    }
+  // Clean up simulated preview timers on unmount
+  useEffect(() => {
+    const timers = previewTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearInterval(id);
+      }
+      timers.clear();
+    };
   }, []);
+
+  // Hydrate settings, default folder, dependencies, and queue on desktop startup
+  const refreshDependencies = useCallback(async () => {
+    if (!isDesktopRuntime) return;
+    try {
+      const [depReport, updateStatus] = await Promise.all([
+        checkDependencies(),
+        checkYtDlpUpdateStatus().catch(() => null),
+      ]);
+      setDependencies(depReport);
+      if (updateStatus) setYtDlpStatus(updateStatus);
+    } catch {
+      // Non-fatal during startup.
+    }
+  }, [isDesktopRuntime]);
 
   useEffect(() => {
     if (!isDesktopRuntime) return;
-
     let disposed = false;
     let unlistenQueue: (() => void) | null = null;
 
-    async function initQueueBadge() {
-      try {
-        const snapshot = await getDownloadQueue();
-        if (!disposed) {
-          syncTaskMetaFromSnapshot(snapshot);
-          setQueueBadgeCount(snapshot.activeCount + snapshot.queuedCount);
+    async function hydrateDesktop() {
+      const [settingsRes, defaultDir, queueSnap] = await Promise.all([
+        getAppSettings().catch(() => null),
+        getDefaultDownloadDir().catch(() => ""),
+        getDownloadQueue().catch(() => null),
+      ]);
+
+      if (disposed) return;
+
+      if (settingsRes?.settings) {
+        setSettings(settingsRes.settings);
+        if (settingsRes.settings.theme) {
+          applyThemePreference(settingsRes.settings.theme);
         }
-      } catch {
-        // Abaikan jika backend belum merespons saat startup.
+        setDownloadDir(settingsRes.settings.defaultDownloadDir || defaultDir);
+      } else if (defaultDir) {
+        setDownloadDir(defaultDir);
       }
+
+      if (queueSnap) {
+        setTasks(queueSnap.tasks);
+      }
+
+      void refreshDependencies();
 
       try {
         const unlisten = await listenQueueUpdated((snapshot) => {
           if (!disposed) {
-            syncTaskMetaFromSnapshot(snapshot);
-            setQueueBadgeCount(snapshot.activeCount + snapshot.queuedCount);
+            setTasks(snapshot.tasks);
           }
         });
-        if (disposed) {
-          unlisten();
-          return;
-        }
-        unlistenQueue = unlisten;
+        if (disposed) unlisten();
+        else unlistenQueue = unlisten;
       } catch {
-        // Abaikan bila runtime event tidak tersedia.
+        // Ignore if event bridge is unavailable.
       }
     }
 
-    void initQueueBadge();
+    void hydrateDesktop();
 
     return () => {
       disposed = true;
-      if (unlistenQueue) {
-        unlistenQueue();
-      }
+      unlistenQueue?.();
     };
-  }, [isDesktopRuntime, syncTaskMetaFromSnapshot]);
+  }, [applyThemePreference, isDesktopRuntime, refreshDependencies]);
 
-  useEffect(() => {
-    if (!isDesktopRuntime) return;
+  // Live progress and status updates from Rust backend
+  const handleLiveProgress = useCallback((progress: DownloadProgress) => {
+    setTasks((prev) =>
+      prev.map((task) =>
+        task.id === progress.taskId ? { ...task, progress } : task,
+      ),
+    );
+  }, []);
 
-    let disposed = false;
-    async function hydrateSavedSettings() {
-      try {
-        const resp = await getAppSettings();
-        if (!disposed) {
-          setAppSettings(resp.settings);
-          if (resp.settings.theme) {
-            applyThemePreference(resp.settings.theme);
-          }
-        }
-      } catch {
-        // Abaikan bila backend belum siap saat startup awal.
-      }
-    }
-
-    void hydrateSavedSettings();
-
-    return () => {
-      disposed = true;
-    };
-  }, [applyThemePreference, isDesktopRuntime]);
-
-  const handleGlobalDownloadStatus = useCallback(
+  const handleLiveStatus = useCallback(
     (event: DownloadStatusEvent) => {
-      // Saat tugas dimulai/diulang kembali, bersihkan penanda terminal sebelumnya
-      // agar hasil percobaan baru dapat memunculkan toast kembali.
+      if (event.postprocessor) {
+        setPostprocessors((prev) => ({
+          ...prev,
+          [event.taskId]: event.postprocessor!,
+        }));
+      }
+
+      setTasks((prev) =>
+        prev.map((task) => {
+          if (task.id !== event.taskId) return task;
+          return {
+            ...task,
+            status: event.status,
+            outputPath: event.outputPath ?? task.outputPath,
+            errorMessage:
+              event.status === "failed"
+                ? (event.errorMessage ?? task.errorMessage)
+                : event.status === "completed" || event.status === "cancelled"
+                  ? null
+                  : task.errorMessage,
+            progress:
+              event.status === "completed"
+                ? {
+                    taskId: event.taskId,
+                    percent: 100,
+                    downloadedBytes:
+                      task.progress?.totalBytes ??
+                      task.progress?.downloadedBytes ??
+                      0,
+                    totalBytes:
+                      task.progress?.totalBytes ??
+                      task.progress?.downloadedBytes ??
+                      null,
+                    speedBytesPerSec: null,
+                    etaSeconds: 0,
+                  }
+                : task.progress,
+          };
+        }),
+      );
+
       if (
         event.status === "queued" ||
         event.status === "inspecting" ||
@@ -215,471 +362,1221 @@ function AppContent() {
       }
       lastNotifiedStatusRef.current.set(event.taskId, event.status);
 
-      const meta = taskMetaRef.current.get(event.taskId);
-      const displayName =
-        meta?.title ??
-        extractFilenameFromPath(event.outputPath) ??
-        "Media publik";
-
       if (event.status === "completed") {
-        const outputPath = event.outputPath ?? meta?.outputPath ?? null;
-        const outputDir = meta?.outputDir ?? null;
         const actions: ToastAction[] = [];
-
-        if (outputPath) {
+        if (event.outputPath) {
           actions.push({
-            label: "Buka File",
+            label: "Show in folder",
             onClick: async () => {
-              try {
-                const resp = await openDownloadedFile(outputPath);
-                if (!resp.ok) {
-                  pushToast({
-                    tone: "error",
-                    title: "Gagal Membuka File",
-                    message:
-                      resp.message ?? "File hasil unduhan tidak dapat dibuka.",
-                  });
-                }
-              } catch (err) {
-                pushToast({
-                  tone: "error",
-                  title: "Gagal Membuka File",
-                  message:
-                    err instanceof Error
-                      ? err.message
-                      : "Terjadi kesalahan saat membuka file.",
-                });
-              }
+              await revealInFolder(event.outputPath, downloadDir);
             },
           });
         }
-
-        if (outputPath || outputDir) {
-          actions.push({
-            label: "Lihat Folder",
-            onClick: async () => {
-              try {
-                const resp = await revealInFolder(outputPath, outputDir);
-                if (!resp.ok) {
-                  pushToast({
-                    tone: "error",
-                    title: "Gagal Membuka Folder",
-                    message:
-                      resp.message ??
-                      "Folder hasil unduhan tidak dapat ditampilkan.",
-                  });
-                }
-              } catch (err) {
-                pushToast({
-                  tone: "error",
-                  title: "Gagal Membuka Folder",
-                  message:
-                    err instanceof Error
-                      ? err.message
-                      : "Terjadi kesalahan saat menampilkan folder.",
-                });
-              }
-            },
-          });
-        }
-
         pushToast({
           tone: "success",
-          title: "Unduhan Selesai",
-          message: displayName,
-          dedupeKey: `dl-status:${event.taskId}:completed`,
-          durationMs: 6500,
+          title: "Download finished",
+          message: event.outputPath?.split(/[\\/]/).pop() ?? "Saved to folder",
+          dedupeKey: `done:${event.taskId}`,
           actions,
         });
-        return;
-      }
-
-      if (event.status === "failed") {
+      } else if (event.status === "failed") {
         pushToast({
           tone: "error",
-          title: "Unduhan Gagal",
-          message: event.errorMessage
-            ? `${displayName} — ${event.errorMessage}`
-            : displayName,
-          dedupeKey: `dl-status:${event.taskId}:failed`,
-          durationMs: 7000,
+          title: "Download failed",
+          message: event.errorMessage ?? "Unable to download this media.",
+          dedupeKey: `fail:${event.taskId}`,
         });
-        return;
       }
-
-      pushToast({
-        tone: "warning",
-        title: "Unduhan Dibatalkan",
-        message: displayName,
-        dedupeKey: `dl-status:${event.taskId}:cancelled`,
-        durationMs: 4200,
-      });
     },
-    [pushToast],
+    [downloadDir, pushToast],
   );
 
   useDownloadEvents({
-    onStatus: handleGlobalDownloadStatus,
+    onProgress: handleLiveProgress,
+    onStatus: handleLiveStatus,
     enabled: isDesktopRuntime,
   });
 
-  const handleToggleClipboardWatcher = useCallback(
-    async (explicitNext?: boolean) => {
-      if (isTogglingClipboard) return;
+  // Load history whenever the History popover opens
+  const loadHistory = useCallback(async () => {
+    if (!isDesktopRuntime) return;
+    setIsLoadingHistory(true);
+    try {
+      const res = await getDownloadHistory();
+      setHistoryEntries(res.entries);
+    } catch {
+      // Ignore transient storage errors.
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, [isDesktopRuntime]);
 
-      const currentSettings =
-        appSettings ??
-        (isDesktopRuntime ? DEFAULT_APP_SETTINGS : readPreviewAppSettings());
-      const nextEnabled =
-        typeof explicitNext === "boolean"
-          ? explicitNext
-          : !currentSettings.clipboardWatcherEnabled;
+  const toggleHistoryPopover = useCallback(() => {
+    setHistoryOpen((prev) => {
+      const next = !prev;
+      if (next) void loadHistory();
+      return next;
+    });
+  }, [loadHistory]);
 
-      if (nextEnabled === currentSettings.clipboardWatcherEnabled) {
-        return;
-      }
+  // Helper to simulate progress cleanly when previewing in plain browser
+  const startPreviewDownload = useCallback(
+    (
+      title: string,
+      url: string,
+      platform: ParsedPlatformUrl["platform"],
+      preset: DownloadQualityPreset,
+      thumbnailUrl: string | null = null,
+    ) => {
+      const taskId = `preview-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const now = Date.now();
+      const totalBytes =
+        preset.type === "audio_mp3" || preset.type === "audio_m4a"
+          ? 3_600_000
+          : 22_400_000;
+      const ext =
+        preset.type === "audio_mp3"
+          ? "mp3"
+          : preset.type === "audio_m4a"
+            ? "m4a"
+            : "mp4";
 
-      setClipboardNoticeDismissed(false);
+      const newTask: DownloadTask = {
+        id: taskId,
+        request: {
+          url,
+          platform,
+          outputDir: downloadDir || BROWSER_PREVIEW_DIR,
+          preset,
+          embedSubtitles: false,
+          subtitleLang: null,
+        },
+        title,
+        thumbnailUrl,
+        status: "downloading",
+        progress: {
+          taskId,
+          percent: 8,
+          downloadedBytes: Math.round(totalBytes * 0.08),
+          totalBytes,
+          speedBytesPerSec: 3_200_000,
+          etaSeconds: 6,
+        },
+        outputPath: null,
+        errorMessage: null,
+        createdAtEpochMs: now,
+        updatedAtEpochMs: now,
+      };
 
-      if (!isDesktopRuntime) {
-        const updated: AppSettings = {
-          ...currentSettings,
-          clipboardWatcherEnabled: nextEnabled,
-        };
-        writePreviewAppSettings(updated);
-        setAppSettings(updated);
-        pushToast({
-          tone: "info",
-          title: nextEnabled
-            ? "Detektor Clipboard Aktif"
-            : "Detektor Clipboard Dimatikan",
-          message: nextEnabled
-            ? "Salin tautan dari 7 platform publik saat jendela aktif untuk mendapatkan saran auto-fill cepat."
-            : "Simpan tidak lagi memantau clipboard Anda.",
-          durationMs: 3600,
-        });
-        return;
-      }
+      setTasks((prev) => [newTask, ...prev]);
 
-      setIsTogglingClipboard(true);
-      try {
-        let baseSettings = appSettings;
-        if (!baseSettings) {
-          const loaded = await getAppSettings().catch(() => null);
-          baseSettings = loaded?.settings ?? DEFAULT_APP_SETTINGS;
+      let pct = 8;
+      const timerId = window.setInterval(() => {
+        pct = Math.min(100, pct + 23);
+        if (pct >= 100) {
+          window.clearInterval(timerId);
+          previewTimersRef.current.delete(taskId);
+          const outputPath = `${downloadDir || BROWSER_PREVIEW_DIR}/${title}.${ext}`;
+          setTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    status: "completed",
+                    outputPath,
+                    progress: {
+                      taskId,
+                      percent: 100,
+                      downloadedBytes: totalBytes,
+                      totalBytes,
+                      speedBytesPerSec: null,
+                      etaSeconds: 0,
+                    },
+                  }
+                : item,
+            ),
+          );
+          setHistoryEntries((prev) => [
+            {
+              id: `hist-${taskId}`,
+              url,
+              platform,
+              title,
+              uploader: null,
+              thumbnailUrl,
+              preset,
+              outputDir: downloadDir || BROWSER_PREVIEW_DIR,
+              outputPath,
+              filesizeBytes: totalBytes,
+              downloadedAtEpochMs: Date.now(),
+            },
+            ...prev,
+          ]);
+        } else {
+          setTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    progress: {
+                      taskId,
+                      percent: pct,
+                      downloadedBytes: Math.round((totalBytes * pct) / 100),
+                      totalBytes,
+                      speedBytesPerSec: 3_400_000,
+                      etaSeconds: Math.max(1, Math.round((100 - pct) / 20)),
+                    },
+                  }
+                : item,
+            ),
+          );
         }
+      }, 380);
+      previewTimersRef.current.set(taskId, timerId);
+    },
+    [downloadDir],
+  );
 
-        const resp = await updateAppSettings({
-          ...baseSettings,
-          clipboardWatcherEnabled: nextEnabled,
-        });
+  // Main "Download" button flow: inspect URL -> open DownloadOptionsModal
+  const inspectUrlAndOpenOptions = useCallback(
+    async (rawInput: string) => {
+      const trimmed = rawInput.trim();
+      if (!trimmed) {
+        setUrlError("Paste a video link first.");
+        urlInputRef.current?.focus();
+        return;
+      }
 
-        if (!resp.ok) {
-          pushToast({
-            tone: "error",
-            title: "Gagal Mengubah Detektor Clipboard",
-            message:
-              resp.errorMessage ??
-              "Pengaturan detektor clipboard gagal disimpan.",
-          });
+      if (hasMultipleUrlLines(trimmed)) {
+        setBatchInitialText(trimmed);
+        setBatchOpen(true);
+        return;
+      }
+
+      setUrlError(null);
+      setIsInspecting(true);
+
+      try {
+        const detection = isDesktopRuntime
+          ? await detectPlatform(trimmed)
+          : detectPlatformInBrowser(trimmed);
+
+        if (!detection.supported || !detection.parsed) {
+          setUrlError(
+            detection.message ??
+              "Unsupported link. Paste a public link from TikTok, YouTube, Instagram, Facebook, X, Pinterest, or Threads.",
+          );
           return;
         }
 
-        setAppSettings(resp.settings);
+        const parsed = detection.parsed;
+        setInspectedParsedUrl(parsed);
+
+        if (parsed.platform === "youtube" && parsed.kindHint === "playlist") {
+          if (!isDesktopRuntime) {
+            setInspectedMedia(null);
+            setInspectedPresets([]);
+            setInspectedCarousel([]);
+            setInspectedPlaylist(buildBrowserPreviewPlaylist(parsed));
+            setOptionsOpen(true);
+            return;
+          }
+
+          const plRes = await fetchPlaylistInfo(parsed.normalizedUrl);
+          if (!plRes.ok || !plRes.playlist) {
+            setUrlError(
+              plRes.error?.message ?? "Failed to inspect YouTube playlist.",
+            );
+            return;
+          }
+          setInspectedMedia(null);
+          setInspectedPresets([]);
+          setInspectedCarousel([]);
+          setInspectedPlaylist(plRes.playlist);
+          setOptionsOpen(true);
+          return;
+        }
+
+        if (!isDesktopRuntime) {
+          const sample = buildBrowserPreviewSample(parsed);
+          setInspectedMedia(sample.media);
+          setInspectedPresets(sample.presets);
+          setInspectedCarousel(sample.carouselItems);
+          setInspectedPlaylist(null);
+          setOptionsOpen(true);
+          return;
+        }
+
+        const infoRes = await fetchMediaInfo(parsed.normalizedUrl);
+        if (!infoRes.ok || !infoRes.media) {
+          setUrlError(
+            infoRes.error?.message ??
+              "Could not read media info. Make sure the link is public and non-DRM.",
+          );
+          return;
+        }
+
+        setInspectedMedia(infoRes.media);
+        setInspectedPresets(infoRes.presets);
+        setInspectedCarousel(infoRes.carouselItems ?? []);
+        setInspectedPlaylist(null);
+        setOptionsOpen(true);
+      } catch (err) {
+        setUrlError(
+          err instanceof Error ? err.message : "Failed to inspect link.",
+        );
+      } finally {
+        setIsInspecting(false);
+      }
+    },
+    [isDesktopRuntime],
+  );
+
+  const handleLoadPlaylistFromModal = useCallback(async () => {
+    if (!inspectedParsedUrl) return;
+    setIsLoadingPlaylist(true);
+    try {
+      if (!isDesktopRuntime) {
+        setInspectedPlaylist(buildBrowserPreviewPlaylist(inspectedParsedUrl));
+        return;
+      }
+      const plRes = await fetchPlaylistInfo(inspectedParsedUrl.normalizedUrl);
+      if (!plRes.ok || !plRes.playlist) {
         pushToast({
-          tone: nextEnabled ? "success" : "info",
-          title: nextEnabled
-            ? "Detektor Clipboard Aktif"
-            : "Detektor Clipboard Dimatikan",
-          message: nextEnabled
-            ? "Simpan akan menawarkan auto-fill saat Anda menyalin tautan publik dari 7 platform yang didukung."
-            : "Simpan berhenti membaca clipboard Anda (pengaturan tersimpan di settings.json).",
-          durationMs: 3800,
+          tone: "error",
+          title: "Playlist error",
+          message: plRes.error?.message ?? "Unable to load playlist.",
         });
+        return;
+      }
+      setInspectedPlaylist(plRes.playlist);
+    } finally {
+      setIsLoadingPlaylist(false);
+    }
+  }, [inspectedParsedUrl, isDesktopRuntime, pushToast]);
+
+  // Execute a chosen single format immediately from DownloadOptionsModal
+  const handleSelectSingleFormat = useCallback(
+    async (choice: SingleFormatChoice) => {
+      if (!inspectedMedia) return;
+      const targetDir = downloadDir.trim() || BROWSER_PREVIEW_DIR;
+      setOptionsOpen(false);
+      setUrlText("");
+      setUrlError(null);
+
+      if (!isDesktopRuntime) {
+        startPreviewDownload(
+          inspectedMedia.title,
+          inspectedMedia.url,
+          inspectedMedia.platform,
+          choice.preset,
+          inspectedMedia.thumbnailUrl,
+        );
+        return;
+      }
+
+      try {
+        const res = await startDownload({
+          url: inspectedMedia.url,
+          outputDir: targetDir,
+          preset: choice.preset,
+          platform: inspectedMedia.platform,
+          title: inspectedMedia.title,
+          thumbnailUrl: inspectedMedia.thumbnailUrl,
+          audioQuality: settings.defaultAudioQuality,
+          embedSubtitles: choice.subtitleMode === "embed",
+          subtitleMode: choice.subtitleMode,
+          subtitleLang: choice.subtitleLang,
+          includeAutoSubtitles: choice.includeAutoSubtitles,
+          embedMetadata: settings.embedMetadata,
+          embedThumbnail: settings.embedThumbnail,
+        });
+
+        if (!res.ok) {
+          pushToast({
+            tone: "error",
+            title: "Could not start download",
+            message: res.errorMessage ?? "Unknown error.",
+          });
+        }
       } catch (err) {
         pushToast({
           tone: "error",
-          title: "Gagal Mengubah Detektor Clipboard",
-          message:
-            err instanceof Error
-              ? err.message
-              : "Terjadi kesalahan saat menyimpan preferensi clipboard.",
+          title: "Could not start download",
+          message: err instanceof Error ? err.message : "Unknown error.",
+        });
+      }
+    },
+    [
+      downloadDir,
+      inspectedMedia,
+      isDesktopRuntime,
+      pushToast,
+      settings.defaultAudioQuality,
+      settings.embedMetadata,
+      settings.embedThumbnail,
+      startPreviewDownload,
+    ],
+  );
+
+  const handleSelectCarouselItems = useCallback(
+    async (items: CarouselMediaItem[], preset: DownloadQualityPreset) => {
+      if (!inspectedMedia || items.length === 0) return;
+      const targetDir = downloadDir.trim() || BROWSER_PREVIEW_DIR;
+      const playlistItemsSpec = items
+        .map((i) => i.index)
+        .sort((a, b) => a - b)
+        .join(",");
+      setOptionsOpen(false);
+      setUrlText("");
+      setUrlError(null);
+
+      if (!isDesktopRuntime) {
+        for (const item of items) {
+          startPreviewDownload(
+            item.title,
+            item.url,
+            inspectedMedia.platform,
+            preset,
+            item.thumbnailUrl,
+          );
+        }
+        return;
+      }
+
+      const res = await startDownload({
+        url: inspectedMedia.url,
+        outputDir: targetDir,
+        preset,
+        platform: inspectedMedia.platform,
+        title: `${inspectedMedia.title} (${items.length} items)`,
+        thumbnailUrl: inspectedMedia.thumbnailUrl,
+        audioQuality: settings.defaultAudioQuality,
+        embedMetadata: settings.embedMetadata,
+        embedThumbnail: settings.embedThumbnail,
+        playlistItems: playlistItemsSpec,
+      });
+
+      if (!res.ok) {
+        pushToast({
+          tone: "error",
+          title: "Could not start carousel download",
+          message: res.errorMessage ?? "Unknown error.",
+        });
+      }
+    },
+    [
+      downloadDir,
+      inspectedMedia,
+      isDesktopRuntime,
+      pushToast,
+      settings.defaultAudioQuality,
+      settings.embedMetadata,
+      settings.embedThumbnail,
+      startPreviewDownload,
+    ],
+  );
+
+  const handleSelectPlaylistEntries = useCallback(
+    async (entries: PlaylistEntry[], preset: DownloadQualityPreset) => {
+      if (entries.length === 0) return;
+      const targetDir = downloadDir.trim() || BROWSER_PREVIEW_DIR;
+      setOptionsOpen(false);
+      setUrlText("");
+      setUrlError(null);
+
+      if (!isDesktopRuntime) {
+        for (const entry of entries) {
+          startPreviewDownload(
+            entry.title,
+            entry.url,
+            "youtube",
+            preset,
+            entry.thumbnailUrl,
+          );
+        }
+        return;
+      }
+
+      const urls = entries.map((e) => e.url);
+      const res = await enqueueBatchDownloads({
+        urls,
+        outputDir: targetDir,
+        preset,
+        audioQuality: settings.defaultAudioQuality,
+        embedMetadata: settings.embedMetadata,
+        embedThumbnail: settings.embedThumbnail,
+      });
+
+      if (res.enqueued.length > 0) {
+        pushToast({
+          tone: "info",
+          title: "Playlist queued",
+          message: `${res.enqueued.length} videos added to downloads.`,
+        });
+      }
+    },
+    [
+      downloadDir,
+      isDesktopRuntime,
+      pushToast,
+      settings.defaultAudioQuality,
+      settings.embedMetadata,
+      settings.embedThumbnail,
+      startPreviewDownload,
+    ],
+  );
+
+  // Batch modal submission
+  const handleSubmitBatch = useCallback(
+    async (rawText: string, preset: DownloadQualityPreset) => {
+      const targetDir = downloadDir.trim() || BROWSER_PREVIEW_DIR;
+      setIsSubmittingBatch(true);
+      try {
+        const parsed = detectBatchPlatformsInBrowser(rawText);
+        if (!isDesktopRuntime) {
+          for (const item of parsed.valid) {
+            startPreviewDownload(
+              `${item.parsed.platform} (${item.parsed.contentId ?? "clip"})`,
+              item.parsed.normalizedUrl,
+              item.parsed.platform,
+              preset,
+            );
+          }
+          setBatchOpen(false);
+          setBatchInitialText("");
+          return;
+        }
+
+        const res = await enqueueBatchDownloads({
+          urls: parsed.valid.map((item) => item.parsed.normalizedUrl),
+          outputDir: targetDir,
+          preset,
+          audioQuality: settings.defaultAudioQuality,
+          embedMetadata: settings.embedMetadata,
+          embedThumbnail: settings.embedThumbnail,
+        });
+
+        setBatchOpen(false);
+        setBatchInitialText("");
+        pushToast({
+          tone: res.enqueued.length > 0 ? "success" : "warning",
+          title: "Batch queued",
+          message: `${res.enqueued.length} links added to downloads.`,
         });
       } finally {
-        setIsTogglingClipboard(false);
+        setIsSubmittingBatch(false);
       }
     },
-    [appSettings, isDesktopRuntime, isTogglingClipboard, pushToast],
+    [
+      downloadDir,
+      isDesktopRuntime,
+      pushToast,
+      settings.defaultAudioQuality,
+      settings.embedMetadata,
+      settings.embedThumbnail,
+      startPreviewDownload,
+    ],
   );
 
-  const handleUseClipboardSuggestion = useCallback(() => {
-    const accepted = acceptClipboardSuggestion();
-    if (!accepted) return;
+  // Task actions
+  const runTaskAction = useCallback(
+    async (taskId: string, fn: () => Promise<void>) => {
+      setPendingTaskMap((prev) => ({ ...prev, [taskId]: true }));
+      try {
+        await fn();
+      } finally {
+        setPendingTaskMap((prev) => {
+          const next = { ...prev };
+          delete next[taskId];
+          return next;
+        });
+      }
+    },
+    [],
+  );
 
-    setActiveTab("download");
-    setExampleUrlRequest((prev) => ({
-      url: accepted.parsed.normalizedUrl,
-      seq: (prev?.seq ?? 0) + 1,
-    }));
-    pushToast({
-      tone: "info",
-      title: "Tautan Clipboard Dimuat",
-      message:
-        "URL dimasukkan ke kolom Download. Klik Periksa Media untuk melihat format & kualitas.",
-      durationMs: 3600,
+  const handleCancelTask = useCallback(
+    (taskId: string) => {
+      void runTaskAction(taskId, async () => {
+        if (!isDesktopRuntime) {
+          const timer = previewTimersRef.current.get(taskId);
+          if (timer != null) {
+            window.clearInterval(timer);
+            previewTimersRef.current.delete(taskId);
+          }
+          setTasks((prev) =>
+            prev.map((t) =>
+              t.id === taskId ? { ...t, status: "cancelled" } : t,
+            ),
+          );
+          return;
+        }
+        await cancelDownloadTask(taskId);
+      });
+    },
+    [isDesktopRuntime, runTaskAction],
+  );
+
+  const handleRetryTask = useCallback(
+    (taskId: string) => {
+      void runTaskAction(taskId, async () => {
+        if (!isDesktopRuntime) {
+          const target = tasks.find((t) => t.id === taskId);
+          if (target) {
+            setTasks((prev) => prev.filter((t) => t.id !== taskId));
+            startPreviewDownload(
+              target.title ?? target.request.url,
+              target.request.url,
+              target.request.platform,
+              target.request.preset,
+              target.thumbnailUrl,
+            );
+          }
+          return;
+        }
+        await retryDownloadTask(taskId);
+      });
+    },
+    [isDesktopRuntime, runTaskAction, startPreviewDownload, tasks],
+  );
+
+  const handleRemoveTask = useCallback(
+    (taskId: string) => {
+      void runTaskAction(taskId, async () => {
+        if (!isDesktopRuntime) {
+          setTasks((prev) => prev.filter((t) => t.id !== taskId));
+          return;
+        }
+        await removeDownloadTask(taskId);
+      });
+    },
+    [isDesktopRuntime, runTaskAction],
+  );
+
+  const handleClearFinished = useCallback(async () => {
+    const finishedCount = tasks.filter((t) => isTerminalStatus(t.status)).length;
+    if (finishedCount === 0) return;
+
+    if (!isDesktopRuntime) {
+      setTasks((prev) => prev.filter((t) => !isTerminalStatus(t.status)));
+      pushToast({
+        tone: "info",
+        title: "Downloads cleared",
+        message: `Removed ${finishedCount} finished item${finishedCount === 1 ? "" : "s"}.`,
+      });
+      return;
+    }
+
+    const res = await clearFinishedTasks();
+    if (res.removedCount > 0) {
+      pushToast({
+        tone: "info",
+        title: "Downloads cleared",
+        message: `Removed ${res.removedCount} finished item${res.removedCount === 1 ? "" : "s"}.`,
+      });
+    }
+  }, [isDesktopRuntime, pushToast, tasks]);
+
+  const handleOpenFile = useCallback(
+    async (task: DownloadTask) => {
+      if (!task.outputPath) return;
+      if (!isDesktopRuntime) {
+        pushToast({
+          tone: "info",
+          title: "Browser preview",
+          message: `Desktop runtime would open: ${task.outputPath}`,
+        });
+        return;
+      }
+      const res = await openDownloadedFile(task.outputPath);
+      if (!res.ok) {
+        pushToast({
+          tone: "error",
+          title: "Failed to open file",
+          message: res.message ?? "File not found.",
+        });
+      }
+    },
+    [isDesktopRuntime, pushToast],
+  );
+
+  const handleRevealInFolder = useCallback(
+    async (path?: string | null, fallbackDir?: string | null) => {
+      const dir = fallbackDir || downloadDir;
+      if (!isDesktopRuntime) {
+        pushToast({
+          tone: "info",
+          title: "Browser preview",
+          message: `Desktop runtime would reveal: ${path || dir}`,
+        });
+        return;
+      }
+      const res = await revealInFolder(path, dir);
+      if (!res.ok) {
+        pushToast({
+          tone: "error",
+          title: "Could not open folder",
+          message: res.message ?? "Folder is unavailable.",
+        });
+      }
+    },
+    [downloadDir, isDesktopRuntime, pushToast],
+  );
+
+  // Bottom "Save to" folder picker
+  const handleChangeDownloadDir = useCallback(async () => {
+    if (isAndroid) {
+      pushToast({
+        tone: "info",
+        title: "Android Downloads folder",
+        message: `Files are saved directly to ${downloadDir || "Downloads/Simpan"} so they appear in your Gallery.`,
+      });
+      return;
+    }
+    if (!isDesktopRuntime) {
+      pushToast({
+        tone: "info",
+        title: "Browser preview",
+        message: "Native folder picker is available in the desktop app.",
+      });
+      return;
+    }
+
+    const selected = await pickDownloadDirectory(downloadDir || undefined);
+    if (!selected) return;
+
+    const validation = await validateDownloadDir(selected);
+    if (!validation.valid) {
+      pushToast({
+        tone: "error",
+        title: "Invalid folder",
+        message: validation.message ?? "Selected folder is not writable.",
+      });
+      return;
+    }
+
+    const resolvedDir = validation.normalizedPath ?? selected;
+    setDownloadDir(resolvedDir);
+    const updated: AppSettings = {
+      ...settings,
+      defaultDownloadDir: resolvedDir,
+    };
+    const saved = await updateAppSettings(updated).catch(() => null);
+    if (saved?.ok) {
+      setSettings(saved.settings);
+    } else {
+      setSettings(updated);
+    }
+  }, [downloadDir, isDesktopRuntime, pushToast, settings]);
+
+  // Settings modal handlers
+  const handleSaveSettings = useCallback(
+    async (next: AppSettings) => {
+      if (next.theme) {
+        applyThemePreference(next.theme);
+      }
+
+      if (!isDesktopRuntime) {
+        writePreviewAppSettings(next);
+        setSettings(next);
+        pushToast({
+          tone: "success",
+          title: "Settings saved",
+        });
+        return;
+      }
+
+      const res = await updateAppSettings(next);
+      if (!res.ok) {
+        pushToast({
+          tone: "error",
+          title: "Failed to save settings",
+          message: res.errorMessage ?? "Invalid setting value.",
+        });
+        return;
+      }
+
+      setSettings(res.settings);
+      if (res.settings.defaultDownloadDir) {
+        setDownloadDir(res.settings.defaultDownloadDir);
+      }
+      await setQueueConcurrency(res.settings.maxConcurrentDownloads).catch(
+        () => null,
+      );
+      pushToast({ tone: "success", title: "Settings saved" });
+    },
+    [applyThemePreference, isDesktopRuntime, pushToast],
+  );
+
+  const handleResetSettings = useCallback(async () => {
+    applyThemePreference("dark");
+    if (!isDesktopRuntime) {
+      writePreviewAppSettings(DEFAULT_APP_SETTINGS);
+      setSettings(DEFAULT_APP_SETTINGS);
+      return;
+    }
+    const res = await resetAppSettings();
+    if (res.ok) {
+      setSettings(res.settings);
+      const defaultDir = await getDefaultDownloadDir().catch(() => "");
+      if (defaultDir) setDownloadDir(defaultDir);
+    }
+  }, [applyThemePreference, isDesktopRuntime]);
+
+  const handleRemoveSpeedLimit = useCallback(async () => {
+    await handleSaveSettings({
+      ...settings,
+      downloadRateLimit: null,
     });
-  }, [acceptClipboardSuggestion, pushToast]);
+  }, [handleSaveSettings, settings]);
 
-  const handleTryExampleUrl = useCallback(
-    (url: string) => {
-      setActiveTab("download");
-      setIsPlatformGuideOpen(false);
-      setExampleUrlRequest((prev) => ({
-        url,
-        seq: (prev?.seq ?? 0) + 1,
-      }));
-      pushToast({
-        tone: "info",
-        title: "Contoh URL Dimuat",
-        message:
-          "Tautan contoh dimasukkan ke kolom URL. Klik Periksa Media untuk menguji pratinjau.",
-        durationMs: 3800,
-      });
-    },
-    [pushToast],
-  );
-
-  const handleRedownloadFromHistory = useCallback(
-    (url: string, title?: string) => {
-      setActiveTab("download");
-      setExampleUrlRequest((prev) => ({
-        url,
-        seq: (prev?.seq ?? 0) + 1,
-      }));
-      pushToast({
-        tone: "info",
-        title: "Siap Diunduh Ulang",
-        message: title
-          ? `"${title}" dimasukkan ke kolom Download. Klik Periksa Media untuk memilih format.`
-          : "URL dari riwayat dimasukkan ke kolom Download. Klik Periksa Media untuk memulai.",
-        durationMs: 4000,
-      });
-    },
-    [pushToast],
-  );
-
-  const handleGlobalPasteShortcut = useCallback(async () => {
-    setActiveTab("download");
-
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.clipboard ||
-      typeof navigator.clipboard.readText !== "function"
-    ) {
-      setDownloadFocusSeq((prev) => prev + 1);
-      pushToast({
-        tone: "info",
-        title: "Kolom URL Difokuskan",
-        message: `Akses baca clipboard otomatis dibatasi. Tekan ${getPrimaryModifierLabel()}+V sekali lagi untuk menempel langsung.`,
-        durationMs: 3600,
-      });
-      return;
-    }
-
+  const handleUpdateYtDlp = useCallback(async () => {
+    if (!isDesktopRuntime || isUpdatingYtDlp) return;
+    setIsUpdatingYtDlp(true);
     try {
-      const text = (await navigator.clipboard.readText()).trim();
-      if (!text) {
-        setDownloadFocusSeq((prev) => prev + 1);
-        pushToast({
-          tone: "info",
-          title: "Clipboard Masih Kosong",
-          message:
-            "Salin tautan video publik terlebih dahulu, lalu tekan tempel kembali.",
-          durationMs: 3200,
-        });
-        return;
-      }
-
-      if (hasMultipleClipboardLines(text)) {
-        setBatchPasteRequest((prev) => ({
-          rawText: text,
-          seq: (prev?.seq ?? 0) + 1,
-        }));
-        pushToast({
-          tone: "info",
-          title: "Daftar Tautan Batch Ditempel",
-          message:
-            "Beberapa tautan dari clipboard otomatis dimuat ke mode Batch (Multi-URL).",
-          durationMs: 3600,
-        });
-        return;
-      }
-
-      const candidate = extractCandidateClipboardUrl(text) ?? text;
-      setExampleUrlRequest((prev) => ({
-        url: candidate,
-        seq: (prev?.seq ?? 0) + 1,
-      }));
+      const res = await runYtDlpUpdate();
       pushToast({
-        tone: "info",
-        title: "Tautan Ditempel dari Clipboard",
-        message: "Tekan Enter untuk memeriksa metadata & pilihan kualitas.",
-        durationMs: 3200,
+        tone: res.ok ? "success" : "warning",
+        title: res.ok ? "yt-dlp updated" : "Update notice",
+        message: res.message,
       });
-    } catch {
-      setDownloadFocusSeq((prev) => prev + 1);
-      pushToast({
-        tone: "info",
-        title: "Kolom URL Difokuskan",
-        message: `Izin baca clipboard otomatis ditolak. Tekan ${getPrimaryModifierLabel()}+V sekali lagi untuk menempel langsung ke kolom URL.`,
-        durationMs: 3800,
-      });
+      await refreshDependencies();
+    } finally {
+      setIsUpdatingYtDlp(false);
     }
-  }, [pushToast]);
+  }, [isDesktopRuntime, isUpdatingYtDlp, pushToast, refreshDependencies]);
 
-  const handleFocusPrimaryInputShortcut = useCallback(() => {
-    if (activeTab === "history") {
-      setHistoryFocusSeq((prev) => prev + 1);
-      return;
+  // Auto-fill and inspect URLs shared into Simpan from other Android apps
+  useEffect(() => {
+    return listenAndroidShareUrl((sharedUrl) => {
+      setUrlText(sharedUrl);
+      setUrlError(null);
+      void inspectUrlAndOpenOptions(sharedUrl);
+    });
+  }, [inspectUrlAndOpenOptions]);
+
+  const handleFormSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void inspectUrlAndOpenOptions(urlText);
+  };
+
+  const handleUrlPaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    const pasted = event.clipboardData.getData("text");
+    if (hasMultipleUrlLines(pasted)) {
+      event.preventDefault();
+      setBatchInitialText(pasted);
+      setBatchOpen(true);
     }
+  };
 
-    if (activeTab !== "download") {
-      setActiveTab("download");
-    }
-    setDownloadFocusSeq((prev) => prev + 1);
-  }, [activeTab]);
-
-  const handleToggleShortcutsModal = useCallback(() => {
-    setIsPlatformGuideOpen(false);
-    setIsShortcutsModalOpen((prev) => !prev);
-  }, []);
-
-  const handleGlobalEscape = useCallback(() => {
-    if (clipboardSuggestion) {
-      dismissClipboardSuggestion();
-    }
-  }, [clipboardSuggestion, dismissClipboardSuggestion]);
-
-  useKeyboardShortcuts({
-    isModalOpen: isPlatformGuideOpen || isShortcutsModalOpen,
-    onSelectTab: setActiveTab,
-    onGlobalPaste: () => {
-      void handleGlobalPasteShortcut();
-    },
-    onFocusPrimaryInput: handleFocusPrimaryInputShortcut,
-    onToggleShortcutsModal: handleToggleShortcutsModal,
-    onEscape: handleGlobalEscape,
-  });
-
-  function renderActiveView() {
-    switch (activeTab) {
-      case "download":
-        return (
-          <DownloadView
-            onOpenPlatformGuide={() => setIsPlatformGuideOpen(true)}
-            exampleUrlRequest={exampleUrlRequest}
-            batchPasteRequest={batchPasteRequest}
-            focusInputSeq={downloadFocusSeq}
-            preferredDownloadDir={appSettings?.defaultDownloadDir ?? null}
-          />
-        );
-      case "queue":
-        return (
-          <QueueView onNavigateToDownload={() => setActiveTab("download")} />
-        );
-      case "history":
-        return (
-          <HistoryView
-            onRedownloadUrl={handleRedownloadFromHistory}
-            onNavigateToDownload={() => setActiveTab("download")}
-            focusSearchSeq={historyFocusSeq}
-          />
-        );
-      case "settings":
-        return (
-          <SettingsView
-            activeTheme={theme}
-            onApplyThemePreference={applyThemePreference}
-            onSettingsChanged={setAppSettings}
-            externalClipboardWatcherEnabled={clipboardWatcherEnabled}
-          />
-        );
-    }
-  }
+  const finishedCount = tasks.filter((t) => isTerminalStatus(t.status)).length;
+  const missingDeps = dependencies?.missing ?? [];
+  const hasMissingDeps = isDesktopRuntime && missingDeps.length > 0;
 
   return (
-    <>
-      <AppShell
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        isDesktopRuntime={isDesktopRuntime}
-        queueCount={queueBadgeCount}
-        onOpenShortcutsModal={() => setIsShortcutsModalOpen(true)}
-        headerActions={
-          <div className="header-actions-group">
-            <ClipboardWatcherToggle
-              enabled={clipboardWatcherEnabled}
-              permissionState={clipboardPermissionState}
-              busy={isTogglingClipboard}
-              onToggle={() => {
-                void handleToggleClipboardWatcher();
-              }}
-            />
+    <div className="simpan-window">
+      {/* Top Floating Toolbar Card */}
+      <form className="toolbar-card" onSubmit={handleFormSubmit} noValidate>
+        <div className="url-input-wrap">
+          <input
+            ref={urlInputRef}
+            type="text"
+            className={`url-input${urlError ? " is-error" : ""}`}
+            placeholder="Paste a video link here"
+            aria-label="Paste a video link here"
+            value={urlText}
+            onChange={(e) => {
+              setUrlText(e.target.value);
+              if (urlError) setUrlError(null);
+            }}
+            onPaste={handleUrlPaste}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          {urlText ? (
             <button
               type="button"
-              className="header-help-btn"
-              onClick={() => setIsPlatformGuideOpen(true)}
-              aria-label="Buka panduan 7 platform, contoh URL, dan tips penggunaan"
-              aria-haspopup="dialog"
-              title="Panduan 7 Platform & Tips"
+              className="url-clear-btn"
+              onClick={() => {
+                setUrlText("");
+                setUrlError(null);
+                urlInputRef.current?.focus();
+              }}
+              aria-label="Clear link"
+              title="Clear"
             >
-              <span className="header-help-icon-wrap" aria-hidden="true">
-                <HelpCircleIcon className="theme-toggle-icon" />
-              </span>
-              <span className="header-help-label">Panduan Platform</span>
+              <CloseIcon className="btn-icon-sm" />
             </button>
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          </div>
-        }
-        bannerSlot={
-          <>
-            <DependencyDoctorBanner isDesktopRuntime={isDesktopRuntime} />
-            <ClipboardSuggestionBanner
-              enabled={clipboardWatcherEnabled}
-              suggestion={clipboardSuggestion}
-              permissionState={clipboardPermissionState}
-              isChecking={isCheckingClipboard}
-              permissionNoticeDismissed={clipboardNoticeDismissed}
-              onUseSuggestion={handleUseClipboardSuggestion}
-              onDismissSuggestion={dismissClipboardSuggestion}
-              onRetryPermission={() => {
-                setClipboardNoticeDismissed(false);
-                void checkClipboardNow({ force: true, requireFocus: false });
-              }}
-              onDismissPermissionNotice={() =>
-                setClipboardNoticeDismissed(true)
-              }
-              onDisableWatcher={() => {
-                void handleToggleClipboardWatcher(false);
-              }}
+          ) : null}
+
+          {urlError ? (
+            <div className="url-error-tip" role="alert">
+              <AlertTriangleIcon className="url-error-tip-icon" />
+              <span className="url-error-tip-text">{urlError}</span>
+              <button
+                type="button"
+                className="pill-dismiss-btn"
+                onClick={() => setUrlError(null)}
+                aria-label="Dismiss error"
+              >
+                <CloseIcon className="btn-icon-sm" />
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <button
+          type="submit"
+          className="primary-download-btn"
+          disabled={isInspecting}
+        >
+          {isInspecting ? (
+            <>
+              <RefreshIcon className="primary-download-icon is-spinning" />
+              <span>Checking...</span>
+            </>
+          ) : (
+            <>
+              <DownloadTrayIcon className="primary-download-icon" />
+              <span>Download</span>
+            </>
+          )}
+        </button>
+
+        <span className="toolbar-divider" aria-hidden="true" />
+
+        <div className="toolbar-icon-group">
+          <button
+            type="button"
+            className={`toolbar-icon-btn${historyOpen ? " is-active" : ""}`}
+            title="History"
+            aria-label="History"
+            aria-expanded={historyOpen}
+            onClick={toggleHistoryPopover}
+          >
+            <HistoryIcon className="toolbar-icon-svg" />
+          </button>
+
+          <button
+            type="button"
+            className="toolbar-icon-btn"
+            title="Clear downloads"
+            aria-label="Clear downloads"
+            disabled={finishedCount === 0}
+            onClick={() => void handleClearFinished()}
+          >
+            <TrashIcon className="toolbar-icon-svg" />
+          </button>
+
+          <button
+            type="button"
+            className="toolbar-icon-btn"
+            title="Batch download (multiple links)"
+            aria-label="Batch download"
+            onClick={() => {
+              setBatchInitialText("");
+              setBatchOpen(true);
+            }}
+          >
+            <ListPlusIcon className="toolbar-icon-svg" />
+          </button>
+
+          <button
+            type="button"
+            className="toolbar-icon-btn"
+            title="Supported platforms"
+            aria-label="Supported platforms"
+            onClick={() => setPlatformsOpen(true)}
+          >
+            <GlobeIcon className="toolbar-icon-svg" />
+          </button>
+
+          <button
+            type="button"
+            className="toolbar-icon-btn"
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <SettingsIcon className="toolbar-icon-svg" />
+            {hasMissingDeps ? (
+              <span className="toolbar-badge-dot" aria-hidden="true" />
+            ) : null}
+          </button>
+        </div>
+      </form>
+
+      {/* Compact Status Pill Row */}
+      <div className="status-pills-row">
+        {livePlatformMeta && liveDetected ? (
+          <div className="status-pill" role="status">
+            <span
+              className="platform-dot"
+              style={{ backgroundColor: livePlatformMeta.color }}
+              aria-hidden="true"
             />
-          </>
+            <strong>{livePlatformMeta.name}</strong>
+            <span>
+              &middot;{" "}
+              {liveDetected.kindHint === "playlist"
+                ? "Playlist"
+                : liveDetected.kindHint === "carousel"
+                  ? "Carousel"
+                  : liveDetected.isShortLink
+                    ? "Short link"
+                    : "Public video"}
+            </span>
+          </div>
+        ) : (
+          <div className="status-pill">
+            <DownloadTrayIcon className="status-pill-icon" />
+            <span>Free &amp; local:</span>
+            <strong>7 platforms</strong>
+            <button
+              type="button"
+              className="status-pill-link"
+              onClick={() => setPlatformsOpen(true)}
+            >
+              View supported
+            </button>
+          </div>
+        )}
+
+        {settings.downloadRateLimit ? (
+          <div className="status-pill">
+            <span>
+              Limit <strong>{settings.downloadRateLimit}/s</strong>
+            </span>
+            <button
+              type="button"
+              className="status-pill-link"
+              onClick={() => void handleRemoveSpeedLimit()}
+            >
+              Remove speed limit
+            </button>
+          </div>
+        ) : null}
+
+        {hasMissingDeps ? (
+          <div className="status-pill is-warning" role="alert">
+            <AlertTriangleIcon className="status-pill-icon" />
+            <span>Missing {missingDeps.join(" & ")}</span>
+            <button
+              type="button"
+              className="status-pill-link"
+              onClick={() => setInstallGuideOpen(true)}
+            >
+              Install guide
+            </button>
+          </div>
+        ) : null}
+
+        {clipboardSuggestion ? (
+          <div className="status-pill" role="status">
+            <span>Copied link detected</span>
+            <button
+              type="button"
+              className="status-pill-link"
+              onClick={() => {
+                const accepted = acceptClipboardSuggestion();
+                if (accepted) {
+                  setUrlText(accepted.parsed.normalizedUrl);
+                  void inspectUrlAndOpenOptions(accepted.parsed.normalizedUrl);
+                }
+              }}
+            >
+              Download
+            </button>
+            <button
+              type="button"
+              className="pill-dismiss-btn"
+              onClick={dismissClipboardSuggestion}
+              aria-label="Dismiss clipboard suggestion"
+            >
+              <CloseIcon className="btn-icon-sm" />
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Main Center Stage: Empty State OR Downloads List */}
+      <main className="downloads-stage" aria-label="Downloads">
+        {tasks.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-state-circle" aria-hidden="true">
+              <DownloadTrayIcon className="empty-state-icon" />
+            </div>
+            <h1 className="empty-state-title">No downloads yet</h1>
+            <p className="empty-state-subtitle">
+              Paste a video link above and press Download to choose the quality.
+            </p>
+          </div>
+        ) : (
+          <div className="downloads-list">
+            {tasks.map((task) => (
+              <DownloadRowCard
+                key={task.id}
+                task={task}
+                postprocessor={postprocessors[task.id] ?? null}
+                isActionPending={Boolean(pendingTaskMap[task.id])}
+                onCancel={handleCancelTask}
+                onRetry={handleRetryTask}
+                onOpenFile={(t) => void handleOpenFile(t)}
+                onRevealInFolder={(t) =>
+                  void handleRevealInFolder(t.outputPath, t.request.outputDir)
+                }
+                onRemove={handleRemoveTask}
+              />
+            ))}
+          </div>
+        )}
+      </main>
+
+      {/* Bottom Floating "Save to" Bar */}
+      <footer className="save-bar-card" aria-label="Download folder">
+        <div className="save-bar-left">
+          <FolderOutlineIcon className="save-bar-folder-icon" />
+          <span className="save-bar-label">Save to</span>
+          <span
+            className="save-bar-path"
+            title={downloadDir || "Default Downloads"}
+          >
+            {downloadDir || "Default Downloads"}
+          </span>
+        </div>
+
+        <div className="save-bar-actions">
+          <button
+            type="button"
+            className="save-bar-icon-btn"
+            title="Open download folder"
+            aria-label="Open download folder"
+            onClick={() => void handleRevealInFolder(null, downloadDir)}
+          >
+            <FolderSolidIcon className="save-bar-icon-svg" />
+          </button>
+
+          <button
+            type="button"
+            className="save-bar-icon-btn"
+            title="Change download folder"
+            aria-label="Change download folder"
+            onClick={() => void handleChangeDownloadDir()}
+          >
+            <PencilIcon className="save-bar-icon-svg" />
+          </button>
+        </div>
+      </footer>
+
+      {/* Popovers & Modals */}
+      <HistoryPopover
+        open={historyOpen}
+        entries={historyEntries}
+        isLoading={isLoadingHistory}
+        onClose={() => setHistoryOpen(false)}
+        onSelectUrl={(url) => {
+          setUrlText(url);
+          void inspectUrlAndOpenOptions(url);
+        }}
+        onRevealEntry={(entry) =>
+          void handleRevealInFolder(entry.outputPath, entry.outputDir)
         }
-      >
-        {renderActiveView()}
-      </AppShell>
-
-      <PlatformMatrixModal
-        open={isPlatformGuideOpen}
-        onClose={() => setIsPlatformGuideOpen(false)}
-        onTryExampleUrl={handleTryExampleUrl}
+        onDeleteEntry={(entryId) => {
+          if (!isDesktopRuntime) {
+            setHistoryEntries((prev) => prev.filter((e) => e.id !== entryId));
+            return;
+          }
+          void deleteHistoryEntry(entryId).then(() => loadHistory());
+        }}
+        onClearAll={() => {
+          if (!isDesktopRuntime) {
+            setHistoryEntries([]);
+            return;
+          }
+          void clearDownloadHistory().then(() => setHistoryEntries([]));
+        }}
       />
 
-      <KeyboardShortcutsModal
-        open={isShortcutsModalOpen}
-        onClose={() => setIsShortcutsModalOpen(false)}
+      <DownloadOptionsModal
+        open={optionsOpen}
+        media={inspectedMedia}
+        presets={inspectedPresets}
+        carouselItems={inspectedCarousel}
+        playlist={inspectedPlaylist}
+        defaultSubtitleMode={settings.defaultSubtitleMode}
+        defaultSubtitleLang={settings.defaultSubtitleLang}
+        canLoadPlaylist={Boolean(
+          inspectedParsedUrl &&
+            inspectedParsedUrl.platform === "youtube" &&
+            inspectedParsedUrl.hasPlaylist,
+        )}
+        isLoadingPlaylist={isLoadingPlaylist}
+        onLoadPlaylist={() => void handleLoadPlaylistFromModal()}
+        onClose={() => setOptionsOpen(false)}
+        onSelectSingle={(choice) => void handleSelectSingleFormat(choice)}
+        onSelectCarousel={(items, preset) =>
+          void handleSelectCarouselItems(items, preset)
+        }
+        onSelectPlaylist={(entries, preset) =>
+          void handleSelectPlaylistEntries(entries, preset)
+        }
       />
-    </>
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        activeTheme={theme}
+        isDesktopRuntime={isDesktopRuntime}
+        dependencies={dependencies}
+        ytDlpStatus={ytDlpStatus}
+        isUpdatingYtDlp={isUpdatingYtDlp}
+        onClose={() => setSettingsOpen(false)}
+        onSave={handleSaveSettings}
+        onReset={handleResetSettings}
+        onUpdateYtDlp={handleUpdateYtDlp}
+        onOpenInstallGuide={() => {
+          setSettingsOpen(false);
+          setInstallGuideOpen(true);
+        }}
+        onCopiedDiagnostics={() =>
+          pushToast({
+            tone: "success",
+            title: "Diagnostics copied",
+            message: "Privacy-safe system summary copied to clipboard.",
+          })
+        }
+      />
+
+      <BatchModal
+        open={batchOpen}
+        initialText={batchInitialText}
+        isSubmitting={isSubmittingBatch}
+        onClose={() => setBatchOpen(false)}
+        onSubmit={(raw, preset) => void handleSubmitBatch(raw, preset)}
+      />
+
+      <PlatformsModal
+        open={platformsOpen}
+        onClose={() => setPlatformsOpen(false)}
+        onTryExample={(url) => {
+          setUrlText(url);
+          setUrlError(null);
+          urlInputRef.current?.focus();
+        }}
+      />
+
+      <DependencyInstallModal
+        open={installGuideOpen}
+        missing={missingDeps.length > 0 ? missingDeps : ["yt-dlp", "ffmpeg"]}
+        platformOs={dependencies?.platformOs ?? "windows"}
+        onClose={() => setInstallGuideOpen(false)}
+        onRecheck={() => {
+          void refreshDependencies();
+          setInstallGuideOpen(false);
+        }}
+      />
+    </div>
   );
 }
 

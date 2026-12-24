@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.0] - 2026-12-24
+
+Major UX redesign and official Android APK support alongside cross-platform desktop releases.
+
+### Added
+- **Native Android APK (`android/`):** Installable Android app bundling the Simpan web UI with embedded `yt-dlp` and `FFmpeg` (`io.github.junkfood02.youtubedl-android:0.18.1`), saving directly to `Downloads/Simpan` with Android Gallery indexing, native Share-Sheet intent handling (**Share → Simpan**), and in-app `yt-dlp` updates.
+- **Minimalist Single-Window Interface:** Streamlined floating URL toolbar, instant quality picker modal (`Videos` / `Audio`, Playlists, Carousels, Subtitles), History popover, compact Settings modal, Batch modal, and bottom `Save to` folder bar.
+- **AlurStudio Dark Cyan Default Theme:** Eye-friendly matte charcoal (`#1C1C1C` / `#262626` / `#303030`) with `#00C1CD` cyan accents (optional Light theme still available in Settings).
+- **Automated Multi-Platform GitHub Releases:** One-tag release workflow building and publishing Windows (`.exe`/`.msi`), macOS (Apple Silicon & Intel `.dmg`), Linux (`.AppImage`/`.deb`), and Android (`.apk`).
+
+---
+
 ## [1.0.1] - 2026-12-24
 
 Maintenance release focused on privacy-safe diagnostics, deterministic Vitest execution on modern Node.js runtimes, and expanded frontend test coverage.
@@ -68,5 +80,6 @@ Initial public release of **Simpan v1.0.0** — a cross-platform desktop applica
 - Strictly supports **public, non-DRM** content—no DRM circumvention, paywall bypasses, unauthorized private-account scraping, or CAPTCHA/anti-bot bypasses.
 - 100% local configuration and history with zero accounts, cloud sync, or telemetry.
 
+[1.1.0]: https://github.com/doaibu0000000/Simpan/releases/tag/v1.1.0
 [1.0.1]: https://github.com/doaibu0000000/Simpan/releases/tag/v1.0.1
 [1.0.0]: https://github.com/doaibu0000000/Simpan/releases/tag/v1.0.0

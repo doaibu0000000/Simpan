@@ -1,6 +1,6 @@
 [package]
 name = "simpan"
-version = "1.0.1"
+version = "1.1.0"
 description = "Desktop multi-platform public video downloader powered by Tauri, yt-dlp, and FFmpeg"
 authors = ["Doa Ibu", "Dev Vis"]
 license = "MIT"

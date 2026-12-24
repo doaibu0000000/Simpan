@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export type ThemeMode = "dark" | "light";
 
-export const THEME_STORAGE_KEY = "simpan-theme";
+export const THEME_STORAGE_KEY = "simpan-theme-alurstudio";
 
 function isValidThemeMode(value: string | null): value is ThemeMode {
   return value === "dark" || value === "light";
@@ -25,20 +25,11 @@ export function readStoredTheme(): ThemeMode | null {
 }
 
 /**
- * Mendeteksi preferensi tema sistem melalui `prefers-color-scheme` dengan fallback `dark`.
+ * Defaults to AlurStudio's eye-friendly dark charcoal & cyan palette unless
+ * the user explicitly selects light mode.
  */
 export function detectPreferredTheme(): ThemeMode {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return "dark";
-  }
-
-  try {
-    return window.matchMedia("(prefers-color-scheme: light)").matches
-      ? "light"
-      : "dark";
-  } catch {
-    return "dark";
-  }
+  return "dark";
 }
 
 /**
@@ -96,27 +87,6 @@ export function useTheme() {
 
     window.addEventListener("storage", handleStorage);
     return () => window.removeEventListener("storage", handleStorage);
-  }, []);
-
-  useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function"
-    ) {
-      return;
-    }
-
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: light)");
-    const handleSystemChange = (event: MediaQueryListEvent) => {
-      if (followsSystemRef.current) {
-        setThemeState(event.matches ? "light" : "dark");
-      }
-    };
-
-    mediaQuery.addEventListener?.("change", handleSystemChange);
-    return () => {
-      mediaQuery.removeEventListener?.("change", handleSystemChange);
-    };
   }, []);
 
   const setTheme = useCallback((nextTheme: ThemeMode) => {

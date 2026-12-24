@@ -10,13 +10,6 @@ export {
   type UseDownloadEventsOptions,
 } from "./useDownloadEvents";
 export {
-  getPrimaryModifierLabel,
-  isApplePlatform,
-  isEditableEventTarget,
-  useKeyboardShortcuts,
-  type UseKeyboardShortcutsOptions,
-} from "./useKeyboardShortcuts";
-export {
   THEME_STORAGE_KEY,
   applyThemeToDocument,
   detectPreferredTheme,

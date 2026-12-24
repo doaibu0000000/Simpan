@@ -8,6 +8,12 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/schemas/
 
+# Android build outputs & bundled web assets (generated during CI/build)
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/
+
 # OS & editor files
 .DS_Store
 Thumbs.db

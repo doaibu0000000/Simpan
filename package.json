@@ -1,7 +1,7 @@
 {
   "name": "simpan",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Cross-platform Tauri v2 desktop downloader for public (non-DRM) video and audio across TikTok, YouTube, Instagram, Facebook, X, Pinterest, and Threads.",
   "type": "module",
   "scripts": {

@@ -15,7 +15,7 @@ Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **`yt-dlp`**, a
   <a href="https://github.com/doaibu0000000/Simpan/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/doaibu0000000/Simpan/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-334155?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=111" alt="Rust" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=111" alt="React 19" />
@@ -32,6 +32,10 @@ Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **`yt-dlp`**, a
   <a href="./docs/USER_GUIDE.md">User Guide</a> &middot;
   <a href="./docs/ARCHITECTURE.md">Architecture</a>
 </p>
+
+<br />
+
+<img src="./docs/assets/simpan-preview.png" alt="Simpan Minimalist Dark UI" width="420" />
 
 </div>
 
@@ -79,11 +83,12 @@ Simpan automatically detects, validates, and normalizes public URLs (including s
 
 Grab the latest prebuilt installer for your OS from [**GitHub Releases**](https://github.com/doaibu0000000/Simpan/releases/latest):
 
-| OS | Installer Format | Architecture |
+| OS | Installer Format | Architecture / Notes |
 | --- | --- | --- |
-| **Windows** | `.exe` (NSIS) / `.msi` | x64 |
+| **Windows** | `.exe` (NSIS) / `.msi` | x64 (`yt-dlp` + `FFmpeg` via `winget`) |
 | **macOS** | `.dmg` | Apple Silicon (`aarch64`) & Intel (`x86_64`) |
 | **Linux** | `.AppImage` / `.deb` | x64 |
+| **Android** | `.apk` | Android 7.0+ (`arm64-v8a` & `armeabi-v7a`, `yt-dlp` & `FFmpeg` bundled inside — no extra setup!) |
 
 ### 2. Install Local Dependencies (`yt-dlp` & `FFmpeg`)
 

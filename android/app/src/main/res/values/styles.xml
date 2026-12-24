@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Simpan" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/simpan_bg</item>
+        <item name="android:statusBarColor">@color/simpan_bg</item>
+        <item name="android:navigationBarColor">@color/simpan_bg</item>
+    </style>
+
+    <color name="simpan_bg">#1C1C1C</color>
+</resources>

@@ -5,7 +5,7 @@ import type {
 } from "../types";
 import { formatPresetLabel } from "./formatters";
 
-export const APP_DIAGNOSTIC_VERSION = "1.0.1";
+export const APP_DIAGNOSTIC_VERSION = "1.1.0";
 
 export interface DiagnosticsReportInput {
   appVersion?: string;

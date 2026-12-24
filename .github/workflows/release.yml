@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Optional release tag (e.g. v1.0.1) for manual draft release"
+        description: "Optional release tag (e.g. v1.1.0) for manual release"
         required: false
-        default: "v1.0.1"
+        default: "v1.1.0"
 
 permissions:
   contents: write
@@ -29,6 +29,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -36,14 +38,14 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Run Rust checks & tests
+      - name: Run Rust clippy & tests
         working-directory: src-tauri
         run: |
-          cargo check --tests
+          cargo clippy --all-targets -- -D warnings
           cargo test
 
   publish-tauri:
-    name: Build & Publish (${{ matrix.label }})
+    name: Build Desktop (${{ matrix.label }})
     needs: verify
     strategy:
       fail-fast: false
@@ -96,15 +98,89 @@ jobs:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
           releaseName: "Simpan ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}"
           releaseBody: |
-            ## Simpan Desktop Release
+            ## Simpan Release
 
-            Cross-platform desktop downloader (**Tauri v2: Rust + React/TypeScript**) for **public, non-DRM** video and audio from 7 platforms: **TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, and Threads**.
+            Minimalist, privacy-first downloader for **public, non-DRM** video and audio across 7 platforms: **TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, and Threads**.
 
-            ### Local Prerequisites
-            Make sure up-to-date `yt-dlp` and `FFmpeg` binaries are available on your system `PATH`. See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) or the in-app **Dependency Doctor** for quick setup instructions.
+            ### Downloads
+            - **Windows (x64):** `.exe` (NSIS installer) or `.msi`
+            - **macOS:** `.dmg` (Apple Silicon `aarch64` or Intel `x64`)
+            - **Linux (x64):** `.AppImage` or `.deb`
+            - **Android (7.0+):** `Simpan-*-android.apk` *(includes bundled `yt-dlp` & `FFmpeg` — install directly on your phone!)*
+
+            ### Desktop Prerequisites
+            Desktop builds use local `yt-dlp` and `FFmpeg` on your system `PATH`. Android APK bundles both automatically.
 
             ### Changelog
-            See [`CHANGELOG.md`](CHANGELOG.md) for the full list of features and fixes in this release.
+            See [`CHANGELOG.md`](CHANGELOG.md) for the complete list of changes.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  build-android:
+    name: Build Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build Simpan web frontend
+        run: |
+          npm ci
+          npm run build
+          rm -rf android/app/src/main/assets
+          mkdir -p android/app/src/main/assets
+          cp -r dist/* android/app/src/main/assets/
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Build signed installable Android APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Prepare named Android APK artifact
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
+        run: |
+          mkdir -p release-android
+          cp android/app/build/outputs/apk/release/app-release.apk "release-android/Simpan-${TAG_NAME}-android.apk"
+          ls -lh release-android/
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpan-android-apk
+          path: release-android/*.apk
+
+  finalize-release:
+    name: Attach Android APK & Publish Release
+    needs: [publish-tauri, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: simpan-android-apk
+          path: release-android
+
+      - name: Upload Android APK and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
+        run: |
+          gh release upload "$TAG_NAME" release-android/*.apk --clobber
+          gh release edit "$TAG_NAME" --draft=false --latest
