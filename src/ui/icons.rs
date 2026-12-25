@@ -19,7 +19,6 @@ pub enum IconKind {
     History,
     Trash,
     BatchList,
-    Globe,
     Settings,
     FolderOutline,
     FolderSolid,
@@ -64,16 +63,44 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             painter.line_segment([p(0.84, 0.84), p(0.84, 0.64)], stroke);
         }
         IconKind::History => {
-            // Busur melingkar + jarum jam
+            // Kontur matematis presisi FontAwesome 6 Solid ClockRotateLeft (U+F1DA) via REA:
+            // busur tebal 1/8 ukuran (radius 0,4375) dari 10:30 searah jarum jam ke 7:30,
+            // kepala panah segitiga solid di kiri-atas, dan jarum jam bulat tebal di tengah.
             let center = rect.center();
-            let r = s * 0.36;
-            paint_arc(painter, center, r, -2.35, 3.85, stroke);
-            // Panah balik kiri-atas
-            painter.line_segment([p(0.14, 0.24), p(0.14, 0.44)], stroke);
-            painter.line_segment([p(0.14, 0.44), p(0.34, 0.44)], stroke);
-            // Jarum jam
-            painter.line_segment([center, p(0.5, 0.30)], stroke);
-            painter.line_segment([center, p(0.66, 0.56)], stroke);
+            let r = s * 0.4375;
+            let arc_w = (s * 0.125).clamp(1.6, 2.5);
+            let arc_stroke = Stroke::new(arc_w, color);
+            let start = -2.356_f32;
+            let end = 2.19_f32;
+            paint_arc(painter, center, r, start, end, arc_stroke);
+            // Ujung bulat halus pada akhir busur (7:30)
+            let tail = pos2(center.x + end.cos() * r, center.y + end.sin() * r);
+            painter.circle_filled(tail, arc_w * 0.48, color);
+
+            // Kepala panah segitiga solid eksak dari fa-solid-900.ttf U+F1DA
+            let arrow = vec![
+                p(0.000, 0.113),
+                p(0.029, 0.070),
+                p(0.080, 0.080),
+                p(0.295, 0.295),
+                p(0.305, 0.346),
+                p(0.262, 0.375),
+                p(0.047, 0.375),
+                p(0.000, 0.328),
+            ];
+            painter.add(egui::Shape::convex_polygon(arrow, color, Stroke::NONE));
+
+            // Jarum jam tebal berujung bulat eksak dari Figure 1 U+F1DA
+            let hand_w = (s * 0.094).clamp(1.3, 2.0);
+            let hand_stroke = Stroke::new(hand_w, color);
+            let h_top = p(0.500, 0.297);
+            let h_mid = p(0.500, 0.500);
+            let h_tip = p(0.641, 0.641);
+            painter.line_segment([h_top, h_mid], hand_stroke);
+            painter.line_segment([h_mid, h_tip], hand_stroke);
+            painter.circle_filled(h_top, hand_w * 0.48, color);
+            painter.circle_filled(h_mid, hand_w * 0.48, color);
+            painter.circle_filled(h_tip, hand_w * 0.48, color);
         }
         IconKind::Trash => {
             // Mengikuti bentuk presisi FontAwesome 6 Regular TrashCan (U+F2ED):
@@ -119,39 +146,38 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             painter.line_segment([p(0.74, 0.55), p(0.74, 0.87)], stroke);
             painter.line_segment([p(0.58, 0.71), p(0.90, 0.71)], stroke);
         }
-        IconKind::Globe => {
-            let center = rect.center();
-            let r = s * 0.39;
-            painter.circle_stroke(center, r, stroke);
-            painter.line_segment(
-                [pos2(center.x - r, center.y), pos2(center.x + r, center.y)],
-                stroke,
-            );
-            painter.line_segment(
-                [pos2(center.x, center.y - r), pos2(center.x, center.y + r)],
-                stroke,
-            );
-            // Garis bujur elips sederhana
-            let rx = r * 0.48;
-            paint_ellipse(painter, center, rx, r, stroke);
-        }
         IconKind::Settings => {
+            // Kontur matematis presisi FontAwesome 6 Solid Gear (U+F013) via REA:
+            // cincin solid berlubang transparan sejati (lubang r=0,166, badan r=0,382)
+            // + 6 gigi trapesium membulat di sudut jam 12, 2, 4, 6, 8, dan 10.
             let center = rect.center();
-            let r_outer = s * 0.34;
-            let r_inner = s * 0.15;
-            painter.circle_stroke(center, r_outer * 0.74, stroke);
-            painter.circle_stroke(center, r_inner, stroke);
-            for i in 0..8 {
-                let angle = (i as f32) * TAU / 8.0;
-                let a = pos2(
-                    center.x + angle.cos() * (r_outer * 0.74),
-                    center.y + angle.sin() * (r_outer * 0.74),
-                );
-                let b = pos2(
-                    center.x + angle.cos() * (r_outer * 1.15),
-                    center.y + angle.sin() * (r_outer * 1.15),
-                );
-                painter.line_segment([a, b], Stroke::new(stroke_w * 1.15, color));
+            let r_inner = s * 0.166;
+            let r_body = s * 0.382;
+            let r_ring = (r_inner + r_body) * 0.5;
+            let ring_w = r_body - r_inner;
+            painter.circle_stroke(center, r_ring, Stroke::new(ring_w, color));
+
+            for i in 0..6 {
+                let theta = -std::f32::consts::FRAC_PI_2 + (i as f32) * (TAU / 6.0);
+                let ux = theta.cos();
+                let uy = theta.sin();
+                let vx = -uy;
+                let vy = ux;
+                let pt = |rad: f32, tang: f32| {
+                    pos2(
+                        center.x + ux * (rad * s) + vx * (tang * s),
+                        center.y + uy * (rad * s) + vy * (tang * s),
+                    )
+                };
+                let tooth = vec![
+                    pt(0.345, -0.152),
+                    pt(0.459, -0.124),
+                    pt(0.494, -0.084),
+                    pt(0.494, 0.084),
+                    pt(0.459, 0.124),
+                    pt(0.345, 0.152),
+                ];
+                painter.add(egui::Shape::convex_polygon(tooth, color, Stroke::NONE));
             }
         }
         IconKind::FolderOutline => {
@@ -394,7 +420,7 @@ fn paint_arc(
     end_rad: f32,
     stroke: Stroke,
 ) {
-    let steps = 18;
+    let steps = 24;
     let mut prev = pos2(
         center.x + start_rad.cos() * radius,
         center.y + start_rad.sin() * radius,
@@ -403,17 +429,6 @@ fn paint_arc(
         let t = i as f32 / steps as f32;
         let a = start_rad + (end_rad - start_rad) * t;
         let next = pos2(center.x + a.cos() * radius, center.y + a.sin() * radius);
-        painter.line_segment([prev, next], stroke);
-        prev = next;
-    }
-}
-
-fn paint_ellipse(painter: &Painter, center: Pos2, rx: f32, ry: f32, stroke: Stroke) {
-    let steps = 20;
-    let mut prev = pos2(center.x + rx, center.y);
-    for i in 1..=steps {
-        let a = (i as f32 / steps as f32) * TAU;
-        let next = pos2(center.x + a.cos() * rx, center.y + a.sin() * ry);
         painter.line_segment([prev, next], stroke);
         prev = next;
     }
@@ -469,7 +484,11 @@ pub fn icon_button(
         }
 
         let icon_scale = match icon {
-            IconKind::FolderSolid | IconKind::FolderOutline | IconKind::Pencil => 0.54,
+            IconKind::FolderSolid
+            | IconKind::FolderOutline
+            | IconKind::Pencil
+            | IconKind::History
+            | IconKind::Settings => 0.54,
             _ => 0.48,
         };
         let icon_rect =

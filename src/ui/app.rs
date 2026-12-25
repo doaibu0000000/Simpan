@@ -34,7 +34,7 @@ use crate::core::service::{
     record_completed_task_history, reveal_in_folder, validate_download_dir, DependencyHealthReport,
     EnqueueBatchPayload, FetchMediaInfoResponse, FetchPlaylistInfoResponse, StartDownloadPayload,
 };
-use crate::core::storage::history::{HistoryFilter, HistoryStore};
+use crate::core::storage::history::HistoryStore;
 use crate::core::storage::settings::{AppSettings, SettingsStore};
 use crate::ui::components::download_list::{show_download_stage, DownloadRowAction};
 use crate::ui::components::modals::batch::{show_batch_modal, BatchAction, BatchModalState};
@@ -185,6 +185,8 @@ pub struct SimpanApp {
     // State modal & toast
     download_options: DownloadOptionsState,
     history_modal: HistoryModalState,
+    toolbar_rect: Option<egui::Rect>,
+    history_button_rect: Option<egui::Rect>,
     batch_modal: BatchModalState,
     platforms_open: bool,
     settings_modal: SettingsModalState,
@@ -251,6 +253,8 @@ impl SimpanApp {
             hydration_channels: HashMap::new(),
             download_options: DownloadOptionsState::default(),
             history_modal: HistoryModalState::default(),
+            toolbar_rect: None,
+            history_button_rect: None,
             batch_modal: BatchModalState::default(),
             platforms_open: false,
             settings_modal: SettingsModalState::default(),
@@ -1408,6 +1412,8 @@ impl eframe::App for SimpanApp {
                         history_open: self.history_modal.open,
                         has_attention_badge: has_attention,
                         focus_url_requested: &mut self.focus_url_requested,
+                        history_button_rect: &mut self.history_button_rect,
+                        toolbar_rect: &mut self.toolbar_rect,
                     },
                 );
                 if self.url_text != prev_url && self.url_error.is_some() {
@@ -1546,9 +1552,6 @@ impl eframe::App for SimpanApp {
             ToolbarAction::OpenBatch => {
                 self.batch_modal.open_with_text(String::new());
             }
-            ToolbarAction::OpenPlatforms => {
-                self.platforms_open = true;
-            }
             ToolbarAction::OpenSettings { expand_advanced } => {
                 self.settings_modal
                     .open_with(&self.settings, expand_advanced);
@@ -1685,27 +1688,23 @@ impl eframe::App for SimpanApp {
         }
 
         if self.history_modal.open {
-            let query_result = self.history_store.query(Some(HistoryFilter {
-                query: (!self.history_modal.search_query.trim().is_empty())
-                    .then(|| self.history_modal.search_query.clone()),
-                platform: self.history_modal.platform_filter,
-                limit: None,
-            }));
-            match show_history_modal(&ctx, &palette, &mut self.history_modal, &query_result) {
+            let query_result = self.history_store.query(None);
+            match show_history_modal(
+                &ctx,
+                &palette,
+                &mut self.history_modal,
+                &query_result,
+                self.toolbar_rect,
+                self.history_button_rect,
+                &mut self.thumbnails,
+                self.settings.proxy_url.as_deref(),
+                self.runtime.handle(),
+            ) {
                 HistoryAction::None => {}
                 HistoryAction::Close => self.history_modal.close(),
                 HistoryAction::SelectUrl(url) => {
                     self.history_modal.close();
-                    self.url_text = url.clone();
                     self.inspect_url_and_open_options(url);
-                }
-                HistoryAction::RevealEntry(entry) => {
-                    if let Err(msg) =
-                        reveal_in_folder(entry.output_path.as_deref(), Some(&entry.output_dir))
-                    {
-                        self.toasts
-                            .push(ToastTone::Error, "Gagal membuka folder", Some(msg), None);
-                    }
                 }
                 HistoryAction::DeleteEntry(id) => {
                     let _ = self.history_store.delete(&id);

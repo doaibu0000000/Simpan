@@ -1,7 +1,7 @@
 //! Bilah toolbar mengambang bagian atas (input tautan, tombol Unduh Cyan, 5 tombol ikon)
 //! serta banner kesalahan lebar penuh dengan aksi cepat.
 
-use egui::{vec2, Color32, CornerRadius, Frame, Key, Margin, RichText, Stroke, TextEdit, Ui};
+use egui::{vec2, Color32, CornerRadius, Frame, Key, Margin, Rect, RichText, Stroke, TextEdit, Ui};
 
 use crate::ui::icons::{
     icon_button, paint_icon, primary_action_button, secondary_button, IconKind,
@@ -18,7 +18,6 @@ pub enum ToolbarAction {
     ToggleHistory,
     ClearFinished,
     OpenBatch,
-    OpenPlatforms,
     OpenSettings { expand_advanced: bool },
     UpdateYtDlp,
     DismissError,
@@ -34,6 +33,8 @@ pub struct ToolbarProps<'a> {
     pub history_open: bool,
     pub has_attention_badge: bool,
     pub focus_url_requested: &'a mut bool,
+    pub history_button_rect: &'a mut Option<Rect>,
+    pub toolbar_rect: &'a mut Option<Rect>,
 }
 
 /// Mengembalikan `true` jika teks memuat 2 baris tautan non-komentar atau lebih.
@@ -54,7 +55,7 @@ pub fn show_toolbar(
 ) -> ToolbarAction {
     let mut action = ToolbarAction::None;
 
-    card_frame(palette)
+    let card_resp = card_frame(palette)
         .inner_margin(Margin::symmetric(10, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -62,7 +63,7 @@ pub fn show_toolbar(
                 ui.spacing_mut().item_spacing.x = 8.0;
 
                 // Hitung lebar kotak input agar kartu toolbar sejajar presisi dengan bilah bawah
-                let right_controls_width = 118.0 + 8.0 + 5.0 + 8.0 + 5.0 * 36.0 + 4.0 * 3.0 + 16.0;
+                let right_controls_width = 118.0 + 8.0 + 5.0 + 8.0 + 4.0 * 36.0 + 3.0 * 3.0 + 16.0;
                 let outer_input_w = (ui.available_width() - right_controls_width).max(160.0);
                 let inner_input_w = (outer_input_w - 20.0).max(120.0);
 
@@ -168,9 +169,9 @@ pub fn show_toolbar(
                     Stroke::new(1.0, palette.border),
                 );
 
-                // 5 tombol ikon kanan: Riwayat, Bersihkan, Massal, Platform, Pengaturan
+                // 4 tombol ikon kanan: Riwayat, Bersihkan, Massal, Pengaturan
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if icon_button(
+                let hist_resp = icon_button(
                     ui,
                     palette,
                     IconKind::History,
@@ -180,9 +181,9 @@ pub fn show_toolbar(
                     false,
                     true,
                     false,
-                )
-                .clicked()
-                {
+                );
+                *props.history_button_rect = Some(hist_resp.rect);
+                if hist_resp.clicked() {
                     action = ToolbarAction::ToggleHistory;
                 }
 
@@ -221,22 +222,6 @@ pub fn show_toolbar(
                 if icon_button(
                     ui,
                     palette,
-                    IconKind::Globe,
-                    36.0,
-                    "7 Platform yang didukung (F1)",
-                    false,
-                    false,
-                    true,
-                    false,
-                )
-                .clicked()
-                {
-                    action = ToolbarAction::OpenPlatforms;
-                }
-
-                if icon_button(
-                    ui,
-                    palette,
                     IconKind::Settings,
                     36.0,
                     "Pengaturan (Ctrl+,)",
@@ -253,6 +238,7 @@ pub fn show_toolbar(
                 }
             });
         });
+    *props.toolbar_rect = Some(card_resp.response.rect);
 
     // Banner error lebar penuh yang tidak pernah menimpa tombol toolbar
     if let Some(error_text) = props.url_error {

@@ -1,369 +1,394 @@
-//! Modal Riwayat Unduhan dengan pencarian instan, filter 7 platform, buka folder,
-//! unduh ulang satu klik, dan konfirmasi hapus semua dua langkah.
+//! Dropdown Flyout Riwayat Unduhan yang tertambat rapi tepat di bawah bilah toolbar atas
+//! (mengikuti struktur `QueriesFlyout` hasil bedah REA: header `Riwayat` di tengah + ikon hapus semua
+//! di kanan, daftar bersih thumbnail + judul + URL aksen + tombol hapus per baris, tutup otomatis saat
+//! klik di luar atau tekan Esc).
 
+use egui::epaint::RectShape;
 use egui::{
-    vec2, Context, CornerRadius, Frame, Id, Margin, Modal, RichText, ScrollArea, Stroke, TextEdit,
+    pos2, vec2, Align, Area, Color32, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order,
+    Rect, RichText, ScrollArea, Sense, Shadow, Stroke, Ui,
 };
 
-use crate::core::formatters::{format_bytes, format_relative_timestamp, now_epoch_ms};
-use crate::core::models::Platform;
+use crate::core::engine::audio::is_audio_preset;
 use crate::core::storage::history::{HistoryEntry, HistoryQueryResult};
-use crate::ui::icons::{icon_button, paint_icon, secondary_button, IconKind};
-use crate::ui::theme::{modal_frame, subtle_box_frame, SimpanPalette};
+use crate::ui::icons::{colored_icon_button, paint_icon, IconKind};
+use crate::ui::theme::{SimpanPalette, ThemeMode};
+use crate::ui::thumbnails::ThumbnailCache;
 
-/// Aksi yang dipicu dari modal Riwayat Unduhan.
+/// Aksi yang dipicu dari Flyout Riwayat Unduhan.
 pub enum HistoryAction {
     None,
     Close,
     SelectUrl(String),
-    RevealEntry(HistoryEntry),
     DeleteEntry(String),
     ClearAll,
 }
 
-/// State modal Riwayat Unduhan.
+/// State Flyout Riwayat Unduhan.
 #[derive(Default)]
 pub struct HistoryModalState {
     pub open: bool,
-    pub search_query: String,
-    pub platform_filter: Option<Platform>,
-    pub confirm_clear: bool,
 }
 
 impl HistoryModalState {
     pub fn open(&mut self) {
         self.open = true;
-        self.confirm_clear = false;
     }
 
     pub fn close(&mut self) {
         self.open = false;
-        self.search_query.clear();
-        self.platform_filter = None;
-        self.confirm_clear = false;
     }
 }
 
-/// Merender modal Riwayat Unduhan.
+/// Menghitung koordinat UV center-crop (`UniformToFill`) agar thumbnail potret maupun lanskap
+/// mengisi kotak pratinjau riwayat secara proporsional tanpa distorsi.
+fn cover_uv_rect(tex_size: [usize; 2], target_w: f32, target_h: f32) -> Rect {
+    let tw = tex_size[0].max(1) as f32;
+    let th = tex_size[1].max(1) as f32;
+    let tex_aspect = tw / th;
+    let box_aspect = target_w / target_h;
+    if (tex_aspect - box_aspect).abs() < 0.01 {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    } else if tex_aspect > box_aspect {
+        let visible_u = box_aspect / tex_aspect;
+        let margin = (1.0 - visible_u) * 0.5;
+        Rect::from_min_max(pos2(margin, 0.0), pos2(1.0 - margin, 1.0))
+    } else {
+        let visible_v = tex_aspect / box_aspect;
+        let margin = (1.0 - visible_v) * 0.5;
+        Rect::from_min_max(pos2(0.0, margin), pos2(1.0, 1.0 - margin))
+    }
+}
+
+/// Merender Flyout Riwayat Unduhan yang tertambat tepat di bawah toolbar kanan.
+#[allow(clippy::too_many_arguments)]
 pub fn show_history_modal(
     ctx: &Context,
     palette: &SimpanPalette,
     state: &mut HistoryModalState,
     data: &HistoryQueryResult,
+    toolbar_rect: Option<Rect>,
+    history_button_rect: Option<Rect>,
+    thumbnails: &mut ThumbnailCache,
+    proxy_url: Option<&str>,
+    runtime: &tokio::runtime::Handle,
 ) -> HistoryAction {
     if !state.open {
         return HistoryAction::None;
     }
 
     let mut action = HistoryAction::None;
-    let now_ms = now_epoch_ms();
 
-    let modal_resp = Modal::new(Id::unique("simpan_history_modal"))
-        .backdrop_color(palette.backdrop)
-        .frame(modal_frame(palette))
+    let screen = ctx.content_rect();
+    let flyout_w = (screen.width() - 28.0).clamp(300.0, 396.0);
+    let anchor_right = toolbar_rect
+        .map(|r| r.right())
+        .unwrap_or(screen.right() - 16.0);
+    let anchor_top = toolbar_rect.map(|r| r.bottom() + 6.0).unwrap_or(72.0);
+    let flyout_x =
+        (anchor_right - flyout_w).clamp(12.0, (screen.right() - flyout_w - 12.0).max(12.0));
+
+    let divider_color = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0xEE, 0xEE, 0xEE),
+        ThemeMode::Dark => palette.border,
+    };
+    let trash_color = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0x52, 0x52, 0x5B),
+        ThemeMode::Dark => palette.text_secondary,
+    };
+    let row_trash_bg = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0xF8, 0xF9, 0xFA),
+        ThemeMode::Dark => palette.surface_subtle,
+    };
+
+    let flyout_frame = Frame::NONE
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.border))
+        .corner_radius(CornerRadius::same(10))
+        .shadow(Shadow {
+            offset: [0, 8],
+            blur: 22,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(
+                0,
+                0,
+                0,
+                match palette.mode {
+                    ThemeMode::Light => 34,
+                    ThemeMode::Dark => 130,
+                },
+            ),
+        })
+        .inner_margin(Margin::ZERO);
+
+    let area_resp = Area::new(Id::unique("simpan_history_flyout"))
+        .order(Order::Foreground)
+        .fixed_pos(pos2(flyout_x, anchor_top))
         .show(ctx, |ui| {
-            let max_w = (ctx.content_rect().width() - 48.0).clamp(360.0, 560.0);
-            ui.set_width(max_w);
+            flyout_frame.show(ui, |ui| {
+                ui.set_width(flyout_w);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-            // Header
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Riwayat Unduhan ({})", data.total_count))
-                        .size(16.0)
-                        .strong()
-                        .color(palette.text_primary),
+                // 1. Header bersih: judul `Riwayat` tepat di tengah + ikon hapus semua di kanan
+                let (header_rect, _) = ui.allocate_exact_size(vec2(flyout_w, 44.0), Sense::hover());
+                let title_galley = ui.painter().layout_no_wrap(
+                    "Riwayat".to_string(),
+                    egui::FontId::proportional(15.0),
+                    palette.text_primary,
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(
-                        ui,
-                        palette,
-                        IconKind::Close,
-                        28.0,
-                        "Tutup (Esc)",
-                        false,
-                        false,
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        action = HistoryAction::Close;
-                    }
+                ui.painter().galley(
+                    pos2(
+                        header_rect.center().x - title_galley.size().x * 0.5,
+                        header_rect.center().y - title_galley.size().y * 0.5,
+                    ),
+                    title_galley,
+                    palette.text_primary,
+                );
 
-                    if data.total_count > 0 {
-                        if state.confirm_clear {
-                            if secondary_button(ui, palette, "Batal", true).clicked() {
-                                state.confirm_clear = false;
-                            }
-                            let confirm_btn = egui::Button::new(
-                                RichText::new("Ya, hapus semua")
-                                    .size(12.5)
-                                    .strong()
-                                    .color(palette.danger),
-                            )
-                            .fill(palette.danger_soft)
-                            .stroke(Stroke::new(1.0, palette.danger))
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(0.0, 30.0));
-                            if ui
-                                .add(confirm_btn)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                state.confirm_clear = false;
-                                action = HistoryAction::ClearAll;
-                            }
-                        } else if secondary_button(ui, palette, "Hapus semua", true).clicked() {
-                            state.confirm_clear = true;
-                        }
-                    }
-                });
-            });
-
-            if data.total_count > 0 {
-                ui.add_space(10.0);
-
-                // Baris pencarian
-                Frame::NONE
-                    .fill(palette.surface_subtle)
-                    .stroke(Stroke::new(1.0, palette.border_input))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (r, _) =
-                                ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
-                            paint_icon(ui.painter(), r, IconKind::Search, palette.text_muted);
-                            ui.add(
-                                TextEdit::singleline(&mut state.search_query)
-                                    .hint_text("Cari judul, tautan, atau kreator...")
-                                    .frame(Frame::NONE)
-                                    .desired_width(ui.available_width()),
-                            );
-                        });
-                    });
-
-                ui.add_space(8.0);
-
-                // Chip filter 7 platform
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    let all_active = state.platform_filter.is_none();
-                    if filter_chip(
-                        ui,
-                        palette,
-                        &format!("Semua ({})", data.total_count),
-                        all_active,
-                        None,
-                    )
-                    .clicked()
-                    {
-                        state.platform_filter = None;
-                    }
-
-                    for platform in Platform::ALL {
-                        let count = data.platform_counts.get(&platform).copied().unwrap_or(0);
-                        if count == 0 && state.platform_filter != Some(platform) {
-                            continue;
-                        }
-                        let active = state.platform_filter == Some(platform);
-                        if filter_chip(
-                            ui,
-                            palette,
-                            &format!("{} ({count})", platform.display_name()),
-                            active,
-                            Some(palette.platform_color(platform)),
-                        )
-                        .clicked()
-                        {
-                            state.platform_filter = if active { None } else { Some(platform) };
-                        }
-                    }
-                });
-            }
-
-            ui.add_space(10.0);
-
-            // Daftar entri riwayat
-            if data.entries.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(28.0);
-                    ui.label(
-                        RichText::new(if data.total_count == 0 {
-                            "Riwayat unduhan masih kosong."
-                        } else {
-                            "Tidak ada entri riwayat yang cocok dengan pencarian."
-                        })
-                        .size(13.5)
-                        .color(palette.text_muted),
+                // Tombol hapus semua (Regular_TrashCan) di sisi kanan header
+                let clear_btn_rect = Rect::from_center_size(
+                    pos2(header_rect.right() - 24.0, header_rect.center().y),
+                    vec2(30.0, 30.0),
+                );
+                let clear_enabled = data.total_count > 0;
+                let clear_resp = ui.interact(
+                    clear_btn_rect,
+                    Id::unique("simpan_history_clear_all_btn"),
+                    if clear_enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                if clear_enabled && clear_resp.hovered() {
+                    ui.painter().rect_filled(
+                        clear_btn_rect,
+                        CornerRadius::same(7),
+                        palette.danger_soft,
                     );
-                    ui.add_space(28.0);
-                });
-            } else {
-                ScrollArea::vertical()
-                    .max_height(340.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 7.0;
-                        for entry in &data.entries {
-                            subtle_box_frame(palette)
-                                .inner_margin(Margin::symmetric(11, 8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        let main_w = (ui.available_width() - 74.0).max(160.0);
-                                        let main_resp = ui
-                                            .allocate_ui_with_layout(
-                                                vec2(main_w, 38.0),
-                                                egui::Layout::top_down(egui::Align::LEFT),
-                                                |ui| {
-                                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&entry.title)
-                                                                .size(13.0)
-                                                                .strong()
-                                                                .color(palette.text_primary),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                                        let (dot_r, _) = ui.allocate_exact_size(
-                                                            vec2(7.0, 12.0),
-                                                            egui::Sense::hover(),
-                                                        );
-                                                        ui.painter().circle_filled(
-                                                            dot_r.center(),
-                                                            3.5,
-                                                            palette.platform_color(entry.platform),
-                                                        );
-                                                        let size_str =
-                                                            format_bytes(entry.filesize_bytes)
-                                                                .map(|s| format!(" · {s}"))
-                                                                .unwrap_or_default();
-                                                        let rel_time = format_relative_timestamp(
-                                                            entry.downloaded_at_epoch_ms,
-                                                            now_ms,
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{}{} · {}",
-                                                                entry.platform.display_name(),
-                                                                size_str,
-                                                                rel_time
-                                                            ))
-                                                            .size(11.5)
-                                                            .color(palette.text_muted),
-                                                        );
-                                                    });
-                                                },
-                                            )
-                                            .response
-                                            .interact(egui::Sense::click())
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(format!(
-                                                "Klik untuk memeriksa & unduh ulang:\n{}",
-                                                entry.url
-                                            ));
+                }
+                let clear_fg = if !clear_enabled {
+                    trash_color.gamma_multiply(0.38)
+                } else if clear_resp.hovered() {
+                    palette.danger
+                } else {
+                    trash_color
+                };
+                paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(clear_btn_rect.center(), vec2(15.5, 15.5)),
+                    IconKind::Trash,
+                    clear_fg,
+                );
+                let clear_resp = if clear_enabled {
+                    clear_resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Hapus semua riwayat")
+                } else {
+                    clear_resp.on_hover_text("Riwayat masih kosong")
+                };
+                if clear_resp.clicked() {
+                    action = HistoryAction::ClearAll;
+                }
 
-                                        if main_resp.clicked() {
-                                            action = HistoryAction::SelectUrl(entry.url.clone());
-                                        }
+                // Garis pemisah tipis bawah header
+                paint_horizontal_divider(ui, flyout_w, divider_color);
 
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 4.0;
-                                                if icon_button(
-                                                    ui,
-                                                    palette,
-                                                    IconKind::Trash,
-                                                    30.0,
-                                                    "Hapus dari riwayat",
-                                                    false,
-                                                    true,
-                                                    true,
-                                                    false,
-                                                )
-                                                .clicked()
-                                                {
-                                                    action = HistoryAction::DeleteEntry(
-                                                        entry.id.clone(),
-                                                    );
-                                                }
-                                                if icon_button(
-                                                    ui,
-                                                    palette,
-                                                    IconKind::FolderSolid,
-                                                    30.0,
-                                                    "Tampilkan di folder",
-                                                    false,
-                                                    false,
-                                                    true,
-                                                    false,
-                                                )
-                                                .clicked()
-                                                {
-                                                    action =
-                                                        HistoryAction::RevealEntry(entry.clone());
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                        }
-                    });
-            }
+                // 2. Isi daftar riwayat (atau pesan kosong rapi)
+                if data.entries.is_empty() {
+                    ui.allocate_ui_with_layout(
+                        vec2(flyout_w, 84.0),
+                        Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            ui.label(
+                                RichText::new("Riwayat masih kosong")
+                                    .size(13.5)
+                                    .color(palette.text_muted),
+                            );
+                        },
+                    );
+                } else {
+                    let max_list_h = (screen.height() - anchor_top - 48.0).clamp(160.0, 340.0);
+                    ScrollArea::vertical()
+                        .max_height(max_list_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                            let total = data.entries.len();
+                            for (idx, entry) in data.entries.iter().enumerate() {
+                                let row_act = show_history_flyout_row(
+                                    ui,
+                                    palette,
+                                    entry,
+                                    flyout_w,
+                                    row_trash_bg,
+                                    trash_color,
+                                    thumbnails,
+                                    proxy_url,
+                                    runtime,
+                                );
+                                if !matches!(row_act, HistoryAction::None) {
+                                    action = row_act;
+                                }
+                                if idx + 1 < total {
+                                    paint_horizontal_divider(ui, flyout_w, divider_color);
+                                }
+                            }
+                        });
+                }
+            });
         });
 
-    if modal_resp.should_close() && matches!(action, HistoryAction::None) {
-        action = HistoryAction::Close;
+    // Tutup otomatis (light-dismiss) saat tekan Esc atau klik di luar area flyout & tombol Riwayat
+    if matches!(action, HistoryAction::None) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            action = HistoryAction::Close;
+        } else if ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                let inside_flyout = area_resp.response.rect.contains(pos);
+                let inside_toggle = history_button_rect.is_some_and(|r| r.contains(pos));
+                if !inside_flyout && !inside_toggle {
+                    action = HistoryAction::Close;
+                }
+            }
+        }
     }
 
     action
 }
 
-fn filter_chip(
-    ui: &mut egui::Ui,
-    palette: &SimpanPalette,
-    label: &str,
-    active: bool,
-    dot_color: Option<egui::Color32>,
-) -> egui::Response {
-    let fill = if active {
-        palette.accent_soft
-    } else {
-        palette.surface_subtle
-    };
-    let border = if active {
-        palette.accent
-    } else {
-        palette.border_input
-    };
-    let text_col = if active {
-        palette.accent
-    } else {
-        palette.text_secondary
-    };
+fn paint_horizontal_divider(ui: &mut Ui, width: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, color);
+}
 
-    Frame::NONE
-        .fill(fill)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(9, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if let Some(col) = dot_color {
-                    let (r, _) = ui.allocate_exact_size(vec2(7.0, 11.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.5, col);
-                }
-                ui.label(RichText::new(label).size(11.5).strong().color(text_col));
-            });
-        })
-        .response
-        .interact(egui::Sense::click())
+#[allow(clippy::too_many_arguments)]
+fn show_history_flyout_row(
+    ui: &mut Ui,
+    palette: &SimpanPalette,
+    entry: &HistoryEntry,
+    flyout_w: f32,
+    row_trash_bg: Color32,
+    trash_color: Color32,
+    thumbnails: &mut ThumbnailCache,
+    proxy_url: Option<&str>,
+    runtime: &tokio::runtime::Handle,
+) -> HistoryAction {
+    let mut action = HistoryAction::None;
+
+    const THUMB_W: f32 = 72.0;
+    const THUMB_H: f32 = 42.0;
+    const ROW_H: f32 = 58.0;
+    const DEL_BTN_W: f32 = 30.0;
+
+    let (row_rect, _) = ui.allocate_exact_size(vec2(flyout_w, ROW_H), Sense::hover());
+
+    // Area klik utama (thumbnail + judul + URL), tidak tumpang tindih dengan tombol hapus kanan
+    let main_rect = Rect::from_min_max(
+        row_rect.min,
+        pos2(row_rect.right() - DEL_BTN_W - 18.0, row_rect.bottom()),
+    );
+    let main_resp = ui.interact(
+        main_rect,
+        Id::unique(("simpan_hist_row", entry.id.as_str())),
+        Sense::click(),
+    );
+
+    if main_resp.hovered() {
+        ui.painter()
+            .rect_filled(row_rect, CornerRadius::ZERO, palette.surface_hover);
+    }
+
+    // 1. Thumbnail kiri 72×42 (rounded 4px, center-crop UniformToFill)
+    let thumb_rect = Rect::from_min_size(
+        pos2(row_rect.left() + 10.0, row_rect.center().y - THUMB_H * 0.5),
+        vec2(THUMB_W, THUMB_H),
+    );
+    ui.painter()
+        .rect_filled(thumb_rect, CornerRadius::same(4), palette.surface_subtle);
+
+    let tex = entry
+        .thumbnail_url
+        .as_deref()
+        .and_then(|url| thumbnails.get_or_request(url, proxy_url, runtime, ui.ctx()));
+    if let Some(handle) = tex {
+        let uv = cover_uv_rect(handle.resolution(), THUMB_W, THUMB_H);
+        ui.painter().add(egui::Shape::Rect(
+            RectShape::filled(thumb_rect, CornerRadius::same(4), Color32::WHITE)
+                .with_texture(handle.id(), uv),
+        ));
+    } else {
+        let fallback = if is_audio_preset(&entry.preset) {
+            IconKind::Music
+        } else {
+            IconKind::Film
+        };
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(thumb_rect.center(), vec2(18.0, 18.0)),
+            fallback,
+            palette.text_muted,
+        );
+    }
+
+    // 2. Tengah: Judul + URL aksen (persis tampilan flyout Video+Downloader)
+    let text_left = thumb_rect.right() + 10.0;
+    let text_w = (main_rect.right() - text_left - 6.0).max(100.0);
+    let text_box = Rect::from_min_size(pos2(text_left, row_rect.top() + 9.0), vec2(text_w, 40.0));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(text_box)
+            .layout(Layout::top_down(Align::LEFT)),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&entry.title)
+                        .size(13.5)
+                        .color(palette.text_primary),
+                )
+                .truncate()
+                .selectable(false),
+            );
+            ui.add(
+                egui::Label::new(RichText::new(&entry.url).size(12.0).color(palette.accent))
+                    .truncate()
+                    .selectable(false),
+            );
+        },
+    );
+
+    if main_resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{}\n{}", entry.title, entry.url))
+        .clicked()
+    {
+        action = HistoryAction::SelectUrl(entry.url.clone());
+    }
+
+    // 3. Kanan: Tombol hapus satuan (Regular_TrashCan dalam kotak lembut)
+    let del_rect = Rect::from_center_size(
+        pos2(row_rect.right() - 24.0, row_rect.center().y),
+        vec2(DEL_BTN_W, DEL_BTN_W),
+    );
+    ui.painter()
+        .rect_filled(del_rect, CornerRadius::same(7), row_trash_bg);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(del_rect), |ui| {
+        if colored_icon_button(
+            ui,
+            IconKind::Trash,
+            DEL_BTN_W,
+            14.5,
+            trash_color,
+            palette.danger_soft,
+            "Hapus dari riwayat",
+            true,
+        )
+        .clicked()
+        {
+            action = HistoryAction::DeleteEntry(entry.id.clone());
+        }
+    });
+
+    action
 }
