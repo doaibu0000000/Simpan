@@ -36,17 +36,24 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Ukuran buffer baca awal (32 KiB) agar byte pertama langsung memicu progress UI dalam < 20 ms.
 const INITIAL_READ_BUF_BYTES: usize = 32 * 1024;
 
-/// Ukuran buffer baca sustained (128 KiB) untuk throughput maksimal & minim syscall.
-const READ_BUF_BYTES: usize = 128 * 1024;
+/// Ukuran buffer baca sustained (256 KiB) untuk throughput maksimal & minim syscall di unduhan besar/playlist.
+const READ_BUF_BYTES: usize = 256 * 1024;
 
 /// Batas maksimum worker koneksi paralel per stream HTTP.
 const MAX_WORKERS_PER_STREAM: usize = 16;
 
-/// Ukuran chunk sustained per permintaan HTTP Range (2 MiB) untuk keseimbangan kecepatan & work-stealing.
-const SUSTAINED_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+/// Batas maksimum worker koneksi paralel untuk stream audio saat DualStreamRemux agar tidak
+/// berebut jendela TCP dengan 16 worker stream video utama.
+const MAX_AUDIO_WORKERS_IN_REMUX: usize = 4;
 
-/// Batas retry ringan per chunk sebelum fallback.
-const MAX_CHUNK_RETRIES: usize = 2;
+/// Ukuran chunk sustained untuk berkas menengah (2 MiB) & berkas besar >= 64 MiB (4 MiB,
+/// memangkas overhead round-trip HTTP 2× lipat sambil tetap di bawah ambang throttle CDN YouTube).
+const SUSTAINED_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+const LARGE_FILE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Batas retry tangguh per chunk (5× dengan backoff ringan) agar satu gangguan paket Wi-Fi/ISP
+/// sesaat pada 1 dari 16 worker tidak menggugurkan seluruh unduhan paralel ke `yt-dlp`.
+const MAX_CHUNK_RETRIES: usize = 5;
 
 /// Jumlah soket Keep-Alive yang dipanaskan lebih dulu ke host CDN saat modal kualitas terbuka.
 const CDN_PREWARM_SOCKETS: usize = 6;
@@ -360,8 +367,13 @@ fn build_progressive_chunks(total_bytes: u64) -> (usize, Vec<(u64, u64)>) {
             chunks.push((cursor, end));
             cursor = end + 1;
         }
+        let sustained_chunk = if total_bytes >= 64 * 1024 * 1024 {
+            LARGE_FILE_CHUNK_BYTES
+        } else {
+            SUSTAINED_CHUNK_BYTES
+        };
         while cursor < total_bytes {
-            let end = (cursor + SUSTAINED_CHUNK_BYTES - 1).min(total_bytes - 1);
+            let end = (cursor + sustained_chunk - 1).min(total_bytes - 1);
             chunks.push((cursor, end));
             cursor = end + 1;
         }
@@ -568,6 +580,7 @@ pub async fn run_fast_download(
                 stream.clone(),
                 part_path.clone(),
                 proxy_owned.clone(),
+                MAX_WORKERS_PER_STREAM,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 true,
@@ -620,6 +633,7 @@ pub async fn run_fast_download(
                 video.clone(),
                 video_part.clone(),
                 proxy_owned.clone(),
+                MAX_WORKERS_PER_STREAM,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 false,
@@ -632,6 +646,7 @@ pub async fn run_fast_download(
                 audio.clone(),
                 audio_part.clone(),
                 proxy_owned.clone(),
+                MAX_AUDIO_WORKERS_IN_REMUX,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 false,
@@ -710,6 +725,7 @@ pub async fn run_fast_download(
                 audio.clone(),
                 audio_part.clone(),
                 proxy_owned.clone(),
+                MAX_WORKERS_PER_STREAM,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 true,
@@ -840,6 +856,7 @@ async fn download_stream_parallel(
     source: DirectStreamSource,
     dest_path: PathBuf,
     proxy_url: Option<String>,
+    worker_cap: usize,
     downloaded_bytes: Arc<AtomicU64>,
     total_bytes_shared: Arc<AtomicU64>,
     can_update_total: bool,
@@ -862,10 +879,11 @@ async fn download_stream_parallel(
     }
 
     let known_size = source.filesize_bytes.filter(|&s| s > 0);
-    let (worker_count, chunk_vec) = match known_size {
+    let (raw_workers, chunk_vec) = match known_size {
         Some(total) => build_progressive_chunks(total),
         None => (1, Vec::new()),
     };
+    let worker_count = raw_workers.min(worker_cap.max(1));
 
     // Jika ukuran diketahui & layak paralel (>= 512 KiB): gunakan 4–16 worker HTTP Range work-stealing!
     if let Some(total) = known_size.filter(|_| worker_count > 1 && !chunk_vec.is_empty()) {
@@ -1089,6 +1107,11 @@ fn download_single_chunk(
     first_byte_wake: &Notify,
 ) -> Result<(), FastDownloadError> {
     let expected_len = end - start + 1;
+    let base_url = source.url.trim();
+    // Pada CDN YouTube (`googlevideo.com/videoplayback`), query `&range=start-end` menempuh
+    // jalur DASH edge native YouTube (status 200 OK langsung tanpa overhead header Range).
+    let use_yt_query_range =
+        base_url.contains("googlevideo.com/videoplayback") && !base_url.contains("range=");
 
     for attempt in 0..=MAX_CHUNK_RETRIES {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -1098,10 +1121,16 @@ fn download_single_chunk(
             return Ok(());
         }
 
-        let mut req = agent
-            .get(source.url.trim())
-            .header("Range", format!("bytes={start}-{end}"))
-            .header("Accept-Encoding", "identity");
+        let mut req = if use_yt_query_range {
+            let sep = if base_url.contains('?') { '&' } else { '?' };
+            let ranged_url = format!("{base_url}{sep}range={start}-{end}");
+            agent.get(&ranged_url).header("Accept-Encoding", "identity")
+        } else {
+            agent
+                .get(base_url)
+                .header("Range", format!("bytes={start}-{end}"))
+                .header("Accept-Encoding", "identity")
+        };
 
         for (k, v) in &source.http_headers {
             if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("accept-encoding") {
@@ -1113,8 +1142,16 @@ fn download_single_chunk(
         let response = match resp_res {
             Ok(r) => r,
             Err(err) => {
-                if attempt < MAX_CHUNK_RETRIES && !cancel_flag.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(100 * (attempt + 1) as u64));
+                // Jangan tunggu retry jika CDN menolak keras (403/404/410) — langsung fallback!
+                let err_txt = err.to_string();
+                let is_hard_deny =
+                    err_txt.contains("403") || err_txt.contains("404") || err_txt.contains("410");
+                if !is_hard_deny
+                    && attempt < MAX_CHUNK_RETRIES
+                    && !cancel_flag.load(Ordering::Relaxed)
+                {
+                    let delay_ms = 150 * (attempt as u64 + 1).min(5) * 2;
+                    std::thread::sleep(Duration::from_millis(delay_ms));
                     continue;
                 }
                 return Err(FastDownloadError::FallbackToYtDlp(format!(
@@ -1124,9 +1161,22 @@ fn download_single_chunk(
         };
 
         let status = response.status().as_u16();
-        if status != 206 {
+        let status_ok = if use_yt_query_range {
+            status == 200 || status == 206
+        } else {
+            status == 206
+        };
+        if !status_ok {
+            if (status == 429 || status >= 500)
+                && attempt < MAX_CHUNK_RETRIES
+                && !cancel_flag.load(Ordering::Relaxed)
+            {
+                let delay_ms = 250 * (attempt as u64 + 1);
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                continue;
+            }
             return Err(FastDownloadError::FallbackToYtDlp(format!(
-                "Server tidak mengembalikan 206 Partial Content (status {status})"
+                "Server mengembalikan status HTTP {status} untuk chunk ({start}-{end})"
             )));
         }
 

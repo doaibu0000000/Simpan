@@ -207,7 +207,7 @@ impl SimpanApp {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(4)
-            .max_blocking_threads(64)
+            .max_blocking_threads(192)
             .thread_name("simpan-worker")
             .build()
             .expect("gagal membuat runtime Tokio untuk Simpan");
@@ -583,8 +583,11 @@ impl SimpanApp {
                 self.pending_playlist_url = None;
                 if cached.ok {
                     if let Some(playlist) = cached.playlist {
-                        self.download_options
-                            .open_playlist(playlist, cached.parsed_url);
+                        self.download_options.open_playlist(
+                            playlist,
+                            cached.parsed_url,
+                            self.settings.max_concurrent_downloads,
+                        );
                     }
                 } else {
                     self.url_error = Some(
@@ -881,9 +884,18 @@ impl SimpanApp {
         &mut self,
         entries: Vec<PlaylistEntry>,
         preset: DownloadQualityPreset,
+        concurrency: usize,
     ) {
         if entries.is_empty() {
             return;
+        }
+        // Terapkan paralelisme pilihan pengguna secara instan agar playlist langsung melesat!
+        let clamped_concurrency = concurrency.clamp(1, 6);
+        if clamped_concurrency != self.queue.max_concurrency() {
+            self.queue.set_max_concurrency(clamped_concurrency);
+            let mut next_settings = self.settings.clone();
+            next_settings.max_concurrent_downloads = clamped_concurrency;
+            self.save_settings(next_settings);
         }
         let target_dir = match self.ensure_target_dir() {
             Ok(dir) => dir,
@@ -1283,8 +1295,11 @@ impl SimpanApp {
                         self.is_inspecting = false;
                         if response.ok {
                             if let Some(playlist) = response.playlist {
-                                self.download_options
-                                    .open_playlist(playlist, response.parsed_url);
+                                self.download_options.open_playlist(
+                                    playlist,
+                                    response.parsed_url,
+                                    self.settings.max_concurrent_downloads,
+                                );
                             }
                         } else {
                             self.url_error =
@@ -1302,8 +1317,11 @@ impl SimpanApp {
                     self.download_options.is_loading_playlist = false;
                     if response.ok {
                         if let Some(playlist) = response.playlist {
-                            self.download_options
-                                .open_playlist(playlist, response.parsed_url);
+                            self.download_options.open_playlist(
+                                playlist,
+                                response.parsed_url,
+                                self.settings.max_concurrent_downloads,
+                            );
                         }
                     } else {
                         let msg = response
@@ -1867,8 +1885,12 @@ impl eframe::App for SimpanApp {
             DownloadOptionsAction::SelectCarousel { items, preset } => {
                 self.enqueue_carousel_items(items, preset);
             }
-            DownloadOptionsAction::SelectPlaylist { entries, preset } => {
-                self.enqueue_playlist_entries(entries, preset);
+            DownloadOptionsAction::SelectPlaylist {
+                entries,
+                preset,
+                concurrency,
+            } => {
+                self.enqueue_playlist_entries(entries, preset, concurrency);
             }
         }
 

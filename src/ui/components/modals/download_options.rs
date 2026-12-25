@@ -55,6 +55,7 @@ pub enum DownloadOptionsAction {
     SelectPlaylist {
         entries: Vec<PlaylistEntry>,
         preset: DownloadQualityPreset,
+        concurrency: usize,
     },
 }
 
@@ -129,6 +130,7 @@ pub struct DownloadOptionsState {
     selected_carousel_indexes: HashSet<usize>,
     selected_playlist_ids: HashSet<String>,
     multi_preset: MultiPresetKey,
+    playlist_concurrency: usize,
     playlist_filter: String,
 }
 
@@ -151,6 +153,7 @@ impl Default for DownloadOptionsState {
             selected_carousel_indexes: HashSet::new(),
             selected_playlist_ids: HashSet::new(),
             multi_preset: MultiPresetKey::Best,
+            playlist_concurrency: 4,
             playlist_filter: String::new(),
         }
     }
@@ -197,7 +200,12 @@ impl DownloadOptionsState {
         self.open = true;
     }
 
-    pub fn open_playlist(&mut self, playlist: PlaylistInfo, parsed_url: Option<ParsedPlatformUrl>) {
+    pub fn open_playlist(
+        &mut self,
+        playlist: PlaylistInfo,
+        parsed_url: Option<ParsedPlatformUrl>,
+        current_concurrency: usize,
+    ) {
         self.selected_playlist_ids = playlist
             .entries
             .iter()
@@ -211,6 +219,8 @@ impl DownloadOptionsState {
         self.parsed_url = parsed_url;
         self.is_loading_playlist = false;
         self.multi_preset = MultiPresetKey::Best;
+        // Untuk playlist massal, tawarkan paralelisme cepat (minimal 4 bila masih default 2) agar melesat!
+        self.playlist_concurrency = current_concurrency.clamp(1, 6).max(4);
         self.playlist_filter.clear();
         self.open = true;
     }
@@ -1571,7 +1581,47 @@ fn show_playlist_picker(
             }
         });
 
-    show_multi_preset_selector(ui, palette, "playlist_preset", &mut state.multi_preset);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Preset:")
+                    .size(13.0)
+                    .color(palette.text_secondary),
+            );
+            ComboBox::from_id_salt("playlist_preset")
+                .selected_text(state.multi_preset.label())
+                .width(190.0)
+                .show_ui(ui, |ui| {
+                    for opt in MultiPresetKey::ALL {
+                        ui.selectable_value(&mut state.multi_preset, opt, opt.label());
+                    }
+                });
+        });
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Paralel:")
+                    .size(13.0)
+                    .color(palette.text_secondary),
+            );
+            ComboBox::from_id_salt("playlist_concurrency")
+                .selected_text(format!("{} video sekaligus", state.playlist_concurrency))
+                .width(142.0)
+                .show_ui(ui, |ui| {
+                    for n in [2usize, 3, 4, 6] {
+                        let lbl = if n == 6 {
+                            "6 video (Ekstrem)".to_string()
+                        } else if n == 4 {
+                            "4 video (Cepat)".to_string()
+                        } else {
+                            format!("{n} video sekaligus")
+                        };
+                        ui.selectable_value(&mut state.playlist_concurrency, n, lbl);
+                    }
+                });
+        });
+    });
 
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1596,6 +1646,7 @@ fn show_playlist_picker(
                 *action = DownloadOptionsAction::SelectPlaylist {
                     entries: chosen,
                     preset: state.multi_preset.to_preset(),
+                    concurrency: state.playlist_concurrency,
                 };
             }
             if secondary_button(ui, palette, "Batal", true).clicked() {

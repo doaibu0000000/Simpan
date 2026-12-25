@@ -548,8 +548,14 @@ pub fn resolve_fast_plan_from_formats(
         format!("{title} [{media_id}]")
     };
 
-    let videos: Vec<&FormatOption> = formats.iter().filter(|f| !f.is_audio_only).collect();
-    let audios: Vec<&FormatOption> = formats.iter().filter(|f| f.is_audio_only).collect();
+    let videos: Vec<&FormatOption> = formats
+        .iter()
+        .filter(|f| !f.is_audio_only && f.is_direct_http && f.stream_url.is_some())
+        .collect();
+    let audios: Vec<&FormatOption> = formats
+        .iter()
+        .filter(|f| f.is_audio_only && f.is_direct_http && f.stream_url.is_some())
+        .collect();
     let best_m4a = pick_best_audio(&audios, Some("m4a"));
     let best_audio = best_m4a.or_else(|| pick_best_audio(&audios, None));
     let quality_arg = audio_quality.ytdlp_arg().to_ascii_lowercase();
@@ -650,9 +656,15 @@ pub fn resolve_fast_plan_from_formats(
         | DownloadQualityPreset::P480 => {
             let v_fmt = match preset {
                 DownloadQualityPreset::Best => pick_preferred_video(&videos),
-                DownloadQualityPreset::P1080 => pick_video_in_range(&videos, 900, 1150),
-                DownloadQualityPreset::P720 => pick_video_in_range(&videos, 650, 899),
-                DownloadQualityPreset::P480 => pick_video_in_range(&videos, 400, 649),
+                DownloadQualityPreset::P1080 => pick_video_in_range(&videos, 900, 1150)
+                    .or_else(|| pick_video_up_to(&videos, 1150))
+                    .or_else(|| pick_preferred_video(&videos)),
+                DownloadQualityPreset::P720 => pick_video_in_range(&videos, 650, 899)
+                    .or_else(|| pick_video_up_to(&videos, 899))
+                    .or_else(|| pick_preferred_video(&videos)),
+                DownloadQualityPreset::P480 => pick_video_in_range(&videos, 400, 649)
+                    .or_else(|| pick_video_up_to(&videos, 649))
+                    .or_else(|| pick_preferred_video(&videos)),
                 _ => None,
             }?;
             let v_src = to_direct_source(v_fmt)?;
@@ -665,12 +677,20 @@ pub fn resolve_fast_plan_from_formats(
                     filename_stem,
                 })
             } else {
-                let a_src = best_m4a.or(best_audio).and_then(to_direct_source)?;
+                let chosen_audio = best_m4a.or(best_audio)?;
+                let a_src = to_direct_source(chosen_audio)?;
+                let remux_ext = if v_fmt.extension.eq_ignore_ascii_case("webm")
+                    && chosen_audio.extension.eq_ignore_ascii_case("webm")
+                {
+                    "webm"
+                } else {
+                    "mp4"
+                };
                 Some(FastDownloadPlan {
                     mode: FastDownloadMode::DualStreamRemux {
                         video: v_src,
                         audio: a_src,
-                        output_ext: "mp4".to_string(),
+                        output_ext: remux_ext.to_string(),
                     },
                     filename_stem,
                 })
@@ -1440,6 +1460,24 @@ fn pick_video_in_range<'a>(
         .filter(|v| {
             parse_resolution_number(v)
                 .map(|h| (min_height..=max_height).contains(&h))
+                .unwrap_or(false)
+        })
+        .min_by(|a, b| {
+            let ha = parse_resolution_number(a).unwrap_or(0);
+            let hb = parse_resolution_number(b).unwrap_or(0);
+            hb.cmp(&ha)
+                .then_with(|| video_ext_rank(&a.extension).cmp(&video_ext_rank(&b.extension)))
+                .then_with(|| b.has_audio.cmp(&a.has_audio))
+        })
+}
+
+fn pick_video_up_to<'a>(videos: &[&'a FormatOption], max_height: u32) -> Option<&'a FormatOption> {
+    videos
+        .iter()
+        .copied()
+        .filter(|v| {
+            parse_resolution_number(v)
+                .map(|h| h <= max_height)
                 .unwrap_or(false)
         })
         .min_by(|a, b| {

@@ -7,14 +7,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
+use crate::core::dependencies::{cached_binary_in_path, find_binary_in_path, YT_DLP_BINARY};
 use crate::core::engine::download::{build_download_args, DownloadCommandOptions};
+use crate::core::engine::fast_download::FastDownloadPlan;
+use crate::core::engine::formats::{normalize_media_info, resolve_fast_plan_from_formats};
 use crate::core::engine::runner::{
     generate_task_id, run_download_with_binary_cancellable, CancelHandle, CancelToken,
     DownloadEventSink, DownloadExecutionOutcome, DownloadStatusEvent,
 };
+use crate::core::engine::social_fast::fetch_social_metadata_fast;
+use crate::core::engine::youtube_fast::fetch_youtube_metadata_fast;
 use crate::core::engine::EngineError;
-use crate::core::models::{DownloadProgress, DownloadRequest, DownloadStatus, DownloadTask};
+use crate::core::models::{
+    DownloadProgress, DownloadQualityPreset, DownloadRequest, DownloadStatus, DownloadTask,
+    Platform, SubtitleDownloadMode,
+};
+use crate::core::platform::detect_platform_url;
 
 /// Batas default unduhan paralel secara bersamaan.
 pub const DEFAULT_MAX_CONCURRENT_DOWNLOADS: usize = 2;
@@ -148,7 +156,65 @@ pub trait QueueTaskExecutor: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>>;
 }
 
-/// Eksekutor bawaan yang menjalankan binary `yt-dlp` melalui `run_download_with_binary_cancellable`.
+/// Menentukan apakah satu tugas antrean layak memakai resolusi Just-In-Time (JIT) murni Rust
+/// sebelum masuk ke mesin unduhan paralel 16-worker (berlaku untuk seluruh episode Playlist,
+/// Unduh Massal/Batch, serta Coba Ulang agar tidak jatuh ke single-stream `yt-dlp` yang lambat).
+pub(crate) fn is_jit_fast_eligible(options: &DownloadCommandOptions) -> bool {
+    options.direct_plan.is_none()
+        && options.pending_hydration.is_none()
+        && options.effective_subtitle_mode() == SubtitleDownloadMode::None
+        && options.playlist_items.is_none()
+        && !options.allow_playlist
+        && options.cookies_from_browser.is_none()
+        && options.cookies_file.is_none()
+        && !matches!(options.preset, DownloadQualityPreset::SubtitleOnly)
+}
+
+/// Mengekstrak URL stream langsung segar Just-In-Time (~130 ms YouTube VISIONOS / ~250–600 ms sosial)
+/// tepat saat tugas mendapat giliran antrean agar seluruh video playlist & batch langsung memakai
+/// mesin unduhan paralel 16-worker murni Rust tanpa jeda boot `yt-dlp` & tanpa kedaluwarsa URL CDN.
+async fn resolve_jit_fast_plan(
+    options: &DownloadCommandOptions,
+    cancel_token: &mut CancelToken,
+) -> Option<FastDownloadPlan> {
+    if !is_jit_fast_eligible(options) || cancel_token.is_cancelled() {
+        return None;
+    }
+
+    let parsed = detect_platform_url(&options.url).ok()?;
+    let proxy = options.proxy_url.as_deref();
+
+    let raw_meta = match parsed.platform {
+        Platform::YouTube => {
+            let video_id = parsed.content_id.as_deref()?;
+            tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => return None,
+                res = fetch_youtube_metadata_fast(video_id, &parsed.normalized_url, proxy) => res?,
+            }
+        }
+        _ => {
+            tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => return None,
+                res = fetch_social_metadata_fast(&parsed, proxy) => res?,
+            }
+        }
+    };
+
+    let media = normalize_media_info(&raw_meta, &parsed);
+    resolve_fast_plan_from_formats(
+        &options.preset,
+        &media.formats,
+        &media.title,
+        &media.id,
+        media.uploader.as_deref(),
+        options.audio_quality.unwrap_or_default(),
+    )
+}
+
+/// Eksekutor bawaan yang menjalankan mesin paralel murni Rust (JIT 16-worker) dengan fallback
+/// otomatis ke binary `yt-dlp` melalui `run_download_with_binary_cancellable`.
 #[derive(Debug, Default)]
 pub struct YtDlpQueueExecutor;
 
@@ -161,8 +227,24 @@ impl QueueTaskExecutor for YtDlpQueueExecutor {
         cancel_token: CancelToken,
     ) -> BoxFuture<'a, Result<DownloadExecutionOutcome, EngineError>> {
         Box::pin(async move {
-            let binary =
-                find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+            let binary = cached_binary_in_path(YT_DLP_BINARY)
+                .or_else(|| find_binary_in_path(YT_DLP_BINARY))
+                .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+
+            let mut jit_cancel = cancel_token.clone();
+            if let Some(jit_plan) = resolve_jit_fast_plan(options, &mut jit_cancel).await {
+                let mut boosted = options.clone();
+                boosted.direct_plan = Some(jit_plan);
+                return run_download_with_binary_cancellable(
+                    task_id,
+                    &binary,
+                    &boosted,
+                    sink,
+                    Some(cancel_token),
+                )
+                .await;
+            }
+
             run_download_with_binary_cancellable(
                 task_id,
                 &binary,
@@ -1843,5 +1925,148 @@ mod tests {
         }
         .user_message()
         .contains("tidak mengizinkan"));
+    }
+
+    #[test]
+    fn jit_fast_eligibility_enables_playlist_and_batch_but_skips_cookies_and_subtitles() {
+        let mut opts = DownloadCommandOptions::from(&DownloadRequest {
+            url: "https://www.youtube.com/watch?v=kOsElFkZy1w".to_string(),
+            output_dir: ".".to_string(),
+            platform: Platform::YouTube,
+            preset: DownloadQualityPreset::Best,
+            embed_subtitles: false,
+            subtitle_lang: None,
+        });
+        assert!(is_jit_fast_eligible(&opts));
+
+        opts.cookies_from_browser = Some("chrome".to_string());
+        assert!(!is_jit_fast_eligible(&opts));
+        opts.cookies_from_browser = None;
+
+        opts.subtitle_mode = SubtitleDownloadMode::SrtFile;
+        assert!(!is_jit_fast_eligible(&opts));
+        opts.subtitle_mode = SubtitleDownloadMode::None;
+
+        opts.playlist_items = Some("1,2".to_string());
+        assert!(!is_jit_fast_eligible(&opts));
+    }
+
+    #[tokio::test]
+    #[ignore = "benchmark jaringan langsung episode playlist Nabi Yusuf via JIT Rust 16-worker"]
+    async fn live_benchmark_playlist_episode_jit_rust() {
+        use crate::core::engine::fast_download::{run_fast_download, FastDownloadMode};
+        use std::time::Instant;
+
+        let dir = std::env::temp_dir().join("simpan_jit_playlist_bench");
+        let _ = std::fs::create_dir_all(&dir);
+
+        let opts = DownloadCommandOptions::from(&DownloadRequest {
+            url: "https://www.youtube.com/watch?v=kOsElFkZy1w".to_string(),
+            output_dir: dir.to_string_lossy().into_owned(),
+            platform: Platform::YouTube,
+            preset: DownloadQualityPreset::Best,
+            embed_subtitles: false,
+            subtitle_lang: None,
+        });
+        let (_h, mut tok) = CancelToken::new_pair();
+        let t0 = Instant::now();
+        let plan = resolve_jit_fast_plan(&opts, &mut tok)
+            .await
+            .expect("JIT Rust harus menemukan stream langsung untuk kOsElFkZy1w");
+        let jit_ms = t0.elapsed().as_millis();
+
+        let total_sz = match &plan.mode {
+            FastDownloadMode::DualStreamRemux { video, audio, .. } => {
+                println!(
+                    "JIT PLAN: DualStreamRemux ({jit_ms} ms) | video={:?} bytes ({}) + audio={:?} bytes ({})",
+                    video.filesize_bytes, video.extension, audio.filesize_bytes, audio.extension
+                );
+                video.filesize_bytes.unwrap_or(0) + audio.filesize_bytes.unwrap_or(0)
+            }
+            FastDownloadMode::SingleStream { stream, output_ext } => {
+                println!(
+                    "JIT PLAN: SingleStream ({jit_ms} ms) | size={:?} bytes ({output_ext})",
+                    stream.filesize_bytes
+                );
+                stream.filesize_bytes.unwrap_or(0)
+            }
+            _ => 0,
+        };
+
+        // Ukur kecepatan 16-worker paralel selama 4 detik pertama (lalu cancel bersih agar tidak boros disk)
+        struct SpeedSink {
+            started: Instant,
+            max_speed: Mutex<u64>,
+            max_bytes: Mutex<u64>,
+            first_byte_ms: Mutex<Option<u128>>,
+            cancel: CancelHandle,
+        }
+        impl DownloadEventSink for SpeedSink {
+            fn on_progress(&self, p: DownloadProgress) {
+                if p.downloaded_bytes > 0 {
+                    let mut fb = self.first_byte_ms.lock().unwrap();
+                    if fb.is_none() {
+                        *fb = Some(self.started.elapsed().as_millis());
+                    }
+                }
+                if let Some(s) = p.speed_bytes_per_sec {
+                    let mut ms = self.max_speed.lock().unwrap();
+                    if s > *ms {
+                        *ms = s;
+                    }
+                }
+                let mut mb = self.max_bytes.lock().unwrap();
+                if p.downloaded_bytes > *mb {
+                    *mb = p.downloaded_bytes;
+                }
+                if self.started.elapsed() >= Duration::from_secs(4) {
+                    self.cancel.cancel();
+                }
+            }
+            fn on_status(&self, _e: DownloadStatusEvent) {}
+        }
+
+        let (ch, ct) = CancelToken::new_pair();
+        let sink = SpeedSink {
+            started: Instant::now(),
+            max_speed: Mutex::new(0),
+            max_bytes: Mutex::new(0),
+            first_byte_ms: Mutex::new(None),
+            cancel: ch,
+        };
+        let ff = crate::core::dependencies::find_binary_in_path(
+            crate::core::dependencies::FFMPEG_BINARY,
+        );
+        let t_dl = Instant::now();
+        let _ = run_fast_download(
+            "bench-ep1",
+            &plan,
+            &dir.to_string_lossy(),
+            ff.as_deref(),
+            None,
+            None,
+            &sink,
+            Some(ct),
+        )
+        .await;
+        let dl_secs = t_dl.elapsed().as_secs_f64().max(0.01);
+        let dl_bytes = *sink.max_bytes.lock().unwrap();
+        let peak_bps = *sink.max_speed.lock().unwrap();
+        let ttfp = *sink.first_byte_ms.lock().unwrap();
+        println!(
+            "LIVE JIT BENCHMARK (kOsElFkZy1w, total={} MB): JIT={} ms | TTFP={:?} ms | downloaded={:.2} MB in {:.2}s | avg={:.2} MB/s | peak={:.2} MB/s",
+            total_sz / (1024 * 1024),
+            jit_ms,
+            ttfp,
+            dl_bytes as f64 / (1024.0 * 1024.0),
+            dl_secs,
+            (dl_bytes as f64 / (1024.0 * 1024.0)) / dl_secs,
+            peak_bps as f64 / (1024.0 * 1024.0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            dl_bytes > 5 * 1024 * 1024,
+            "kecepatan JIT harus jauh melampaui yt-dlp"
+        );
     }
 }
