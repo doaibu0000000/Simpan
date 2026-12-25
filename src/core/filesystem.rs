@@ -2,11 +2,13 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use crate::core::engine::download::sanitize_filename_stem;
 use crate::core::models::DownloadQualityPreset;
 
 static PROBE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static FINALIZE_FILENAME_LOCK: Mutex<()> = Mutex::new(());
 
 /// Menentukan folder unduhan default yang valid:
 /// 1. Menggunakan path preferensi dari OS/Tauri (`app.path().download_dir()`) bila tersedia.
@@ -84,6 +86,25 @@ pub fn ensure_writable_directory(dir: &Path) -> Result<PathBuf, String> {
     Ok(dir.to_path_buf())
 }
 
+/// Memecah akhiran nomor duplikat di ujung stem (`"Nama (1)"` -> `("Nama", 1)`)
+/// agar penomoran ulang selalu rapi `(1) -> (2) -> (3)` tanpa pernah menghasilkan `(1) (1)`.
+fn split_trailing_collision_number(stem: &str) -> (&str, u32) {
+    let trimmed = stem.trim_end();
+    if let Some(without_close) = trimmed.strip_suffix(')') {
+        if let Some(open_idx) = without_close.rfind(" (") {
+            let num_part = &without_close[open_idx + 2..];
+            if !num_part.is_empty() && num_part.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(n) = num_part.parse::<u32>() {
+                    if n >= 1 && open_idx > 0 {
+                        return (&without_close[..open_idx], n);
+                    }
+                }
+            }
+        }
+    }
+    (trimmed, 0)
+}
+
 /// Menghasilkan stem nama file yang sudah disanitasi dan unik di dalam `dir`.
 ///
 /// Jika `<stem>.<ext>` sudah ada, fungsi ini otomatis menambahkan suffix ` (1)`, ` (2)`,
@@ -97,15 +118,38 @@ pub fn resolve_unique_filename_stem(dir: &Path, raw_stem: &str, ext: &str) -> St
         return base_stem;
     }
 
-    for counter in 1u32..=9_999 {
-        let numbered_stem = format!("{base_stem} ({counter})");
+    let (root_stem, existing_num) = split_trailing_collision_number(&base_stem);
+    let start_counter = existing_num.saturating_add(1).max(1);
+
+    for counter in start_counter..=9_999 {
+        let numbered_stem = format!("{root_stem} ({counter})");
         let candidate = build_candidate_path(dir, &numbered_stem, &clean_ext);
         if !candidate.exists() {
             return numbered_stem;
         }
     }
 
-    format!("{base_stem} ({})", std::process::id())
+    format!("{root_stem} ({})", std::process::id())
+}
+
+/// Memindahkan berkas sementara ke folder tujuan `dir` secara atomik di bawah kunci global
+/// dengan penamaan otomatis `(1)`, `(2)`, dst. bila file bernama sama sudah ada — aman penuh
+/// bahkan saat beberapa unduhan video yang sama selesai di milidetik yang sama.
+pub fn finalize_unique_temp_file(
+    temp_path: &Path,
+    dir: &Path,
+    raw_stem: &str,
+    ext: &str,
+) -> std::io::Result<PathBuf> {
+    let _guard = FINALIZE_FILENAME_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let final_path = resolve_unique_path(dir, raw_stem, ext);
+    if fs::rename(temp_path, &final_path).is_err() {
+        fs::copy(temp_path, &final_path)?;
+        let _ = fs::remove_file(temp_path);
+    }
+    Ok(final_path)
 }
 
 /// Menghasilkan `PathBuf` tujuan yang unik di dalam `dir` untuk stem dan ekstensi tertentu.
@@ -292,6 +336,33 @@ mod tests {
         // Ekstensi berbeda tidak bentrok dengan .mp4
         let audio = resolve_unique_filename_stem(&dir.path, "Video: Demo/2026?", "mp3");
         assert_eq!(audio, "Video Demo 2026");
+
+        // Pastikan stem yang sudah berakhir `(1)` dan bentrok naik menjadi `(2)`, bukan `(1) (1)`
+        let next_from_numbered =
+            resolve_unique_filename_stem(&dir.path, "Video Demo 2026 (1)", "mp4");
+        assert_eq!(next_from_numbered, "Video Demo 2026 (2)");
+    }
+
+    #[test]
+    fn finalize_unique_temp_file_numbers_duplicate_downloads_cleanly() {
+        let dir = TempDirGuard::new("finalize_unique");
+        let t1 = dir.path.join(".tmp1.part");
+        let t2 = dir.path.join(".tmp2.part");
+        let t3 = dir.path.join(".tmp3.part");
+        fs::write(&t1, b"v1").unwrap();
+        fs::write(&t2, b"v2").unwrap();
+        fs::write(&t3, b"v3").unwrap();
+
+        let p1 = finalize_unique_temp_file(&t1, &dir.path, "@Andry Hakim [7722]", "mp4").unwrap();
+        let p2 = finalize_unique_temp_file(&t2, &dir.path, "@Andry Hakim [7722]", "mp4").unwrap();
+        let p3 = finalize_unique_temp_file(&t3, &dir.path, "@Andry Hakim [7722]", "mp4").unwrap();
+
+        assert_eq!(p1.file_name().unwrap(), "@Andry Hakim [7722].mp4");
+        assert_eq!(p2.file_name().unwrap(), "@Andry Hakim [7722] (1).mp4");
+        assert_eq!(p3.file_name().unwrap(), "@Andry Hakim [7722] (2).mp4");
+        assert_eq!(fs::read(&p1).unwrap(), b"v1");
+        assert_eq!(fs::read(&p2).unwrap(), b"v2");
+        assert_eq!(fs::read(&p3).unwrap(), b"v3");
     }
 
     #[test]

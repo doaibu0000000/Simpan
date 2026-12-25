@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,6 +18,7 @@ use crate::core::engine::metadata::{
 };
 use crate::core::engine::progress::{parse_engine_output_line, ParsedEngineLine};
 use crate::core::engine::EngineError;
+use crate::core::filesystem::finalize_unique_temp_file;
 use crate::core::models::{DownloadProgress, DownloadStatus, Platform};
 use crate::core::platform::detect_platform_url;
 
@@ -290,8 +291,49 @@ pub async fn run_download_with_binary_cancellable(
         }
     }
 
-    let mut outcome =
-        run_download_args_once(task_id, binary, &args, sink, cancel_token.clone()).await;
+    // Gunakan folder staging terisolasi di dalam `output_dir` (jika direktori nyata ada di disk)
+    // agar `yt-dlp` tidak pernah melewati file duplikat ("has already been downloaded") maupun
+    // menimpa file lama — setiap unduhan ulang otomatis disimpan sebagai `(1)`, `(2)`, dst.!
+    let final_output_dir = PathBuf::from(options.output_dir.trim());
+    let mut effective_options = options.clone();
+    let mut _staging_guard: Option<YtDlpStagingGuard> = None;
+    let mut staging_dir_opt: Option<PathBuf> = None;
+
+    if final_output_dir.is_dir() {
+        let safe_tag: String = task_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let stage_dir = final_output_dir.join(format!(
+            ".simpan-stage-{}-{}",
+            std::process::id(),
+            if safe_tag.is_empty() { "dl" } else { &safe_tag }
+        ));
+        if std::fs::create_dir_all(&stage_dir).is_ok() {
+            effective_options.output_dir = stage_dir.to_string_lossy().into_owned();
+            staging_dir_opt = Some(stage_dir.clone());
+            _staging_guard = Some(YtDlpStagingGuard { dir: stage_dir });
+        }
+    }
+
+    let ytdlp_args = if staging_dir_opt.is_some() {
+        build_download_args(&effective_options)?
+    } else {
+        args
+    };
+    let staging_pair = staging_dir_opt
+        .as_deref()
+        .map(|s| (s, final_output_dir.as_path()));
+
+    let mut outcome = run_download_args_once(
+        task_id,
+        binary,
+        &ytdlp_args,
+        staging_pair,
+        sink,
+        cancel_token.clone(),
+    )
+    .await;
 
     // Fallback publik Threads: bila yt-dlp gagal dengan Unsupported URL, resolusikan stream
     // MP4 publik dari halaman Threads lalu jalankan yt-dlp pada stream tersebut.
@@ -307,12 +349,13 @@ pub async fn run_download_with_binary_cancellable(
                 {
                     if let Some(direct_url) = urls.first() {
                         if let Ok(direct_args) =
-                            build_download_args_for_direct_stream(options, direct_url)
+                            build_download_args_for_direct_stream(&effective_options, direct_url)
                         {
                             outcome = run_download_args_once(
                                 task_id,
                                 binary,
                                 &direct_args,
+                                staging_pair,
                                 sink,
                                 cancel_token,
                             )
@@ -340,10 +383,79 @@ pub async fn run_download_with_binary_cancellable(
     }
 }
 
+/// Penjaga RAII folder staging sementara `.simpan-stage-<task_id>` agar `yt-dlp` tidak pernah
+/// melewati/menimpa berkas lama di folder tujuan dan selalu membersihkan sisa `.part` bila gagal/batal.
+struct YtDlpStagingGuard {
+    dir: PathBuf,
+}
+
+impl Drop for YtDlpStagingGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Memindahkan seluruh berkas jadi dari folder staging `yt-dlp` ke `final_dir` dengan penomoran
+/// otomatis `(1)`, `(2)`, dst. bila file bernama sama sudah ada di folder tujuan.
+fn promote_staged_files_with_unique_names(
+    staging_dir: &Path,
+    final_dir: &Path,
+    reported_path: Option<&str>,
+) -> Option<String> {
+    let entries = std::fs::read_dir(staging_dir).ok()?;
+    let mut staged_files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && !p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    e.eq_ignore_ascii_case("part") || e.eq_ignore_ascii_case("ytdl")
+                })
+        })
+        .collect();
+    staged_files.sort();
+
+    if staged_files.is_empty() {
+        return reported_path.map(ToString::to_string);
+    }
+
+    let reported_name = reported_path
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| n.to_os_string());
+    let mut primary_final: Option<PathBuf> = None;
+
+    for src in staged_files {
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video")
+            .to_string();
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+        let is_reported = reported_name
+            .as_ref()
+            .is_some_and(|rn| src.file_name() == Some(rn.as_os_str()));
+
+        if let Ok(dest) = finalize_unique_temp_file(&src, final_dir, &stem, &ext) {
+            if is_reported || primary_final.is_none() {
+                primary_final = Some(dest);
+            }
+        }
+    }
+
+    primary_final
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| reported_path.map(ToString::to_string))
+}
+
 async fn run_download_args_once(
     task_id: &str,
     binary: &Path,
     args: &[String],
+    staging_target: Option<(&Path, &Path)>,
     sink: &dyn DownloadEventSink,
     mut cancel_token: Option<CancelToken>,
 ) -> Result<DownloadExecutionOutcome, EngineError> {
@@ -484,10 +596,19 @@ async fn run_download_args_once(
     let stderr_text = stderr_handle.await.unwrap_or_default();
 
     if exit_status.success() {
+        let resolved_output_path = match staging_target {
+            Some((stage_dir, final_dir)) => promote_staged_files_with_unique_names(
+                stage_dir,
+                final_dir,
+                final_output_path.as_deref(),
+            ),
+            None => final_output_path,
+        };
+
         sink.on_status(DownloadStatusEvent {
             task_id: task_id.to_string(),
             status: DownloadStatus::Completed,
-            output_path: final_output_path.clone(),
+            output_path: resolved_output_path.clone(),
             error_message: None,
             postprocessor: None,
         });
@@ -495,7 +616,7 @@ async fn run_download_args_once(
         Ok(DownloadExecutionOutcome {
             task_id: task_id.to_string(),
             status: DownloadStatus::Completed,
-            output_path: final_output_path,
+            output_path: resolved_output_path,
             error_message: None,
         })
     } else {
@@ -867,5 +988,41 @@ mod tests {
         let id2 = generate_task_id();
         assert_ne!(id1, id2);
         assert!(id1.starts_with("dl-"));
+    }
+
+    #[test]
+    fn promote_staged_files_numbers_duplicate_ytdlp_outputs_as_1_and_2() {
+        let final_dir = TempDirGuard::new("promote_final");
+        let stage1 = TempDirGuard::new("promote_stage1");
+        let stage2 = TempDirGuard::new("promote_stage2");
+
+        // File asli sudah ada di folder tujuan
+        let existing = final_dir.path.join("KAKAK ANGKAT [wrgdbAxqA9k].mp4");
+        fs::write(&existing, b"original-video").unwrap();
+
+        // Unduhan ke-2 masuk staging lalu dipromosikan -> harus menjadi `(1).mp4`
+        let staged_second = stage1.path.join("KAKAK ANGKAT [wrgdbAxqA9k].mp4");
+        fs::write(&staged_second, b"second-copy").unwrap();
+        let out2 = promote_staged_files_with_unique_names(
+            &stage1.path,
+            &final_dir.path,
+            Some(&staged_second.to_string_lossy()),
+        )
+        .expect("should return promoted path");
+        assert!(out2.ends_with("KAKAK ANGKAT [wrgdbAxqA9k] (1).mp4"));
+        assert_eq!(fs::read(&out2).unwrap(), b"second-copy");
+        assert_eq!(fs::read(&existing).unwrap(), b"original-video");
+
+        // Unduhan ke-3 -> harus menjadi `(2).mp4`
+        let staged_third = stage2.path.join("KAKAK ANGKAT [wrgdbAxqA9k].mp4");
+        fs::write(&staged_third, b"third-copy").unwrap();
+        let out3 = promote_staged_files_with_unique_names(
+            &stage2.path,
+            &final_dir.path,
+            Some(&staged_third.to_string_lossy()),
+        )
+        .expect("should return promoted path");
+        assert!(out3.ends_with("KAKAK ANGKAT [wrgdbAxqA9k] (2).mp4"));
+        assert_eq!(fs::read(&out3).unwrap(), b"third-copy");
     }
 }

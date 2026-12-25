@@ -26,7 +26,7 @@ use crate::core::engine::download::sanitize_filename_stem;
 use crate::core::engine::runner::{
     CancelToken, DownloadEventSink, DownloadExecutionOutcome, DownloadStatusEvent,
 };
-use crate::core::filesystem::resolve_unique_filename_stem;
+use crate::core::filesystem::finalize_unique_temp_file;
 use crate::core::http::build_high_throughput_agent;
 use crate::core::models::{DownloadProgress, DownloadQualityPreset, DownloadStatus, FormatOption};
 
@@ -489,8 +489,6 @@ pub async fn run_fast_download(
     };
 
     let clean_stem = sanitize_filename_stem(&plan.filename_stem);
-    let unique_stem = resolve_unique_filename_stem(out_dir_path, &clean_stem, output_ext);
-    let final_path = out_dir_path.join(format!("{unique_stem}.{output_ext}"));
 
     let safe_task_tag: String = task_id
         .chars()
@@ -633,17 +631,18 @@ pub async fn run_fast_download(
                     if cancel_flag.load(Ordering::Relaxed) {
                         Err(FastDownloadError::Cancelled)
                     } else {
-                        // Rename atomik ke berkas akhir (instan < 1 ms)
-                        if let Err(err) = fs::rename(&part_path, &final_path) {
-                            // Fallback copy+remove bila lintas mount
-                            if fs::copy(&part_path, &final_path).is_ok() {
-                                let _ = fs::remove_file(&part_path);
-                            } else {
-                                return Err(FastDownloadError::FallbackToYtDlp(format!(
-                                    "Gagal memindahkan hasil unduhan: {err}"
-                                )));
-                            }
-                        }
+                        // Pindahkan secara atomik dengan penomoran unik `(1)`, `(2)` di bawah kunci global
+                        let final_path = finalize_unique_temp_file(
+                            &part_path,
+                            out_dir_path,
+                            &clean_stem,
+                            output_ext,
+                        )
+                        .map_err(|err| {
+                            FastDownloadError::FallbackToYtDlp(format!(
+                                "Gagal memindahkan hasil unduhan: {err}"
+                            ))
+                        })?;
                         guard.disarm();
                         Ok(final_path)
                     }
@@ -660,7 +659,12 @@ pub async fn run_fast_download(
                 ".simpan-{safe_task_tag}-a.{}",
                 audio.extension.as_str()
             ));
-            let mut guard = TempFileGuard::new(vec![video_part.clone(), audio_part.clone()]);
+            let remux_tmp = out_dir_path.join(format!(".simpan-{safe_task_tag}-out.{output_ext}"));
+            let mut guard = TempFileGuard::new(vec![
+                video_part.clone(),
+                audio_part.clone(),
+                remux_tmp.clone(),
+            ]);
 
             let v_fut = download_stream_parallel(
                 video.clone(),
@@ -727,14 +731,25 @@ pub async fn run_fast_download(
                             ff,
                             &video_part,
                             &audio_part,
-                            &final_path,
+                            &remux_tmp,
                             cancel_token.clone(),
                         )
                         .await?;
 
                         let _ = fs::remove_file(&video_part);
                         let _ = fs::remove_file(&audio_part);
-                        guard.disarmed = true;
+                        let final_path = finalize_unique_temp_file(
+                            &remux_tmp,
+                            out_dir_path,
+                            &clean_stem,
+                            output_ext,
+                        )
+                        .map_err(|err| {
+                            FastDownloadError::FallbackToYtDlp(format!(
+                                "Gagal menyimpan hasil remux: {err}"
+                            ))
+                        })?;
+                        guard.disarm();
                         Ok(final_path)
                     }
                 }
@@ -752,7 +767,9 @@ pub async fn run_fast_download(
                 ".simpan-{safe_task_tag}-a.{}",
                 audio.extension.as_str()
             ));
-            let mut guard = TempFileGuard::new(vec![audio_part.clone()]);
+            let audio_out_tmp =
+                out_dir_path.join(format!(".simpan-{safe_task_tag}-out.{output_ext}"));
+            let mut guard = TempFileGuard::new(vec![audio_part.clone(), audio_out_tmp.clone()]);
 
             let a_fut = download_stream_parallel(
                 audio.clone(),
@@ -799,7 +816,7 @@ pub async fn run_fast_download(
                         run_ffmpeg_audio_transcode(
                             ff,
                             &audio_part,
-                            &final_path,
+                            &audio_out_tmp,
                             output_ext,
                             quality_arg,
                             title.as_deref(),
@@ -809,7 +826,18 @@ pub async fn run_fast_download(
                         .await?;
 
                         let _ = fs::remove_file(&audio_part);
-                        guard.disarmed = true;
+                        let final_path = finalize_unique_temp_file(
+                            &audio_out_tmp,
+                            out_dir_path,
+                            &clean_stem,
+                            output_ext,
+                        )
+                        .map_err(|err| {
+                            FastDownloadError::FallbackToYtDlp(format!(
+                                "Gagal menyimpan hasil audio: {err}"
+                            ))
+                        })?;
+                        guard.disarm();
                         Ok(final_path)
                     }
                 }
