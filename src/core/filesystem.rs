@@ -188,6 +188,7 @@ pub fn expected_extension_for_preset(preset: &DownloadQualityPreset) -> &'static
     match preset {
         DownloadQualityPreset::AudioMp3 => "mp3",
         DownloadQualityPreset::AudioM4a => "m4a",
+        DownloadQualityPreset::SubtitleOnly => "srt",
         DownloadQualityPreset::Best
         | DownloadQualityPreset::P1080
         | DownloadQualityPreset::P720

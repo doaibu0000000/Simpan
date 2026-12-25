@@ -100,9 +100,23 @@ pub fn format_preset_label(preset: &DownloadQualityPreset) -> String {
         DownloadQualityPreset::P480 => "480p SD".to_string(),
         DownloadQualityPreset::AudioMp3 => "Audio MP3".to_string(),
         DownloadQualityPreset::AudioM4a => "Audio M4A".to_string(),
+        DownloadQualityPreset::SubtitleOnly => "Subtitle SRT".to_string(),
         DownloadQualityPreset::Custom(id) => {
-            let base = id.split('+').next().unwrap_or(id);
-            format!("Format #{base}")
+            let base = id.split(['+', '/']).next().unwrap_or(id).trim();
+            match base {
+                "313" | "401" => "2160p 4K".to_string(),
+                "271" | "400" => "1440p 2K".to_string(),
+                "137" | "299" | "248" | "399" => "1080p MP4".to_string(),
+                "136" | "298" | "247" | "398" => "720p MP4".to_string(),
+                "135" | "244" | "397" => "480p MP4".to_string(),
+                "18" | "134" | "243" | "396" => "360p MP4".to_string(),
+                "133" | "242" | "395" => "240p MP4".to_string(),
+                "160" | "278" | "394" => "144p MP4".to_string(),
+                "141" => "M4A 256 kbps".to_string(),
+                "140" | "140-drc" => "M4A 128 kbps".to_string(),
+                "139" | "139-drc" => "M4A 48 kbps".to_string(),
+                _ => format!("Format #{base}"),
+            }
         }
     }
 }

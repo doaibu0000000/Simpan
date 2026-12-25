@@ -28,6 +28,8 @@ pub struct RawYtDlpFormat {
     #[serde(default)]
     pub ext: Option<String>,
     #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
     pub format_note: Option<String>,
     #[serde(default)]
     pub resolution: Option<String>,

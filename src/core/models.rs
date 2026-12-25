@@ -115,6 +115,7 @@ pub enum DownloadQualityPreset {
     P480,
     AudioMp3,
     AudioM4a,
+    SubtitleOnly,
     Custom(String),
 }
 

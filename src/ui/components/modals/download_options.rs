@@ -1,25 +1,27 @@
-//! Modal pemilihan kualitas unduhan bergaya tabel bersih (Header thumbnail + durasi + TONTON,
-//! tab garis bawah Video / Audio, daftar tabel 4 kolom format/codec/resolusi/ukuran + tombol SIMPAN,
-//! serta dukungan pemilih Carousel Instagram/Threads dan Playlist YouTube).
+//! Modal pemilihan kualitas unduhan terstruktur (Video · Audio · Subtitle):
+//! - Header media bersih (thumbnail, kreator/platform, judul, pil durasi, tombol TONTON)
+//! - Bar ringkasan pilihan aktif + tombol `SIMPAN` cepat
+//! - Daftar terkelompok rapi: 1 opsi MP4 paling kompatibel per resolusi standar (`2160p`..`144p`),
+//!   tier Audio bersih (`M4A 128 kbps`, `M4A 48 kbps`, `MP3 VBR`), dan bagian `Subtitle` (.SRT)
+//! - Dukungan penuh pemilih Carousel Instagram/Threads dan Playlist YouTube.
 
 use std::collections::HashSet;
 
 use egui::{
-    pos2, vec2, Align, ComboBox, Context, CornerRadius, Frame, Id, Layout, Margin, Modal, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    pos2, vec2, Align, Align2, ComboBox, Context, CornerRadius, FontId, Frame, Id, Key, Layout,
+    Margin, Modal, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
 };
 
 use crate::core::engine::carousel::CarouselMediaItem;
-use crate::core::engine::formats::QualityPresetOption;
+use crate::core::engine::formats::{
+    build_structured_quality_catalog, QualityPresetOption, StructuredQualityCatalog,
+};
 use crate::core::engine::playlist::{PlaylistEntry, PlaylistInfo};
 use crate::core::formatters::{format_bytes, format_duration, format_subtitle_mode_label};
-use crate::core::models::{
-    DownloadQualityPreset, FormatOption, MediaInfo, Platform, SubtitleDownloadMode,
-};
+use crate::core::models::{DownloadQualityPreset, MediaInfo, Platform, SubtitleDownloadMode};
 use crate::core::platform::ParsedPlatformUrl;
 use crate::ui::icons::{
-    close_circle_button, compact_save_button, paint_icon, primary_action_button, secondary_button,
-    IconKind,
+    close_circle_button, paint_icon, primary_action_button, secondary_button, IconKind,
 };
 use crate::ui::theme::{modal_frame, subtle_box_frame, SimpanPalette};
 use crate::ui::thumbnails::ThumbnailCache;
@@ -52,9 +54,11 @@ pub enum DownloadOptionsAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MediaTab {
-    Videos,
-    Audio,
+enum SelectedOptionKey {
+    Video(usize),
+    Audio(usize),
+    PrimarySubtitle(usize),
+    ExtraSubtitle(usize),
 }
 
 /// Pilihan preset kualitas untuk mode multi-item (Carousel / Playlist).
@@ -101,16 +105,6 @@ impl MultiPresetKey {
     }
 }
 
-/// Baris siap tampil pada tabel 4 kolom kualitas (Video / Audio).
-struct FormatTableRow {
-    ext_title: String,
-    codec_subtitle: String,
-    middle_spec: String,
-    size_label: String,
-    preset: DownloadQualityPreset,
-    is_audio: bool,
-}
-
 /// State internal modal pemilihan kualitas.
 pub struct DownloadOptionsState {
     pub open: bool,
@@ -121,7 +115,10 @@ pub struct DownloadOptionsState {
     pub parsed_url: Option<ParsedPlatformUrl>,
     pub is_loading_playlist: bool,
 
-    active_tab: MediaTab,
+    catalog: StructuredQualityCatalog,
+    selected: Option<SelectedOptionKey>,
+    show_extra_subtitles: bool,
+    subtitle_filter: String,
     subtitle_mode: SubtitleDownloadMode,
     subtitle_lang: String,
     selected_carousel_indexes: HashSet<usize>,
@@ -140,7 +137,10 @@ impl Default for DownloadOptionsState {
             playlist: None,
             parsed_url: None,
             is_loading_playlist: false,
-            active_tab: MediaTab::Videos,
+            catalog: StructuredQualityCatalog::default(),
+            selected: None,
+            show_extra_subtitles: false,
+            subtitle_filter: String::new(),
             subtitle_mode: SubtitleDownloadMode::None,
             subtitle_lang: "id,en".to_string(),
             selected_carousel_indexes: HashSet::new(),
@@ -161,6 +161,19 @@ impl DownloadOptionsState {
         default_sub_mode: SubtitleDownloadMode,
         default_sub_lang: &str,
     ) {
+        let catalog = build_structured_quality_catalog(&media);
+        self.selected = if !catalog.videos.is_empty() {
+            Some(SelectedOptionKey::Video(0))
+        } else if !catalog.audios.is_empty() {
+            Some(SelectedOptionKey::Audio(0))
+        } else if !catalog.primary_subtitles.is_empty() {
+            Some(SelectedOptionKey::PrimarySubtitle(0))
+        } else {
+            None
+        };
+        self.catalog = catalog;
+        self.show_extra_subtitles = false;
+        self.subtitle_filter.clear();
         self.subtitle_mode = default_sub_mode;
         self.subtitle_lang = media
             .subtitles
@@ -174,7 +187,6 @@ impl DownloadOptionsState {
         self.playlist = None;
         self.parsed_url = parsed_url;
         self.is_loading_playlist = false;
-        self.active_tab = MediaTab::Videos;
         self.multi_preset = MultiPresetKey::Best;
         self.playlist_filter.clear();
         self.open = true;
@@ -199,9 +211,159 @@ impl DownloadOptionsState {
         self.open = false;
         self.is_loading_playlist = false;
     }
+
+    fn visible_keys(&self) -> Vec<SelectedOptionKey> {
+        let mut keys = Vec::new();
+        for i in 0..self.catalog.videos.len() {
+            keys.push(SelectedOptionKey::Video(i));
+        }
+        for i in 0..self.catalog.audios.len() {
+            keys.push(SelectedOptionKey::Audio(i));
+        }
+        for i in 0..self.catalog.primary_subtitles.len() {
+            keys.push(SelectedOptionKey::PrimarySubtitle(i));
+        }
+        if self.show_extra_subtitles {
+            let needle = self.subtitle_filter.trim().to_ascii_lowercase();
+            for (i, sub) in self.catalog.extra_subtitles.iter().enumerate() {
+                if needle.is_empty()
+                    || sub.label.to_ascii_lowercase().contains(&needle)
+                    || sub.lang.to_ascii_lowercase().contains(&needle)
+                {
+                    keys.push(SelectedOptionKey::ExtraSubtitle(i));
+                }
+            }
+        }
+        keys
+    }
+
+    fn build_choice_for_key(&self, key: SelectedOptionKey) -> Option<SingleFormatChoice> {
+        match key {
+            SelectedOptionKey::Video(idx) => {
+                let opt = self.catalog.videos.get(idx)?;
+                let is_auto_sub = self
+                    .media
+                    .as_ref()
+                    .and_then(|m| m.subtitles.iter().find(|s| s.lang == self.subtitle_lang))
+                    .is_some_and(|s| s.is_auto_generated);
+                Some(SingleFormatChoice {
+                    preset: opt.preset.clone(),
+                    subtitle_mode: self.subtitle_mode,
+                    subtitle_lang: (self.subtitle_mode != SubtitleDownloadMode::None)
+                        .then(|| self.subtitle_lang.clone()),
+                    include_auto_subtitles: is_auto_sub,
+                    custom_filename_stem: None,
+                })
+            }
+            SelectedOptionKey::Audio(idx) => {
+                let opt = self.catalog.audios.get(idx)?;
+                Some(SingleFormatChoice {
+                    preset: opt.preset.clone(),
+                    subtitle_mode: SubtitleDownloadMode::None,
+                    subtitle_lang: None,
+                    include_auto_subtitles: false,
+                    custom_filename_stem: None,
+                })
+            }
+            SelectedOptionKey::PrimarySubtitle(idx) => {
+                let sub = self.catalog.primary_subtitles.get(idx)?;
+                Some(SingleFormatChoice {
+                    preset: DownloadQualityPreset::SubtitleOnly,
+                    subtitle_mode: SubtitleDownloadMode::SrtFile,
+                    subtitle_lang: Some(sub.lang.clone()),
+                    include_auto_subtitles: sub.is_auto_generated,
+                    custom_filename_stem: None,
+                })
+            }
+            SelectedOptionKey::ExtraSubtitle(idx) => {
+                let sub = self.catalog.extra_subtitles.get(idx)?;
+                Some(SingleFormatChoice {
+                    preset: DownloadQualityPreset::SubtitleOnly,
+                    subtitle_mode: SubtitleDownloadMode::SrtFile,
+                    subtitle_lang: Some(sub.lang.clone()),
+                    include_auto_subtitles: sub.is_auto_generated,
+                    custom_filename_stem: None,
+                })
+            }
+        }
+    }
+
+    fn summary_for_selected(&self) -> (IconKind, String, Option<String>) {
+        match self.selected {
+            Some(SelectedOptionKey::Video(idx)) => {
+                if let Some(v) = self.catalog.videos.get(idx) {
+                    return (
+                        IconKind::Film,
+                        format_video_row_text(
+                            &v.resolution_label,
+                            &v.container_label,
+                            v.estimated_filesize_bytes,
+                        ),
+                        v.quality_tag.clone(),
+                    );
+                }
+            }
+            Some(SelectedOptionKey::Audio(idx)) => {
+                if let Some(a) = self.catalog.audios.get(idx) {
+                    return (
+                        IconKind::Music,
+                        format_audio_row_text(
+                            &a.format_label,
+                            &a.bitrate_label,
+                            a.estimated_filesize_bytes,
+                        ),
+                        a.quality_tag.clone(),
+                    );
+                }
+            }
+            Some(SelectedOptionKey::PrimarySubtitle(idx)) => {
+                if let Some(s) = self.catalog.primary_subtitles.get(idx) {
+                    return (
+                        IconKind::Subtitles,
+                        format!("{}  ·  SRT", s.label),
+                        Some(if s.is_auto_generated {
+                            "Otomatis".to_string()
+                        } else {
+                            "Manual".to_string()
+                        }),
+                    );
+                }
+            }
+            Some(SelectedOptionKey::ExtraSubtitle(idx)) => {
+                if let Some(s) = self.catalog.extra_subtitles.get(idx) {
+                    return (
+                        IconKind::Subtitles,
+                        format!("{}  ·  SRT", s.label),
+                        Some(if s.is_auto_generated {
+                            "Otomatis".to_string()
+                        } else {
+                            "Manual".to_string()
+                        }),
+                    );
+                }
+            }
+            None => {}
+        }
+
+        (IconKind::Film, "Pilih kualitas unduhan".to_string(), None)
+    }
 }
 
-/// Merender modal pemilihan kualitas bergaya bersih seperti referensi pengguna.
+fn format_video_row_text(res: &str, container: &str, bytes: Option<u64>) -> String {
+    match format_bytes(bytes) {
+        Some(size) => format!("{res}  ·  {container}  ·  {size}"),
+        None => format!("{res}  ·  {container}"),
+    }
+}
+
+fn format_audio_row_text(fmt: &str, bitrate: &str, bytes: Option<u64>) -> String {
+    match format_bytes(bytes) {
+        Some(size) => format!("{fmt}  ·  {bitrate}  ·  {size}"),
+        None => format!("{fmt}  ·  {bitrate}"),
+    }
+}
+
+/// Merender modal pemilihan kualitas terstruktur bergaya bersih (Video · Audio · Subtitle).
 pub fn show_download_options_modal(
     ctx: &Context,
     palette: &SimpanPalette,
@@ -217,21 +379,21 @@ pub fn show_download_options_modal(
     let mut action = DownloadOptionsAction::None;
 
     let frame = modal_frame(palette)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::ZERO);
 
     let modal_resp = Modal::new(Id::unique("simpan_download_options_modal"))
         .backdrop_color(palette.backdrop)
         .frame(frame)
         .show(ctx, |ui| {
-            let max_w = (ctx.content_rect().width() - 40.0).clamp(480.0, 660.0);
+            let max_w = (ctx.content_rect().width() - 40.0).clamp(480.0, 620.0);
             ui.set_width(max_w);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
             let is_playlist_mode = state.playlist.is_some();
             let is_carousel_mode = !is_playlist_mode && state.carousel_items.len() > 1;
 
-            // 1. Header media (thumbnail besar kiri + judul + pil durasi & TONTON + tombol tutup bundar kanan atas)
+            // 1. Header media (thumbnail kiri + kreator/judul + pil durasi & TONTON + tombol tutup bundar)
             Frame::NONE
                 .inner_margin(Margin {
                     left: 18,
@@ -272,7 +434,7 @@ pub fn show_download_options_modal(
                         show_carousel_picker(ui, palette, state, &mut action);
                     });
             } else {
-                show_single_media_table_view(ui, max_w, palette, state, &mut action);
+                show_single_media_structured_view(ui, max_w, palette, state, &mut action);
             }
         });
 
@@ -308,10 +470,10 @@ fn show_clean_media_header(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
 
-        // Thumbnail 16:9 besar di sebelah kiri
-        let (thumb_rect, _) = ui.allocate_exact_size(vec2(174.0, 98.0), Sense::hover());
+        // Thumbnail 16:9 proporsional di sisi kiri
+        let (thumb_rect, _) = ui.allocate_exact_size(vec2(166.0, 96.0), Sense::hover());
         ui.painter()
-            .rect_filled(thumb_rect, CornerRadius::same(4), palette.surface_subtle);
+            .rect_filled(thumb_rect, CornerRadius::same(6), palette.surface_subtle);
 
         let thumb_url = state
             .media
@@ -336,61 +498,98 @@ fn show_clean_media_header(
         } else {
             paint_icon(
                 ui.painter(),
-                Rect::from_center_size(thumb_rect.center(), vec2(28.0, 28.0)),
+                Rect::from_center_size(thumb_rect.center(), vec2(26.0, 26.0)),
                 IconKind::Film,
                 palette.text_muted,
             );
         }
         ui.painter().rect_stroke(
             thumb_rect,
-            CornerRadius::same(4),
+            CornerRadius::same(6),
             Stroke::new(1.0, palette.border),
             StrokeKind::Inside,
         );
 
-        // Kolom kanan: Judul + tombol tutup bundar + baris pil durasi & TONTON
-        let right_w = (ui.available_width()).max(180.0);
-        ui.allocate_ui_with_layout(vec2(right_w, 98.0), Layout::top_down(Align::LEFT), |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+        // Kolom kanan: Kreator/Platform + Judul + tombol tutup bundar + baris pil durasi & TONTON
+        let right_w = ui.available_width().max(180.0);
+        ui.vertical(|ui| {
+            ui.set_width(right_w);
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
 
-            // Baris judul + tombol tutup bundar kanan atas
-            ui.horizontal_top(|ui| {
-                let title_w = (right_w - 36.0).max(120.0);
-                let title = if let Some(pl) = &state.playlist {
-                    pl.title.as_str()
-                } else if let Some(media) = &state.media {
-                    media.title.as_str()
-                } else {
-                    "Media"
-                };
-
+            // Baris atas: Kreator/Platform di kiri + tombol tutup bundar kanan atas
+            ui.horizontal(|ui| {
+                let meta_w = (right_w - 34.0).max(120.0);
                 ui.allocate_ui_with_layout(
-                    vec2(title_w, 46.0),
-                    Layout::top_down(Align::LEFT),
+                    vec2(meta_w, 22.0),
+                    Layout::left_to_right(Align::Center),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let platform = state
+                            .media
+                            .as_ref()
+                            .map(|m| m.platform)
+                            .or_else(|| state.parsed_url.as_ref().map(|p| p.platform))
+                            .unwrap_or(Platform::YouTube);
+                        let (dot_r, _) = ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
+                        ui.painter().circle_filled(
+                            dot_r.center(),
+                            4.0,
+                            palette.platform_color(platform),
+                        );
+
+                        let author_line = if let Some(pl) = &state.playlist {
+                            pl.uploader
+                                .clone()
+                                .unwrap_or_else(|| format!("Playlist {}", platform.display_name()))
+                        } else if let Some(media) = &state.media {
+                            match media.uploader.as_deref() {
+                                Some(up) => format!("{up} · {}", platform.display_name()),
+                                None => platform.display_name().to_string(),
+                            }
+                        } else {
+                            platform.display_name().to_string()
+                        };
+
                         ui.add(
                             egui::Label::new(
-                                RichText::new(title)
-                                    .size(15.0)
-                                    .strong()
-                                    .color(palette.text_primary),
+                                RichText::new(author_line)
+                                    .size(12.0)
+                                    .color(palette.text_muted),
                             )
-                            .wrap(),
-                        )
-                        .on_hover_text(title);
+                            .truncate(),
+                        );
                     },
                 );
 
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if close_circle_button(ui, palette, 28.0, "Tutup (Esc)").clicked() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if close_circle_button(ui, palette, 26.0, "Tutup (Esc)").clicked() {
                         *action = DownloadOptionsAction::Close;
                     }
                 });
             });
 
-            // Baris pil ringkas: Durasi (`00:34`), tombol `TONTON`, info playlist/subtitle
+            // Judul tebal
+            let title = if let Some(pl) = &state.playlist {
+                pl.title.as_str()
+            } else if let Some(media) = &state.media {
+                media.title.as_str()
+            } else {
+                "Media"
+            };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .size(14.5)
+                        .strong()
+                        .color(palette.text_primary),
+                )
+                .wrap(),
+            )
+            .on_hover_text(title);
+
+            // Baris pil ringkas: Durasi (`00:34`), tombol `TONTON`, dan `PLAYLIST` bila ada
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
 
                 if let Some(pl) = &state.playlist {
                     info_chip(
@@ -442,65 +641,6 @@ fn show_clean_media_header(
                         *action = DownloadOptionsAction::LoadFullPlaylist;
                     }
                 }
-
-                // Subtitle ringkas inline khusus bila media punya subtitle & tab Video aktif
-                if !is_playlist_mode && state.active_tab == MediaTab::Videos {
-                    if let Some(media) = &state.media {
-                        if !media.subtitles.is_empty() {
-                            ComboBox::from_id_salt("dl_opt_sub_mode_compact")
-                                .selected_text(match state.subtitle_mode {
-                                    SubtitleDownloadMode::None => "Subtitle: Tidak",
-                                    SubtitleDownloadMode::SrtFile => "Subtitle: .SRT",
-                                    SubtitleDownloadMode::Embed => "Subtitle: Tanam",
-                                })
-                                .width(126.0)
-                                .show_ui(ui, |ui| {
-                                    for mode in [
-                                        SubtitleDownloadMode::None,
-                                        SubtitleDownloadMode::SrtFile,
-                                        SubtitleDownloadMode::Embed,
-                                    ] {
-                                        ui.selectable_value(
-                                            &mut state.subtitle_mode,
-                                            mode,
-                                            format_subtitle_mode_label(mode),
-                                        );
-                                    }
-                                });
-
-                            if state.subtitle_mode != SubtitleDownloadMode::None {
-                                let selected_lang_lbl = media
-                                    .subtitles
-                                    .iter()
-                                    .find(|s| s.lang == state.subtitle_lang)
-                                    .map(|s| s.lang.clone())
-                                    .unwrap_or_else(|| state.subtitle_lang.clone());
-                                ComboBox::from_id_salt("dl_opt_sub_lang_compact")
-                                    .selected_text(selected_lang_lbl)
-                                    .width(74.0)
-                                    .show_ui(ui, |ui| {
-                                        for sub in &media.subtitles {
-                                            let lbl = format!(
-                                                "{} ({}){}",
-                                                sub.label,
-                                                sub.lang,
-                                                if sub.is_auto_generated {
-                                                    " · Auto"
-                                                } else {
-                                                    ""
-                                                }
-                                            );
-                                            ui.selectable_value(
-                                                &mut state.subtitle_lang,
-                                                sub.lang.clone(),
-                                                lbl,
-                                            );
-                                        }
-                                    });
-                            }
-                        }
-                    }
-                }
             });
         });
     });
@@ -511,15 +651,15 @@ fn info_chip(ui: &mut Ui, palette: &SimpanPalette, icon: IconKind, label: &str) 
         .fill(palette.surface_subtle)
         .stroke(Stroke::new(1.0, palette.border))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(9, 5))
+        .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                 paint_icon(ui.painter(), r, icon, palette.text_secondary);
                 ui.label(
                     RichText::new(label)
-                        .size(12.5)
+                        .size(12.0)
                         .strong()
                         .color(palette.text_primary),
                 );
@@ -538,15 +678,15 @@ fn clickable_chip(
         .fill(palette.surface_subtle)
         .stroke(Stroke::new(1.0, palette.border))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(10, 5))
+        .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                 paint_icon(ui.painter(), r, icon, palette.text_secondary);
                 ui.label(
                     RichText::new(label)
-                        .size(12.0)
+                        .size(11.5)
                         .strong()
                         .color(palette.text_primary),
                 );
@@ -569,356 +709,585 @@ fn clickable_chip(
     resp
 }
 
-fn show_single_media_table_view(
+fn show_single_media_structured_view(
     ui: &mut Ui,
     max_w: f32,
     palette: &SimpanPalette,
     state: &mut DownloadOptionsState,
     action: &mut DownloadOptionsAction,
 ) {
-    // 2. Tab garis bawah Video / Audio (tanpa kotak tebal, garis indikator aktif di bawah)
+    // Navigasi keyboard halus (ArrowUp / ArrowDown / Enter) saat kotak pencarian tidak fokus
+    let no_text_focus = !ui.ctx().egui_wants_keyboard_input();
+    if no_text_focus {
+        let keys = state.visible_keys();
+        if !keys.is_empty() {
+            if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                let next_idx = state
+                    .selected
+                    .and_then(|s| keys.iter().position(|&k| k == s))
+                    .map(|idx| (idx + 1) % keys.len())
+                    .unwrap_or(0);
+                state.selected = Some(keys[next_idx]);
+            } else if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                let prev_idx = state
+                    .selected
+                    .and_then(|s| keys.iter().position(|&k| k == s))
+                    .map(|idx| if idx == 0 { keys.len() - 1 } else { idx - 1 })
+                    .unwrap_or(0);
+                state.selected = Some(keys[prev_idx]);
+            } else if ui.input(|i| i.key_pressed(Key::Enter)) {
+                if let Some(choice) = state.selected.and_then(|k| state.build_choice_for_key(k)) {
+                    *action = DownloadOptionsAction::SelectSingle(choice);
+                    return;
+                }
+            }
+        }
+    }
+
+    let inner_w = max_w - 36.0;
+
     Frame::NONE
         .inner_margin(Margin {
             left: 18,
             right: 18,
-            top: 4,
-            bottom: 0,
+            top: 14,
+            bottom: 14,
         })
         .show(ui, |ui| {
-            ui.set_width(max_w - 36.0);
+            ui.set_width(inner_w);
+            ui.spacing_mut().item_spacing = vec2(0.0, 10.0);
+
+            // 2. Bar ringkasan pilihan aktif + tombol primer SIMPAN (persis gaya YTDown)
+            let (summary_icon, summary_text, summary_tag) = state.summary_for_selected();
+            let btn_w = 114.0;
+            let bar_h = 38.0;
+            let summary_w = (inner_w - btn_w - 10.0).max(200.0);
+
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 22.0;
-                for (tab, label) in [(MediaTab::Videos, "Video"), (MediaTab::Audio, "Audio")] {
-                    let active = state.active_tab == tab;
-                    let text_col = if active {
-                        palette.text_primary
-                    } else {
-                        palette.text_muted
-                    };
+                ui.spacing_mut().item_spacing.x = 10.0;
 
-                    let tab_resp = ui
-                        .allocate_ui_with_layout(
-                            vec2(78.0, 38.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let (icon_r, _) =
-                                    ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                paint_icon(ui.painter(), icon_r, IconKind::DownloadTray, text_col);
-                                let lbl = RichText::new(label).size(13.5).color(text_col);
-                                ui.label(if active { lbl.strong() } else { lbl });
-                            },
-                        )
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let (sum_rect, _) = ui.allocate_exact_size(vec2(summary_w, bar_h), Sense::hover());
+                let box_bg = if palette.mode == crate::ui::theme::ThemeMode::Dark {
+                    palette.bg_canvas
+                } else {
+                    palette.surface_subtle
+                };
+                ui.painter()
+                    .rect_filled(sum_rect, CornerRadius::same(8), box_bg);
+                ui.painter().rect_stroke(
+                    sum_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, palette.border_input),
+                    StrokeKind::Inside,
+                );
 
-                    if active {
-                        let r = tab_resp.rect;
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                pos2(r.left() - 2.0, r.bottom() - 2.5),
-                                pos2(r.right() + 2.0, r.bottom()),
-                            ),
-                            CornerRadius::same(2),
-                            palette.accent,
-                        );
-                    }
+                let icon_rect = Rect::from_center_size(
+                    pos2(sum_rect.left() + 20.0, sum_rect.center().y),
+                    vec2(15.0, 15.0),
+                );
+                paint_icon(ui.painter(), icon_rect, summary_icon, palette.accent);
 
-                    if tab_resp.clicked() {
-                        state.active_tab = tab;
+                let text_right_limit = if summary_tag.is_some() {
+                    sum_rect.right() - 88.0
+                } else {
+                    sum_rect.right() - 12.0
+                };
+                let text_clip = Rect::from_min_max(
+                    pos2(sum_rect.left() + 34.0, sum_rect.top()),
+                    pos2(text_right_limit.max(sum_rect.left() + 80.0), sum_rect.bottom()),
+                );
+                ui.painter().with_clip_rect(text_clip).text(
+                    pos2(sum_rect.left() + 36.0, sum_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &summary_text,
+                    FontId::proportional(13.5),
+                    palette.text_primary,
+                );
+
+                if let Some(tag) = summary_tag {
+                    ui.painter().text(
+                        pos2(sum_rect.right() - 12.0, sum_rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        tag,
+                        FontId::proportional(11.5),
+                        palette.text_muted,
+                    );
+                }
+
+                let can_download = state.selected.is_some();
+                if primary_action_button(
+                    ui,
+                    palette,
+                    IconKind::DownloadTray,
+                    "SIMPAN",
+                    btn_w,
+                    bar_h,
+                    can_download,
+                    None,
+                )
+                .clicked()
+                {
+                    if let Some(choice) = state.selected.and_then(|k| state.build_choice_for_key(k))
+                    {
+                        *action = DownloadOptionsAction::SelectSingle(choice);
                     }
                 }
             });
-        });
 
-    paint_full_divider(ui, max_w, palette.border);
+            // 3. Kotak daftar terstruktur: Video · Audio · Subtitle
+            let list_bg = if palette.mode == crate::ui::theme::ThemeMode::Dark {
+                palette.bg_canvas
+            } else {
+                palette.surface_subtle
+            };
 
-    // 3. Susun baris tabel 4 kolom bersih dari daftar format asli yt-dlp
-    let rows = build_format_table_rows(state);
-    let is_auto_sub = state
-        .media
-        .as_ref()
-        .and_then(|m| m.subtitles.iter().find(|s| s.lang == state.subtitle_lang))
-        .is_some_and(|s| s.is_auto_generated);
+            let scroll_max_h = (ui.ctx().content_rect().height() - 295.0).clamp(260.0, 410.0);
+            let extra_sub_rows = if state.show_extra_subtitles {
+                state.catalog.extra_subtitles.len().min(6) + 2
+            } else {
+                usize::from(!state.catalog.extra_subtitles.is_empty())
+            };
+            let total_rows = state.catalog.videos.len()
+                + state.catalog.audios.len()
+                + state.catalog.primary_subtitles.len()
+                + extra_sub_rows;
+            let section_count = usize::from(!state.catalog.videos.is_empty())
+                + usize::from(!state.catalog.audios.is_empty())
+                + usize::from(
+                    !state.catalog.primary_subtitles.is_empty()
+                        || !state.catalog.extra_subtitles.is_empty(),
+                );
+            let desired_h = ((total_rows as f32 * 37.0) + (section_count as f32 * 30.0) + 18.0)
+                .clamp(120.0, scroll_max_h);
 
-    let scroll_max_h = (ui.ctx().content_rect().height() - 250.0).clamp(300.0, 440.0);
-    let desired_h = if rows.is_empty() {
-        80.0
-    } else {
-        (rows.len() as f32 * 55.0 + 8.0).min(scroll_max_h)
-    };
+            Frame::NONE
+                .fill(list_bg)
+                .stroke(Stroke::new(1.0, palette.border))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(8, 8))
+                .show(ui, |ui| {
+                    let list_inner_w = (inner_w - 18.0).max(200.0);
+                    ui.set_width(list_inner_w);
 
-    ScrollArea::vertical()
-        .min_scrolled_height(desired_h)
-        .max_height(scroll_max_h)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(max_w);
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ScrollArea::vertical()
+                        .id_salt("simpan_structured_quality_scroll")
+                        .min_scrolled_height(desired_h)
+                        .max_height(scroll_max_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let row_w = (ui.available_width() - 4.0).max(180.0);
+                            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
 
-            if rows.is_empty() {
-                Frame::NONE
-                    .inner_margin(Margin::symmetric(20, 28))
-                    .show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
+                            let mut rendered_any_section = false;
+                            let mut trigger_download: Option<SelectedOptionKey> = None;
+
+                            // --- BAGIAN 1: VIDEO ---
+                            if !state.catalog.videos.is_empty() {
+                                rendered_any_section = true;
+                                paint_section_header(ui, palette, "Video");
+
+                                for idx in 0..state.catalog.videos.len() {
+                                    let key = SelectedOptionKey::Video(idx);
+                                    let is_selected = state.selected == Some(key);
+                                    let opt = &state.catalog.videos[idx];
+                                    let main_text = format_video_row_text(
+                                        &opt.resolution_label,
+                                        &opt.container_label,
+                                        opt.estimated_filesize_bytes,
+                                    );
+
+                                    let mut tip_parts = Vec::new();
+                                    if let Some(dim) = &opt.dimensions {
+                                        tip_parts.push(dim.clone());
+                                    }
+                                    if let Some(codec) = &opt.codec_hint {
+                                        tip_parts.push(codec.clone());
+                                    }
+                                    tip_parts.push("Klik 2× untuk langsung unduh".to_string());
+                                    let tooltip = tip_parts.join(" · ");
+
+                                    let resp = paint_structured_row(
+                                        ui,
+                                        palette,
+                                        row_w,
+                                        is_selected,
+                                        &main_text,
+                                        opt.quality_tag.as_deref(),
+                                        Some(&tooltip),
+                                    );
+                                    if resp.double_clicked() {
+                                        state.selected = Some(key);
+                                        trigger_download = Some(key);
+                                    } else if resp.clicked() {
+                                        state.selected = Some(key);
+                                    }
+                                }
+                            }
+
+                            // --- BAGIAN 2: AUDIO ---
+                            if !state.catalog.audios.is_empty() {
+                                if rendered_any_section {
+                                    paint_section_divider(ui, row_w, palette.border);
+                                }
+                                rendered_any_section = true;
+                                paint_section_header(ui, palette, "Audio");
+
+                                for idx in 0..state.catalog.audios.len() {
+                                    let key = SelectedOptionKey::Audio(idx);
+                                    let is_selected = state.selected == Some(key);
+                                    let opt = &state.catalog.audios[idx];
+                                    let main_text = format_audio_row_text(
+                                        &opt.format_label,
+                                        &opt.bitrate_label,
+                                        opt.estimated_filesize_bytes,
+                                    );
+                                    let tooltip = if opt.preset == DownloadQualityPreset::AudioMp3 {
+                                        "Ekstraksi audio MP3 VBR terbaik via FFmpeg · Klik 2× untuk langsung unduh"
+                                    } else {
+                                        "Audio M4A (AAC) asli kualitas tinggi · Klik 2× untuk langsung unduh"
+                                    };
+
+                                    let resp = paint_structured_row(
+                                        ui,
+                                        palette,
+                                        row_w,
+                                        is_selected,
+                                        &main_text,
+                                        opt.quality_tag.as_deref(),
+                                        Some(tooltip),
+                                    );
+                                    if resp.double_clicked() {
+                                        state.selected = Some(key);
+                                        trigger_download = Some(key);
+                                    } else if resp.clicked() {
+                                        state.selected = Some(key);
+                                    }
+                                }
+                            }
+
+                            // --- BAGIAN 3: SUBTITLE ---
+                            let has_subs = !state.catalog.primary_subtitles.is_empty()
+                                || !state.catalog.extra_subtitles.is_empty();
+                            if has_subs {
+                                if rendered_any_section {
+                                    paint_section_divider(ui, row_w, palette.border);
+                                }
+                                paint_section_header(ui, palette, "Subtitle");
+
+                                for idx in 0..state.catalog.primary_subtitles.len() {
+                                    let key = SelectedOptionKey::PrimarySubtitle(idx);
+                                    let is_selected = state.selected == Some(key);
+                                    let sub = &state.catalog.primary_subtitles[idx];
+                                    let main_text = format!("{}  ·  SRT", sub.label);
+                                    let tag = if sub.is_auto_generated {
+                                        "Otomatis"
+                                    } else {
+                                        "Manual"
+                                    };
+                                    let tooltip = format!(
+                                        "Unduh berkas subtitle .SRT ({}) · Klik 2× untuk langsung unduh",
+                                        sub.lang
+                                    );
+
+                                    let resp = paint_structured_row(
+                                        ui,
+                                        palette,
+                                        row_w,
+                                        is_selected,
+                                        &main_text,
+                                        Some(tag),
+                                        Some(&tooltip),
+                                    );
+                                    if resp.double_clicked() {
+                                        state.selected = Some(key);
+                                        trigger_download = Some(key);
+                                    } else if resp.clicked() {
+                                        state.selected = Some(key);
+                                    }
+                                }
+
+                                if !state.catalog.extra_subtitles.is_empty() {
+                                    let extra_count = state.catalog.extra_subtitles.len();
+                                    let toggle_text = if state.show_extra_subtitles {
+                                        "− Sembunyikan bahasa lainnya".to_string()
+                                    } else {
+                                        format!("+ Tampilkan {extra_count} bahasa lainnya")
+                                    };
+
+                                    let (trect, tresp) = ui.allocate_exact_size(
+                                        vec2(row_w, 30.0),
+                                        Sense::click(),
+                                    );
+                                    if ui.is_rect_visible(trect) {
+                                        if tresp.hovered() {
+                                            ui.painter().rect_filled(
+                                                trect,
+                                                CornerRadius::same(6),
+                                                palette.surface_hover.gamma_multiply(0.55),
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            pos2(trect.left() + 30.0, trect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            &toggle_text,
+                                            FontId::proportional(12.0),
+                                            palette.accent,
+                                        );
+                                    }
+                                    if tresp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        state.show_extra_subtitles = !state.show_extra_subtitles;
+                                        if !state.show_extra_subtitles {
+                                            state.subtitle_filter.clear();
+                                        }
+                                    }
+
+                                    if state.show_extra_subtitles {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(28.0);
+                                            ui.add(
+                                                TextEdit::singleline(&mut state.subtitle_filter)
+                                                    .hint_text("Cari bahasa subtitle...")
+                                                    .desired_width((row_w - 40.0).max(140.0)),
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+
+                                        let needle =
+                                            state.subtitle_filter.trim().to_ascii_lowercase();
+                                        for idx in 0..state.catalog.extra_subtitles.len() {
+                                            let sub = &state.catalog.extra_subtitles[idx];
+                                            if !needle.is_empty()
+                                                && !sub
+                                                    .label
+                                                    .to_ascii_lowercase()
+                                                    .contains(&needle)
+                                                && !sub
+                                                    .lang
+                                                    .to_ascii_lowercase()
+                                                    .contains(&needle)
+                                            {
+                                                continue;
+                                            }
+                                            let key = SelectedOptionKey::ExtraSubtitle(idx);
+                                            let is_selected = state.selected == Some(key);
+                                            let main_text = format!("{}  ·  SRT", sub.label);
+                                            let tag = if sub.is_auto_generated {
+                                                "Otomatis"
+                                            } else {
+                                                "Manual"
+                                            };
+                                            let resp = paint_structured_row(
+                                                ui,
+                                                palette,
+                                                row_w,
+                                                is_selected,
+                                                &main_text,
+                                                Some(tag),
+                                                None,
+                                            );
+                                            if resp.double_clicked() {
+                                                state.selected = Some(key);
+                                                trigger_download = Some(key);
+                                            } else if resp.clicked() {
+                                                state.selected = Some(key);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let Some(key) = trigger_download {
+                                if let Some(choice) = state.build_choice_for_key(key) {
+                                    *action = DownloadOptionsAction::SelectSingle(choice);
+                                }
+                            }
+                        });
+                });
+
+            // 4. Baris bawah ringkas: opsi sertakan subtitle di video (hanya jika Video terpilih & ada subtitle) + petunjuk singkat
+            let video_selected = matches!(state.selected, Some(SelectedOptionKey::Video(_)));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                if video_selected {
+                    if let Some(media) = &state.media {
+                        if !media.subtitles.is_empty() {
                             ui.label(
-                                RichText::new("Tidak ada format yang tersedia untuk kategori ini.")
-                                    .size(13.5)
+                                RichText::new("Subtitle video:")
+                                    .size(12.0)
                                     .color(palette.text_muted),
                             );
-                        });
-                    });
-                return;
-            }
+                            ComboBox::from_id_salt("dl_opt_sub_mode_structured")
+                                .selected_text(match state.subtitle_mode {
+                                    SubtitleDownloadMode::None => "Tidak",
+                                    SubtitleDownloadMode::SrtFile => "Simpan .SRT",
+                                    SubtitleDownloadMode::Embed => "Tanam di video",
+                                })
+                                .width(114.0)
+                                .show_ui(ui, |ui| {
+                                    for mode in [
+                                        SubtitleDownloadMode::None,
+                                        SubtitleDownloadMode::SrtFile,
+                                        SubtitleDownloadMode::Embed,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut state.subtitle_mode,
+                                            mode,
+                                            format_subtitle_mode_label(mode),
+                                        );
+                                    }
+                                });
 
-            let row_count = rows.len();
-            let row_h = 54.0;
-            let btn_w = 88.0;
-            let btn_h = 32.0;
-
-            for (idx, row) in rows.into_iter().enumerate() {
-                let (row_rect, _) = ui.allocate_exact_size(vec2(max_w, row_h), Sense::hover());
-
-                if ui.is_rect_visible(row_rect) {
-                    if ui.rect_contains_pointer(row_rect) {
-                        ui.painter().rect_filled(
-                            row_rect,
-                            CornerRadius::ZERO,
-                            palette.surface_hover.gamma_multiply(0.42),
-                        );
-                    }
-
-                    let pad_x = 20.0;
-                    let content_left = row_rect.left() + pad_x;
-                    let content_right = row_rect.right() - pad_x;
-                    let usable_w = (content_right - content_left - btn_w - 12.0).max(200.0);
-
-                    let col1_x = content_left;
-                    let col2_x = content_left + (usable_w * 0.42);
-                    let col3_x = content_left + (usable_w * 0.72);
-                    let cy = row_rect.center().y;
-
-                    // Kolom 1: Format (tebal) + Codec (kecil redup)
-                    ui.painter().text(
-                        pos2(col1_x, cy - 8.5),
-                        egui::Align2::LEFT_CENTER,
-                        &row.ext_title,
-                        egui::FontId::proportional(14.0),
-                        palette.text_primary,
-                    );
-                    let codec_display = if row.codec_subtitle.chars().count() > 24 {
-                        let cut: String = row.codec_subtitle.chars().take(23).collect();
-                        format!("{cut}…")
-                    } else {
-                        row.codec_subtitle.clone()
-                    };
-                    ui.painter().text(
-                        pos2(col1_x, cy + 9.5),
-                        egui::Align2::LEFT_CENTER,
-                        codec_display,
-                        egui::FontId::proportional(11.5),
-                        palette.text_muted,
-                    );
-
-                    // Kolom 2: Resolusi tepat (mis. 1080x1920) atau bitrate audio
-                    ui.painter().text(
-                        pos2(col2_x, cy),
-                        egui::Align2::LEFT_CENTER,
-                        &row.middle_spec,
-                        egui::FontId::proportional(13.5),
-                        palette.text_primary,
-                    );
-
-                    // Kolom 3: Ukuran berkas (mis. 6,8 MB)
-                    ui.painter().text(
-                        pos2(col3_x, cy),
-                        egui::Align2::LEFT_CENTER,
-                        &row.size_label,
-                        egui::FontId::proportional(13.5),
-                        palette.text_primary,
-                    );
-
-                    // Kolom 4: Tombol SIMPAN solid rata kanan
-                    let btn_rect = Rect::from_min_size(
-                        pos2(content_right - btn_w, cy - btn_h * 0.5),
-                        vec2(btn_w, btn_h),
-                    );
-                    let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
-                    if compact_save_button(&mut btn_ui, palette, "SIMPAN", btn_w, btn_h).clicked() {
-                        *action = DownloadOptionsAction::SelectSingle(SingleFormatChoice {
-                            preset: row.preset,
-                            subtitle_mode: if row.is_audio {
-                                SubtitleDownloadMode::None
-                            } else {
-                                state.subtitle_mode
-                            },
-                            subtitle_lang: if !row.is_audio
-                                && state.subtitle_mode != SubtitleDownloadMode::None
-                            {
-                                Some(state.subtitle_lang.clone())
-                            } else {
-                                None
-                            },
-                            include_auto_subtitles: is_auto_sub,
-                            custom_filename_stem: None,
-                        });
+                            if state.subtitle_mode != SubtitleDownloadMode::None {
+                                let selected_lang_lbl = media
+                                    .subtitles
+                                    .iter()
+                                    .find(|s| s.lang == state.subtitle_lang)
+                                    .map(|s| s.lang.clone())
+                                    .unwrap_or_else(|| state.subtitle_lang.clone());
+                                ComboBox::from_id_salt("dl_opt_sub_lang_structured")
+                                    .selected_text(selected_lang_lbl)
+                                    .width(68.0)
+                                    .show_ui(ui, |ui| {
+                                        for sub in media.subtitles.iter().take(40) {
+                                            let lbl = format!(
+                                                "{} ({}){}",
+                                                sub.label,
+                                                sub.lang,
+                                                if sub.is_auto_generated {
+                                                    " · Auto"
+                                                } else {
+                                                    ""
+                                                }
+                                            );
+                                            ui.selectable_value(
+                                                &mut state.subtitle_lang,
+                                                sub.lang.clone(),
+                                                lbl,
+                                            );
+                                        }
+                                    });
+                            }
+                        }
                     }
                 }
 
-                // Garis pemisah tipis antar baris
-                if idx + 1 < row_count {
-                    let divider_color = palette.border.gamma_multiply(0.75);
-                    let (drect, _) = ui.allocate_exact_size(vec2(max_w, 1.0), Sense::hover());
-                    ui.painter().line_segment(
-                        [
-                            pos2(drect.left() + 20.0, drect.center().y),
-                            pos2(drect.right() - 20.0, drect.center().y),
-                        ],
-                        Stroke::new(1.0, divider_color),
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Klik 2× atau Enter untuk unduh")
+                            .size(11.5)
+                            .color(palette.text_muted),
                     );
-                }
-            }
-
-            ui.add_space(6.0);
+                });
+            });
         });
 }
 
-fn build_format_table_rows(state: &DownloadOptionsState) -> Vec<FormatTableRow> {
-    let want_audio = state.active_tab == MediaTab::Audio;
-    let Some(media) = &state.media else {
-        return Vec::new();
-    };
+fn paint_section_header(ui: &mut Ui, palette: &SimpanPalette, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().text(
+            pos2(rect.left() + 10.0, rect.center().y + 1.0),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(11.5),
+            palette.text_muted,
+        );
+    }
+}
 
-    let has_any_audio = media.formats.iter().any(|f| f.has_audio || f.is_audio_only);
-    let best_audio_bytes = media
-        .formats
-        .iter()
-        .filter(|f| f.is_audio_only)
-        .filter_map(|f| f.filesize_bytes)
-        .max();
+fn paint_section_divider(ui: &mut Ui, width: f32, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 11.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().line_segment(
+            [
+                pos2(rect.left() + 8.0, rect.center().y),
+                pos2(rect.right() - 8.0, rect.center().y),
+            ],
+            Stroke::new(1.0, color.gamma_multiply(0.85)),
+        );
+    }
+}
 
-    if !want_audio {
-        let video_formats: Vec<&FormatOption> =
-            media.formats.iter().filter(|f| !f.is_audio_only).collect();
+fn paint_structured_row(
+    ui: &mut Ui,
+    palette: &SimpanPalette,
+    width: f32,
+    selected: bool,
+    primary_text: &str,
+    right_tag: Option<&str>,
+    tooltip: Option<&str>,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 35.0), Sense::click());
 
-        if !video_formats.is_empty() {
-            return video_formats
-                .into_iter()
-                .map(|fmt| {
-                    let ext_title = fmt.extension.to_ascii_lowercase();
-                    let codec_subtitle = fmt
-                        .vcodec
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| {
-                            if fmt.has_audio {
-                                "Video + Audio".to_string()
-                            } else {
-                                format!("Format #{}", fmt.format_id)
-                            }
-                        });
-
-                    let middle_spec = match (fmt.width, fmt.height) {
-                        (Some(w), Some(h)) => format!("{w}x{h}"),
-                        _ => fmt
-                            .resolution
-                            .clone()
-                            .unwrap_or_else(|| "Terbaik".to_string()),
-                    };
-
-                    let total_bytes = if fmt.has_audio {
-                        fmt.filesize_bytes
-                    } else {
-                        match (fmt.filesize_bytes, best_audio_bytes) {
-                            (Some(v), Some(a)) => Some(v.saturating_add(a)),
-                            (Some(v), None) => Some(v),
-                            (None, _) => None,
-                        }
-                    };
-                    let size_label = format_bytes(total_bytes).unwrap_or_else(|| "—".to_string());
-
-                    // Untuk stream video adaptif tanpa audio (DASH YouTube), gabungkan otomatis dengan audio terbaik
-                    let selector = if !fmt.has_audio && has_any_audio {
-                        format!("{}+ba/{}", fmt.format_id, fmt.format_id)
-                    } else {
-                        fmt.format_id.clone()
-                    };
-
-                    FormatTableRow {
-                        ext_title,
-                        codec_subtitle,
-                        middle_spec,
-                        size_label,
-                        preset: DownloadQualityPreset::Custom(selector),
-                        is_audio: false,
-                    }
-                })
-                .collect();
+    if ui.is_rect_visible(rect) {
+        if selected {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(7), palette.accent_soft);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(7),
+                palette.surface_hover.gamma_multiply(0.65),
+            );
         }
 
-        // Fallback jika extractor tidak mengembalikan daftar `formats` rinci
-        return state
-            .presets
-            .iter()
-            .filter(|p| !p.is_audio_only)
-            .map(|p| FormatTableRow {
-                ext_title: p.extension.to_ascii_lowercase(),
-                codec_subtitle: p.label.clone(),
-                middle_spec: p
-                    .resolution
-                    .clone()
-                    .unwrap_or_else(|| "Terbaik".to_string()),
-                size_label: format_bytes(p.estimated_filesize_bytes)
-                    .unwrap_or_else(|| "—".to_string()),
-                preset: p.preset.clone(),
-                is_audio: false,
-            })
-            .collect();
-    }
+        // Slot centang di sisi kiri (20px) agar seluruh teks sejajar rapi secara vertikal
+        if selected {
+            let check_rect =
+                Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(13.0, 13.0));
+            paint_icon(ui.painter(), check_rect, IconKind::Check, palette.accent);
+        }
 
-    // Tab Audio: tampilkan opsi konversi MP3/M4A (FFmpeg) + stream audio asli dari yt-dlp
-    let mut rows = Vec::new();
-
-    for p in state.presets.iter().filter(|p| p.is_audio_only) {
-        let codec_sub = match p.preset {
-            DownloadQualityPreset::AudioMp3 => "Ekstraksi MP3 (FFmpeg)".to_string(),
-            DownloadQualityPreset::AudioM4a => "Ekstraksi AAC (FFmpeg)".to_string(),
-            _ => p.description.clone(),
+        let text_color = if selected {
+            palette.accent
+        } else {
+            palette.text_primary
         };
-        rows.push(FormatTableRow {
-            ext_title: p.extension.to_ascii_lowercase(),
-            codec_subtitle: codec_sub,
-            middle_spec: "Terbaik".to_string(),
-            size_label: format_bytes(p.estimated_filesize_bytes).unwrap_or_else(|| "—".to_string()),
-            preset: p.preset.clone(),
-            is_audio: true,
-        });
+
+        let text_right_limit = if right_tag.is_some() {
+            rect.right() - 96.0
+        } else {
+            rect.right() - 16.0
+        };
+        let text_clip = Rect::from_min_max(
+            pos2(rect.left() + 30.0, rect.top()),
+            pos2(text_right_limit.max(rect.left() + 80.0), rect.bottom()),
+        );
+        ui.painter().with_clip_rect(text_clip).text(
+            pos2(rect.left() + 32.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            primary_text,
+            FontId::proportional(13.5),
+            text_color,
+        );
+
+        if let Some(tag) = right_tag {
+            let tag_color = if selected {
+                palette.accent
+            } else {
+                palette.text_muted
+            };
+            ui.painter().text(
+                pos2(rect.right() - 16.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                tag,
+                FontId::proportional(11.5),
+                tag_color,
+            );
+        }
     }
 
-    for fmt in media.formats.iter().filter(|f| f.is_audio_only) {
-        let codec_sub = fmt
-            .acodec
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("Format #{}", fmt.format_id));
-        let bitrate_lbl = fmt
-            .bitrate_kbps
-            .map(|kbps| format!("{kbps} kbps"))
-            .unwrap_or_else(|| "Audio asli".to_string());
-        rows.push(FormatTableRow {
-            ext_title: fmt.extension.to_ascii_lowercase(),
-            codec_subtitle: codec_sub,
-            middle_spec: bitrate_lbl,
-            size_label: format_bytes(fmt.filesize_bytes).unwrap_or_else(|| "—".to_string()),
-            preset: DownloadQualityPreset::Custom(fmt.format_id.clone()),
-            is_audio: true,
-        });
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(tip) = tooltip {
+        resp.on_hover_text(tip)
+    } else {
+        resp
     }
-
-    rows
 }
 
 fn show_carousel_picker(

@@ -322,6 +322,25 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         _ => DEFAULT_OUTPUT_TEMPLATE.to_string(),
     };
 
+    let is_subtitle_only = options.preset == DownloadQualityPreset::SubtitleOnly;
+    let subtitle_only_lang = if is_subtitle_only {
+        let lang = options
+            .subtitle_lang
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("id");
+        Some(validate_subtitle_lang(lang)?.to_string())
+    } else {
+        None
+    };
+
+    let print_filepath_spec = if let Some(ref lang) = subtitle_only_lang {
+        let primary = lang.split(',').next().unwrap_or("id").trim();
+        format!("after_video:{FINAL_FILEPATH_PREFIX}%(requested_subtitles.{primary}.filepath)s")
+    } else {
+        format!("after_move:{FINAL_FILEPATH_PREFIX}%(filepath)s")
+    };
+
     let mut args = vec![
         "--newline".to_string(),
         "--no-color".to_string(),
@@ -332,7 +351,7 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         "--progress-template".to_string(),
         YTDLP_POSTPROCESS_TEMPLATE.to_string(),
         "--print".to_string(),
-        format!("after_move:{FINAL_FILEPATH_PREFIX}%(filepath)s"),
+        print_filepath_spec,
         "--paths".to_string(),
         output_dir.to_string(),
         "-o".to_string(),
@@ -391,7 +410,19 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         options.embed_thumbnail,
     );
 
-    if let Some(audio_opts) = audio_mode {
+    if let Some(valid_lang) = subtitle_only_lang {
+        args.push("--skip-download".to_string());
+        args.push("--write-subs".to_string());
+        if options.include_auto_subtitles {
+            args.push("--write-auto-subs".to_string());
+        }
+        args.push("--sub-format".to_string());
+        args.push("srt/best".to_string());
+        args.push("--convert-subs".to_string());
+        args.push("srt".to_string());
+        args.push("--sub-langs".to_string());
+        args.push(valid_lang);
+    } else if let Some(audio_opts) = audio_mode {
         args.extend(build_audio_extraction_args(&audio_opts));
     } else {
         append_video_format_args(&mut args, &options.preset, parsed_url.platform)?;
@@ -540,7 +571,9 @@ fn append_video_format_args(
                 "mp4".to_string(),
             ]);
         }
-        DownloadQualityPreset::AudioMp3 | DownloadQualityPreset::AudioM4a => {}
+        DownloadQualityPreset::AudioMp3
+        | DownloadQualityPreset::AudioM4a
+        | DownloadQualityPreset::SubtitleOnly => {}
     }
 
     Ok(())
@@ -562,6 +595,7 @@ pub fn build_short_clip_or_gif_format_selector(preset: &DownloadQualityPreset) -
         }
         DownloadQualityPreset::AudioMp3
         | DownloadQualityPreset::AudioM4a
+        | DownloadQualityPreset::SubtitleOnly
         | DownloadQualityPreset::Custom(_) => None,
     }
 }
@@ -648,6 +682,23 @@ mod tests {
         let m4a_args = build_download_args(&base_options(DownloadQualityPreset::AudioM4a)).unwrap();
         assert!(m4a_args.contains(&"ba[ext=m4a]/ba/b".to_string()));
         assert!(m4a_args.contains(&"m4a".to_string()));
+
+        let mut sub_opts = base_options(DownloadQualityPreset::SubtitleOnly);
+        sub_opts.subtitle_lang = Some("id".to_string());
+        sub_opts.include_auto_subtitles = true;
+        let sub_args = build_download_args(&sub_opts).unwrap();
+        assert!(sub_args.contains(&"--skip-download".to_string()));
+        assert!(sub_args.contains(&"--write-subs".to_string()));
+        assert!(sub_args.contains(&"--write-auto-subs".to_string()));
+        assert!(sub_args.contains(&"--convert-subs".to_string()));
+        assert!(sub_args.contains(&"srt".to_string()));
+        assert!(sub_args.contains(&"--sub-langs".to_string()));
+        assert!(sub_args.contains(&"id".to_string()));
+        assert!(sub_args
+            .iter()
+            .any(|a| a
+                .starts_with("after_video:SIMPAN_FILEPATH|%(requested_subtitles.id.filepath)s")));
+        assert!(!sub_args.contains(&"-f".to_string()));
     }
 
     #[test]

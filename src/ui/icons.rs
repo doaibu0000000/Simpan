@@ -36,6 +36,7 @@ pub enum IconKind {
     Subtitles,
     Clock,
     WatchScreen,
+    Check,
 }
 
 /// Menggambar ikon vektor di dalam kotak `rect` memakai warna `color`.
@@ -227,6 +228,11 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             let tri = vec![p(0.42, 0.34), p(0.64, 0.47), p(0.42, 0.60)];
             painter.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
             painter.line_segment([p(0.34, 0.84), p(0.66, 0.84)], stroke);
+        }
+        IconKind::Check => {
+            let check_stroke = Stroke::new((stroke_w * 1.15).clamp(1.6, 2.4), color);
+            painter.line_segment([p(0.18, 0.54), p(0.41, 0.77)], check_stroke);
+            painter.line_segment([p(0.41, 0.77), p(0.84, 0.24)], check_stroke);
         }
     }
 }
@@ -489,33 +495,4 @@ pub fn close_circle_button(
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tooltip)
-}
-
-/// Tombol aksi solid padat untuk kolom kanan tabel kualitas (`SIMPAN`).
-pub fn compact_save_button(
-    ui: &mut Ui,
-    palette: &SimpanPalette,
-    label: &str,
-    width: f32,
-    height: f32,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let fill = if response.is_pointer_button_down_on() {
-            palette.accent_active
-        } else if response.hovered() {
-            palette.accent_hover
-        } else {
-            palette.accent
-        };
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(12.5),
-            palette.accent_fg,
-        );
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

@@ -131,6 +131,7 @@ pub fn build_tiktok_video_format_selector(preset: &DownloadQualityPreset) -> Opt
         ),
         DownloadQualityPreset::AudioMp3
         | DownloadQualityPreset::AudioM4a
+        | DownloadQualityPreset::SubtitleOnly
         | DownloadQualityPreset::Custom(_) => None,
     }
 }

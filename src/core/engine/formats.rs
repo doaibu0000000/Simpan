@@ -152,13 +152,372 @@ pub fn normalize_media_info(raw: &RawYtDlpMetadata, parsed_url: &ParsedPlatformU
     }
 }
 
+/// Satu opsi Video bersih (satu baris per resolusi standar) untuk pemilih kualitas terstruktur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredVideoOption {
+    pub resolution_label: String,
+    pub container_label: String,
+    pub quality_tag: Option<String>,
+    pub dimensions: Option<String>,
+    pub codec_hint: Option<String>,
+    pub estimated_filesize_bytes: Option<u64>,
+    pub preset: DownloadQualityPreset,
+}
+
+/// Satu opsi Audio bersih (tier M4A terdeduplikasi + MP3 VBR) untuk pemilih kualitas terstruktur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredAudioOption {
+    pub format_label: String,
+    pub bitrate_label: String,
+    pub quality_tag: Option<String>,
+    pub estimated_filesize_bytes: Option<u64>,
+    pub preset: DownloadQualityPreset,
+}
+
+/// Satu opsi Subtitle (.SRT) pada pemilih kualitas terstruktur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredSubtitleOption {
+    pub lang: String,
+    pub label: String,
+    pub is_auto_generated: bool,
+}
+
+/// Katalog pilihan kualitas yang sudah dibersihkan dan dikelompokkan rapi:
+/// - `videos`: tepat 1 opsi MP4 paling kompatibel per resolusi (urut tertinggi ke terendah)
+/// - `audios`: tier audio bersih (mis. `M4A · 128 kbps`, `M4A · 48 kbps`, `MP3 · VBR`)
+/// - `primary_subtitles` & `extra_subtitles`: subtitle prioritas + bahasa tambahan
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StructuredQualityCatalog {
+    pub videos: Vec<StructuredVideoOption>,
+    pub audios: Vec<StructuredAudioOption>,
+    pub primary_subtitles: Vec<StructuredSubtitleOption>,
+    pub extra_subtitles: Vec<StructuredSubtitleOption>,
+}
+
+const STANDARD_VIDEO_HEIGHTS: [u32; 9] = [144, 240, 360, 480, 720, 1080, 1440, 2160, 4320];
+
+/// Membangun katalog kualitas terstruktur (Video / Audio / Subtitle) yang bersih tanpa duplikat
+/// codec acak maupun resolusi perantara yang membingungkan.
+pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityCatalog {
+    let raw_videos: Vec<&FormatOption> =
+        media.formats.iter().filter(|f| !f.is_audio_only).collect();
+    let raw_audios: Vec<&FormatOption> = media.formats.iter().filter(|f| f.is_audio_only).collect();
+
+    let has_any_audio = !raw_audios.is_empty() || raw_videos.iter().any(|v| v.has_audio);
+    let best_m4a = pick_best_audio(&raw_audios, Some("m4a"));
+    let best_audio = best_m4a.or_else(|| pick_best_audio(&raw_audios, None));
+
+    // Untuk YouTube, jika tersedia minimal 2 resolusi standar (mis. 1080p, 720p, 480p...),
+    // saring resolusi perantara aneh seperti 608p (608x1080) agar tangga resolusi super rapi.
+    let drop_non_standard_heights = media.platform == Platform::YouTube
+        && raw_videos
+            .iter()
+            .filter_map(|v| effective_option_height(v))
+            .filter(|h| STANDARD_VIDEO_HEIGHTS.contains(h))
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            >= 2;
+
+    let mut best_video_by_height: BTreeMap<u32, &FormatOption> = BTreeMap::new();
+    for fmt in &raw_videos {
+        let h = effective_option_height(fmt).unwrap_or(0);
+        if drop_non_standard_heights && h > 0 && !STANDARD_VIDEO_HEIGHTS.contains(&h) {
+            continue;
+        }
+        match best_video_by_height.get(&h) {
+            Some(existing) if !is_better_structured_video(fmt, existing) => {}
+            _ => {
+                best_video_by_height.insert(h, fmt);
+            }
+        }
+    }
+
+    let mut videos = Vec::new();
+    for (height, fmt) in best_video_by_height.into_iter().rev() {
+        let resolution_label = if height > 0 {
+            format!("{height}p")
+        } else {
+            fmt.resolution
+                .clone()
+                .unwrap_or_else(|| "Terbaik".to_string())
+        };
+
+        let is_gif = fmt.extension.eq_ignore_ascii_case("gif");
+        let container_label = if is_gif {
+            "GIF".to_string()
+        } else if !fmt.has_audio && has_any_audio {
+            // Video-only DASH akan digabung oleh yt-dlp dengan `--merge-output-format mp4`
+            "MP4".to_string()
+        } else {
+            fmt.extension.to_ascii_uppercase()
+        };
+
+        let matched_audio = if !fmt.has_audio && has_any_audio {
+            if container_label == "MP4" {
+                best_m4a.or(best_audio)
+            } else {
+                best_audio
+            }
+        } else {
+            None
+        };
+
+        let estimated_filesize_bytes = if fmt.has_audio {
+            fmt.filesize_bytes
+        } else {
+            estimate_video_total_bytes(fmt, matched_audio.and_then(|a| a.filesize_bytes))
+        };
+
+        let preset = if !fmt.has_audio && has_any_audio {
+            let selector = match matched_audio {
+                Some(audio) => {
+                    let combined = format!(
+                        "{}+{}/{}+ba/{}",
+                        fmt.format_id, audio.format_id, fmt.format_id, fmt.format_id
+                    );
+                    if combined.len() <= 64 {
+                        combined
+                    } else {
+                        format!("{}+ba/{}", fmt.format_id, fmt.format_id)
+                    }
+                }
+                None => format!("{}+ba/{}", fmt.format_id, fmt.format_id),
+            };
+            DownloadQualityPreset::Custom(selector)
+        } else {
+            DownloadQualityPreset::Custom(fmt.format_id.clone())
+        };
+
+        let quality_tag = build_video_quality_tag(height, fmt.fps, is_gif);
+        let dimensions = match (fmt.width, fmt.height) {
+            (Some(w), Some(h)) => Some(format!("{w}×{h}")),
+            _ => None,
+        };
+        let codec_hint = fmt.vcodec.as_deref().map(friendly_codec_name);
+
+        videos.push(StructuredVideoOption {
+            resolution_label,
+            container_label,
+            quality_tag,
+            dimensions,
+            codec_hint,
+            estimated_filesize_bytes,
+            preset,
+        });
+    }
+
+    if videos.is_empty() && media.formats.is_empty() {
+        videos.push(StructuredVideoOption {
+            resolution_label: "Terbaik".to_string(),
+            container_label: "MP4".to_string(),
+            quality_tag: Some("Otomatis".to_string()),
+            dimensions: None,
+            codec_hint: None,
+            estimated_filesize_bytes: None,
+            preset: DownloadQualityPreset::Best,
+        });
+    }
+
+    // Bagian Audio: tier M4A asli terdeduplikasi (mis. 128 kbps, 48 kbps) + MP3 VBR
+    let mut audios = Vec::new();
+    if has_any_audio || media.formats.is_empty() {
+        let mut m4a_by_bucket: BTreeMap<u32, &FormatOption> = BTreeMap::new();
+        for fmt in raw_audios
+            .iter()
+            .copied()
+            .filter(|a| a.extension.eq_ignore_ascii_case("m4a"))
+        {
+            let bucket = canonical_audio_bitrate_kbps(fmt.bitrate_kbps.unwrap_or(0));
+            match m4a_by_bucket.get(&bucket) {
+                Some(existing)
+                    if existing.filesize_bytes.unwrap_or(0) >= fmt.filesize_bytes.unwrap_or(0) => {}
+                _ => {
+                    m4a_by_bucket.insert(bucket, fmt);
+                }
+            }
+        }
+
+        if !m4a_by_bucket.is_empty() {
+            for (bucket, fmt) in m4a_by_bucket.into_iter().rev().take(3) {
+                let bitrate_label = if bucket > 0 {
+                    format!("{bucket} kbps")
+                } else {
+                    "Terbaik".to_string()
+                };
+                let quality_tag = if bucket > 0 && bucket <= 64 {
+                    Some("Hemat".to_string())
+                } else {
+                    Some("AAC".to_string())
+                };
+                audios.push(StructuredAudioOption {
+                    format_label: "M4A".to_string(),
+                    bitrate_label,
+                    quality_tag,
+                    estimated_filesize_bytes: fmt.filesize_bytes,
+                    preset: DownloadQualityPreset::Custom(fmt.format_id.clone()),
+                });
+            }
+        } else {
+            audios.push(StructuredAudioOption {
+                format_label: "M4A".to_string(),
+                bitrate_label: "Terbaik".to_string(),
+                quality_tag: Some("AAC".to_string()),
+                estimated_filesize_bytes: best_audio.and_then(|a| a.filesize_bytes),
+                preset: DownloadQualityPreset::AudioM4a,
+            });
+        }
+
+        // MP3 VBR via FFmpeg (estimasi ukuran ~1.1x dari stream AAC terbaik)
+        let mp3_est = best_audio
+            .and_then(|a| a.filesize_bytes)
+            .map(|b| b.saturating_mul(11) / 10);
+        audios.push(StructuredAudioOption {
+            format_label: "MP3".to_string(),
+            bitrate_label: "VBR".to_string(),
+            quality_tag: Some("Universal".to_string()),
+            estimated_filesize_bytes: mp3_est,
+            preset: DownloadQualityPreset::AudioMp3,
+        });
+    }
+
+    // Bagian Subtitle: semua manual + bahasa auto prioritas (ID, EN, MS), sisanya bisa diperluas
+    let mut primary_subtitles = Vec::new();
+    let mut extra_subtitles = Vec::new();
+    let mut has_auto_id = false;
+    let mut has_auto_en = false;
+    let mut has_auto_ms = false;
+
+    for sub in &media.subtitles {
+        let opt = StructuredSubtitleOption {
+            lang: sub.lang.clone(),
+            label: sub.label.clone(),
+            is_auto_generated: sub.is_auto_generated,
+        };
+
+        if !sub.is_auto_generated {
+            primary_subtitles.push(opt);
+            continue;
+        }
+
+        let lower = sub.lang.to_ascii_lowercase();
+        let take_as_primary = match lower.as_str() {
+            "id" | "in" if !has_auto_id => {
+                has_auto_id = true;
+                true
+            }
+            "en" | "en-us" | "en-gb" | "en-orig" if !has_auto_en => {
+                has_auto_en = true;
+                true
+            }
+            "ms" if !has_auto_ms => {
+                has_auto_ms = true;
+                true
+            }
+            _ => false,
+        };
+
+        if take_as_primary {
+            primary_subtitles.push(opt);
+        } else {
+            extra_subtitles.push(opt);
+        }
+    }
+
+    if primary_subtitles.is_empty() && !extra_subtitles.is_empty() {
+        let take_n = extra_subtitles.len().min(2);
+        primary_subtitles.extend(extra_subtitles.drain(..take_n));
+    }
+
+    StructuredQualityCatalog {
+        videos,
+        audios,
+        primary_subtitles,
+        extra_subtitles,
+    }
+}
+
+fn effective_option_height(option: &FormatOption) -> Option<u32> {
+    parse_resolution_number(option).or_else(|| match (option.width, option.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some(w.min(h)),
+        (_, Some(h)) if h > 0 => Some(h),
+        _ => None,
+    })
+}
+
+fn is_better_structured_video(candidate: &FormatOption, existing: &FormatOption) -> bool {
+    let score = |f: &FormatOption| {
+        let compat = vcodec_compat_rank(f.vcodec.as_deref());
+        let is_mp4 = f.extension.eq_ignore_ascii_case("mp4");
+        let is_universal_mp4 = is_mp4 && compat >= 3;
+        (
+            is_universal_mp4,
+            compat,
+            is_mp4,
+            f.filesize_bytes.is_some(),
+            f.has_audio,
+            f.fps.unwrap_or(0),
+            f.bitrate_kbps.unwrap_or(0),
+            f.filesize_bytes.unwrap_or(0),
+        )
+    };
+    score(candidate) > score(existing)
+}
+
+fn build_video_quality_tag(height: u32, fps: Option<u32>, is_gif: bool) -> Option<String> {
+    if is_gif {
+        return Some("GIF".to_string());
+    }
+    let high_fps = fps.filter(|&f| f >= 50);
+    let base = if height >= 4320 {
+        Some("8K")
+    } else if height >= 2160 {
+        Some("4K")
+    } else if height >= 1440 {
+        Some("2K")
+    } else if height >= 1000 {
+        Some("Full HD")
+    } else if height >= 700 {
+        Some("HD")
+    } else if height >= 460 {
+        Some("SD")
+    } else {
+        None
+    };
+
+    match (base, high_fps) {
+        (Some(b), Some(f)) => Some(format!("{b} · {f}fps")),
+        (Some(b), None) => Some(b.to_string()),
+        (None, Some(f)) => Some(format!("{f}fps")),
+        (None, None) => None,
+    }
+}
+
+fn friendly_codec_name(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("avc1") || lower.starts_with("h264") || lower.starts_with("x264") {
+        "H.264".to_string()
+    } else if lower.starts_with("vp9") || lower.starts_with("vp09") {
+        "VP9".to_string()
+    } else if lower.starts_with("av01") || lower.starts_with("av1") {
+        "AV1".to_string()
+    } else if lower.starts_with("hvc1") || lower.starts_with("hev1") || lower.starts_with("hevc") {
+        "HEVC".to_string()
+    } else if lower.starts_with("mp4a") {
+        "AAC".to_string()
+    } else if lower.starts_with("opus") {
+        "Opus".to_string()
+    } else {
+        raw.trim().to_string()
+    }
+}
+
 /// Menormalisasi, menyaring, mendeduplikasi, dan mengurutkan daftar format mentah `yt-dlp`.
 ///
-/// Format non-media (seperti storyboard `mhtml`) disingkirkan, lalu hasil diurutkan mulai dari
-/// resolusi video tertinggi hingga format audio-only dengan bitrate tertinggi.
+/// Format non-media (seperti storyboard `mhtml`), duplikat audio `-drc`, serta variasi HLS/codec
+/// berlebih diringkas sehingga setiap resolusi & ekstensi menampilkan kandidat paling kompatibel.
 pub fn normalize_formats(raw_formats: &[RawYtDlpFormat]) -> Vec<FormatOption> {
-    let mut video_candidates: HashMap<(u32, String, String, bool), RankedFormat> = HashMap::new();
-    let mut audio_candidates: HashMap<(String, String, u32), RankedFormat> = HashMap::new();
+    let mut video_candidates: HashMap<(u32, String, bool), RankedFormat> = HashMap::new();
+    let mut audio_candidates: HashMap<(String, u32), RankedFormat> = HashMap::new();
 
     for raw in raw_formats {
         let Some(candidate) = parse_single_format(raw) else {
@@ -166,11 +525,9 @@ pub fn normalize_formats(raw_formats: &[RawYtDlpFormat]) -> Vec<FormatOption> {
         };
 
         if candidate.option.is_audio_only {
-            let acodec_family = codec_family(candidate.option.acodec.as_deref());
             let key = (
                 candidate.option.extension.clone(),
-                acodec_family,
-                candidate.bitrate_kbps,
+                canonical_audio_bitrate_kbps(candidate.bitrate_kbps),
             );
             match audio_candidates.get(&key) {
                 Some(existing) if !candidate.is_better_than(existing) => {}
@@ -180,11 +537,9 @@ pub fn normalize_formats(raw_formats: &[RawYtDlpFormat]) -> Vec<FormatOption> {
             }
         } else {
             let is_high_fps = candidate.option.fps.unwrap_or(0) >= 50;
-            let vcodec_family = codec_family(candidate.option.vcodec.as_deref());
             let key = (
                 candidate.height.unwrap_or(0),
                 candidate.option.extension.clone(),
-                vcodec_family,
                 is_high_fps,
             );
             match video_candidates.get(&key) {
@@ -204,6 +559,10 @@ pub fn normalize_formats(raw_formats: &[RawYtDlpFormat]) -> Vec<FormatOption> {
             .then_with(|| b.option.fps.unwrap_or(0).cmp(&a.option.fps.unwrap_or(0)))
             .then_with(|| {
                 video_ext_rank(&a.option.extension).cmp(&video_ext_rank(&b.option.extension))
+            })
+            .then_with(|| {
+                vcodec_compat_rank(b.option.vcodec.as_deref())
+                    .cmp(&vcodec_compat_rank(a.option.vcodec.as_deref()))
             })
             .then_with(|| b.option.has_audio.cmp(&a.option.has_audio))
             .then_with(|| b.bitrate_kbps.cmp(&a.bitrate_kbps))
@@ -381,7 +740,7 @@ pub fn build_quality_presets_for_platform(
                         "Ekstrak sound publik TikTok ke M4A (AAC) dengan metadata & cover"
                             .to_string();
                 }
-                DownloadQualityPreset::Custom(_) => {}
+                DownloadQualityPreset::SubtitleOnly | DownloadQualityPreset::Custom(_) => {}
             }
         }
     } else if matches!(
@@ -467,24 +826,77 @@ struct RankedFormat {
     option: FormatOption,
     height: Option<u32>,
     bitrate_kbps: u32,
+    is_hls: bool,
+    is_drc: bool,
 }
 
 impl RankedFormat {
     fn is_better_than(&self, other: &Self) -> bool {
-        (
-            self.option.has_audio,
-            self.option.filesize_bytes.is_some(),
-            self.option.fps.unwrap_or(0),
-            self.bitrate_kbps,
-            self.option.filesize_bytes.unwrap_or(0),
-        ) > (
-            other.option.has_audio,
-            other.option.filesize_bytes.is_some(),
-            other.option.fps.unwrap_or(0),
-            other.bitrate_kbps,
-            other.option.filesize_bytes.unwrap_or(0),
-        )
+        if self.option.is_audio_only {
+            (
+                !self.is_drc,
+                !self.is_hls,
+                self.option.filesize_bytes.is_some(),
+                self.bitrate_kbps,
+                self.option.filesize_bytes.unwrap_or(0),
+            ) > (
+                !other.is_drc,
+                !other.is_hls,
+                other.option.filesize_bytes.is_some(),
+                other.bitrate_kbps,
+                other.option.filesize_bytes.unwrap_or(0),
+            )
+        } else {
+            (
+                !self.is_hls,
+                self.option.filesize_bytes.is_some(),
+                vcodec_compat_rank(self.option.vcodec.as_deref()),
+                self.option.has_audio,
+                self.option.fps.unwrap_or(0),
+                self.bitrate_kbps,
+                self.option.filesize_bytes.unwrap_or(0),
+            ) > (
+                !other.is_hls,
+                other.option.filesize_bytes.is_some(),
+                vcodec_compat_rank(other.option.vcodec.as_deref()),
+                other.option.has_audio,
+                other.option.fps.unwrap_or(0),
+                other.bitrate_kbps,
+                other.option.filesize_bytes.unwrap_or(0),
+            )
+        }
     }
+}
+
+fn vcodec_compat_rank(vcodec: Option<&str>) -> u8 {
+    let Some(codec) = vcodec.map(|c| c.trim().to_ascii_lowercase()) else {
+        return 2;
+    };
+    if codec.starts_with("avc1") || codec.starts_with("h264") || codec.starts_with("x264") {
+        3
+    } else if codec.starts_with("vp9") || codec.starts_with("vp09") {
+        2
+    } else if codec.starts_with("hvc1") || codec.starts_with("hev1") || codec.starts_with("hevc") {
+        1
+    } else if codec.starts_with("av01") || codec.starts_with("av1") {
+        0
+    } else {
+        2
+    }
+}
+
+fn canonical_audio_bitrate_kbps(bitrate: u32) -> u32 {
+    if bitrate == 0 {
+        return 0;
+    }
+    const TIERS: [u32; 8] = [32, 48, 64, 96, 128, 160, 192, 256];
+    for &tier in &TIERS {
+        let tol = (tier / 6).max(6);
+        if bitrate.abs_diff(tier) <= tol {
+            return tier;
+        }
+    }
+    bitrate
 }
 
 fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
@@ -616,6 +1028,21 @@ fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
         (raw.width.filter(|&w| w > 0), raw.height.filter(|&h| h > 0))
     };
 
+    let is_hls = raw
+        .protocol
+        .as_deref()
+        .map(|p| {
+            let l = p.to_ascii_lowercase();
+            l.contains("m3u8") || l.contains("hls")
+        })
+        .unwrap_or(false);
+    let is_drc = format_id.to_ascii_lowercase().ends_with("-drc")
+        || raw
+            .format_note
+            .as_deref()
+            .map(|n| n.to_ascii_lowercase().contains("drc"))
+            .unwrap_or(false);
+
     Some(RankedFormat {
         option: FormatOption {
             format_id: format_id.to_string(),
@@ -635,14 +1062,9 @@ fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
         },
         height,
         bitrate_kbps,
+        is_hls,
+        is_drc,
     })
-}
-
-fn codec_family(codec: Option<&str>) -> String {
-    codec
-        .and_then(|c| c.split('.').next())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default()
 }
 
 fn build_format_label(
@@ -1449,5 +1871,353 @@ mod tests {
         assert_eq!(fb_media.title, "Tips Fotografi Malam Hari di Kota");
         let fb_presets = build_quality_presets_for_platform(&fb_media.formats, Platform::Facebook);
         assert!(fb_presets[0].description.contains("Facebook"));
+    }
+
+    #[test]
+    fn structured_quality_catalog_deduplicates_youtube_codecs_hls_drc_and_intermediate_heights() {
+        let parsed = sample_parsed_url(Platform::YouTube, MediaKind::Video);
+        let mk_fmt = |id: &str,
+                      ext: &str,
+                      proto: &str,
+                      w: Option<u32>,
+                      h: Option<u32>,
+                      vcodec: &str,
+                      acodec: &str,
+                      abr: Option<f64>,
+                      tbr: Option<f64>,
+                      size: Option<u64>| RawYtDlpFormat {
+            format_id: id.to_string(),
+            ext: Some(ext.to_string()),
+            protocol: Some(proto.to_string()),
+            width: w,
+            height: h,
+            fps: w.map(|_| 30.0),
+            vcodec: Some(vcodec.to_string()),
+            acodec: Some(acodec.to_string()),
+            abr,
+            tbr,
+            filesize: size,
+            ..Default::default()
+        };
+
+        let mut auto_subs = HashMap::new();
+        for (lang, name) in [
+            ("id", "Indonesian"),
+            ("en", "English"),
+            ("en-orig", "English (Original)"),
+            ("fr", "French"),
+            ("de", "German"),
+            ("ja", "Japanese"),
+        ] {
+            auto_subs.insert(
+                lang.to_string(),
+                vec![RawYtDlpSubtitleTrack {
+                    ext: Some("vtt".to_string()),
+                    name: Some(name.to_string()),
+                    url: None,
+                }],
+            );
+        }
+
+        let raw = RawYtDlpMetadata {
+            id: "Q5UdK3_3mCs".to_string(),
+            title: Some("Tes Struktur Kualitas".to_string()),
+            duration: Some(110.0),
+            formats: vec![
+                // Audio DRC & non-DRC + opus
+                mk_fmt(
+                    "139-drc",
+                    "m4a",
+                    "https",
+                    None,
+                    None,
+                    "none",
+                    "mp4a.40.5",
+                    Some(48.98),
+                    Some(48.98),
+                    Some(674_000),
+                ),
+                mk_fmt(
+                    "139",
+                    "m4a",
+                    "https",
+                    None,
+                    None,
+                    "none",
+                    "mp4a.40.5",
+                    Some(48.97),
+                    Some(48.97),
+                    Some(674_000),
+                ),
+                mk_fmt(
+                    "140-drc",
+                    "m4a",
+                    "https",
+                    None,
+                    None,
+                    "none",
+                    "mp4a.40.2",
+                    Some(129.6),
+                    Some(129.6),
+                    Some(1_780_000),
+                ),
+                mk_fmt(
+                    "140",
+                    "m4a",
+                    "https",
+                    None,
+                    None,
+                    "none",
+                    "mp4a.40.2",
+                    Some(129.6),
+                    Some(129.6),
+                    Some(1_780_000),
+                ),
+                mk_fmt(
+                    "251",
+                    "webm",
+                    "https",
+                    None,
+                    None,
+                    "none",
+                    "opus",
+                    Some(122.1),
+                    Some(122.1),
+                    Some(1_680_000),
+                ),
+                // 1080p: HLS vp09 (no filesize), DASH avc1, DASH av01, WebM vp9
+                mk_fmt(
+                    "616",
+                    "mp4",
+                    "m3u8_native",
+                    Some(1080),
+                    Some(1920),
+                    "vp09.00.40.08",
+                    "none",
+                    None,
+                    Some(5664.0),
+                    None,
+                ),
+                mk_fmt(
+                    "270",
+                    "mp4",
+                    "m3u8_native",
+                    Some(1080),
+                    Some(1920),
+                    "avc1.640028",
+                    "none",
+                    None,
+                    Some(4689.0),
+                    None,
+                ),
+                mk_fmt(
+                    "137",
+                    "mp4",
+                    "https",
+                    Some(1080),
+                    Some(1920),
+                    "avc1.640028",
+                    "none",
+                    None,
+                    Some(3532.0),
+                    Some(37_000_000),
+                ),
+                mk_fmt(
+                    "399",
+                    "mp4",
+                    "https",
+                    Some(1080),
+                    Some(1920),
+                    "av01.0.08M.08",
+                    "none",
+                    None,
+                    Some(1662.0),
+                    Some(20_800_000),
+                ),
+                mk_fmt(
+                    "248",
+                    "webm",
+                    "https",
+                    Some(1080),
+                    Some(1920),
+                    "vp9",
+                    "none",
+                    None,
+                    Some(2348.0),
+                    Some(29_200_000),
+                ),
+                // 720p
+                mk_fmt(
+                    "609",
+                    "mp4",
+                    "m3u8_native",
+                    Some(720),
+                    Some(1280),
+                    "vp09.00.31.08",
+                    "none",
+                    None,
+                    Some(1773.0),
+                    None,
+                ),
+                mk_fmt(
+                    "136",
+                    "mp4",
+                    "https",
+                    Some(720),
+                    Some(1280),
+                    "avc1.4D401F",
+                    "none",
+                    None,
+                    Some(1277.0),
+                    Some(13_500_000),
+                ),
+                mk_fmt(
+                    "398",
+                    "mp4",
+                    "https",
+                    Some(720),
+                    Some(1280),
+                    "av01.0.05M.08",
+                    "none",
+                    None,
+                    Some(1071.0),
+                    Some(11_000_000),
+                ),
+                // Intermediate 608p (harus tersaring karena YouTube punya tangga standar)
+                mk_fmt(
+                    "788",
+                    "mp4",
+                    "https",
+                    Some(608),
+                    Some(1080),
+                    "av01.0.04M.08",
+                    "none",
+                    None,
+                    Some(767.0),
+                    Some(9_000_000),
+                ),
+                // 480p, 360p (muxed 18 + dash 134), 240p, 144p
+                mk_fmt(
+                    "135",
+                    "mp4",
+                    "https",
+                    Some(480),
+                    Some(854),
+                    "avc1.4D401F",
+                    "none",
+                    None,
+                    Some(862.0),
+                    Some(8_000_000),
+                ),
+                mk_fmt(
+                    "18",
+                    "mp4",
+                    "https",
+                    Some(360),
+                    Some(640),
+                    "avc1.42001E",
+                    "mp4a.40.2",
+                    None,
+                    Some(555.0),
+                    Some(6_500_000),
+                ),
+                mk_fmt(
+                    "134",
+                    "mp4",
+                    "https",
+                    Some(360),
+                    Some(640),
+                    "avc1.4D401E",
+                    "none",
+                    None,
+                    Some(505.0),
+                    Some(5_000_000),
+                ),
+                mk_fmt(
+                    "133",
+                    "mp4",
+                    "https",
+                    Some(240),
+                    Some(426),
+                    "avc1.4D4015",
+                    "none",
+                    None,
+                    Some(197.0),
+                    Some(2_200_000),
+                ),
+                mk_fmt(
+                    "160",
+                    "mp4",
+                    "https",
+                    Some(144),
+                    Some(256),
+                    "avc1.4D400C",
+                    "none",
+                    None,
+                    Some(87.0),
+                    Some(1_000_000),
+                ),
+            ],
+            automatic_captions: auto_subs,
+            ..Default::default()
+        };
+
+        let media = normalize_media_info(&raw, &parsed);
+        let catalog = build_structured_quality_catalog(&media);
+
+        let video_res: Vec<&str> = catalog
+            .videos
+            .iter()
+            .map(|v| v.resolution_label.as_str())
+            .collect();
+        assert_eq!(
+            video_res,
+            vec!["1080p", "720p", "480p", "360p", "240p", "144p"]
+        );
+
+        // 1080p memilih H.264 137 + M4A 140 (bukan HLS 616 atau AV1 399)
+        assert_eq!(catalog.videos[0].container_label, "MP4");
+        assert_eq!(catalog.videos[0].codec_hint.as_deref(), Some("H.264"));
+        assert_eq!(
+            catalog.videos[0].estimated_filesize_bytes,
+            Some(37_000_000 + 1_780_000)
+        );
+        assert_eq!(
+            catalog.videos[0].preset,
+            DownloadQualityPreset::Custom("137+140/137+ba/137".to_string())
+        );
+
+        // 360p memilih stream muxed 18 langsung
+        assert_eq!(
+            catalog.videos[3].preset,
+            DownloadQualityPreset::Custom("18".to_string())
+        );
+
+        // Audio: tepat 3 baris terstruktur (M4A 128 kbps, M4A 48 kbps, MP3 VBR) tanpa -drc
+        assert_eq!(catalog.audios.len(), 3);
+        assert_eq!(catalog.audios[0].format_label, "M4A");
+        assert_eq!(catalog.audios[0].bitrate_label, "128 kbps");
+        assert_eq!(
+            catalog.audios[0].preset,
+            DownloadQualityPreset::Custom("140".to_string())
+        );
+        assert_eq!(catalog.audios[1].format_label, "M4A");
+        assert_eq!(catalog.audios[1].bitrate_label, "48 kbps");
+        assert_eq!(
+            catalog.audios[1].preset,
+            DownloadQualityPreset::Custom("139".to_string())
+        );
+        assert_eq!(catalog.audios[2].format_label, "MP3");
+        assert_eq!(catalog.audios[2].bitrate_label, "VBR");
+        assert_eq!(catalog.audios[2].preset, DownloadQualityPreset::AudioMp3);
+
+        // Subtitle: primary hanya id + 1 en (tidak duplikat en-orig), sisanya di extra
+        let primary_langs: Vec<&str> = catalog
+            .primary_subtitles
+            .iter()
+            .map(|s| s.lang.as_str())
+            .collect();
+        assert_eq!(primary_langs, vec!["id", "en"]);
+        assert_eq!(catalog.extra_subtitles.len(), 4);
     }
 }

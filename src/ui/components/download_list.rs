@@ -160,7 +160,11 @@ fn show_download_row_card(
                         egui::Color32::WHITE,
                     );
                 } else {
-                    let fallback_icon = if is_audio_preset(&task.request.preset) {
+                    let fallback_icon = if task.request.preset
+                        == crate::core::models::DownloadQualityPreset::SubtitleOnly
+                    {
+                        IconKind::Subtitles
+                    } else if is_audio_preset(&task.request.preset) {
                         IconKind::Music
                     } else {
                         IconKind::Film
