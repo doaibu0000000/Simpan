@@ -20,7 +20,7 @@ Sebelum mengusulkan fitur atau perbaikan, harap pahami prinsip dasar Simpan:
 
 - **Rust & Cargo** (versi stabil `1.95+`)
 - **`yt-dlp`** dan **`FFmpeg`** di `PATH` sistem
-- **Linux:** `pkg-config libssl-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev`
+- **Linux:** `pkg-config libssl-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev`
 
 ### Menjalankan Secara Lokal
 

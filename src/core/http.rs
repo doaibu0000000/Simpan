@@ -7,14 +7,23 @@
 use std::io::Read;
 use std::time::Duration;
 
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
 use crate::core::storage::settings::validate_proxy_url;
 
 /// User-Agent ringkas dan wajar untuk permintaan HTTP publik.
 const USER_AGENT: &str = "Simpan/2.0 (Rust; Desktop)";
 
-/// Membangun `ureq::Agent` dengan batas waktu, batas redirect aman, dan dukungan proxy opsional.
+/// Membangun `ureq::Agent` dengan TLS bawaan OS (Schannel/Security/OpenSSL), batas waktu,
+/// batas redirect aman, dan dukungan proxy opsional.
 pub fn build_http_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+
     let mut builder = ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_global(Some(timeout))
         .max_redirects(5)
         .user_agent(USER_AGENT);

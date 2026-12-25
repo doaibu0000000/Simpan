@@ -141,7 +141,7 @@ pipx install yt-dlp
 - **`yt-dlp`** dan **`FFmpeg`** di `PATH`
 - **Khusus Linux (pustaka sistem ringan untuk `egui` OpenGL & TLS):**
   ```bash
-  sudo apt update && sudo apt install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
+  sudo apt update && sudo apt install -y pkg-config libssl-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
   ```
 
 ### Menjalankan dari Kode Sumber
