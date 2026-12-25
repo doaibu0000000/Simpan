@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::core::engine::audio::{
     audio_options_for_preset, build_audio_extraction_args, is_audio_preset, AudioQuality,
 };
-use crate::core::engine::fast_download::FastDownloadPlan;
+use crate::core::engine::fast_download::{FastDownloadPlan, PendingHydration};
 use crate::core::engine::metadata::{append_optional_cookie_args, is_allowed_meta_cdn_video_url};
 use crate::core::engine::EngineError;
 use crate::core::models::{DownloadQualityPreset, DownloadRequest, Platform, SubtitleDownloadMode};
@@ -67,6 +67,8 @@ pub struct DownloadCommandOptions {
     pub cookies_file: Option<String>,
     /// Rencana unduhan paralel langsung murni Rust (opsional, dari URL stream hasil inspeksi).
     pub direct_plan: Option<FastDownloadPlan>,
+    /// Pegangan hidrasi URL stream latar belakang bila pengguna mengklik SIMPAN sebelum hidrasi selesai.
+    pub pending_hydration: Option<PendingHydration>,
 }
 
 impl DownloadCommandOptions {
@@ -109,6 +111,7 @@ impl From<&DownloadRequest> for DownloadCommandOptions {
             cookies_from_browser: None,
             cookies_file: None,
             direct_plan: None,
+            pending_hydration: None,
         }
     }
 }
@@ -642,6 +645,7 @@ mod tests {
             cookies_from_browser: None,
             cookies_file: None,
             direct_plan: None,
+            pending_hydration: None,
         }
     }
 

@@ -214,6 +214,51 @@ impl DownloadOptionsState {
         self.is_loading_playlist = false;
     }
 
+    /// Memperbarui `formats` & mengisi `direct_plan` secara diam-diam saat hidrasi latar belakang
+    /// selesai sementara modal kualitas sedang terbuka, tanpa mengubah pilihan pengguna.
+    pub fn hydrate_formats(
+        &mut self,
+        normalized_url: &str,
+        formats: &[crate::core::models::FormatOption],
+    ) {
+        if !self.open {
+            return;
+        }
+        let matches_open = self
+            .parsed_url
+            .as_ref()
+            .is_some_and(|p| p.normalized_url == normalized_url)
+            || self.media.as_ref().is_some_and(|m| m.url == normalized_url);
+        if !matches_open {
+            return;
+        }
+        if let Some(media) = self.media.as_mut() {
+            media.formats = formats.to_vec();
+            let refreshed = build_structured_quality_catalog(media);
+            for video in &mut self.catalog.videos {
+                if video.direct_plan.is_none() {
+                    if let Some(m) = refreshed
+                        .videos
+                        .iter()
+                        .find(|v| v.resolution_label == video.resolution_label)
+                    {
+                        video.direct_plan = m.direct_plan.clone();
+                    }
+                }
+            }
+            for audio in &mut self.catalog.audios {
+                if audio.direct_plan.is_none() {
+                    if let Some(m) = refreshed.audios.iter().find(|a| {
+                        a.format_label == audio.format_label
+                            && a.bitrate_label == audio.bitrate_label
+                    }) {
+                        audio.direct_plan = m.direct_plan.clone();
+                    }
+                }
+            }
+        }
+    }
+
     fn visible_keys(&self) -> Vec<SelectedOptionKey> {
         let mut keys = Vec::new();
         for i in 0..self.catalog.videos.len() {

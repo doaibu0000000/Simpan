@@ -24,7 +24,42 @@ pub fn build_http_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::Age
 
     let mut builder = ureq::Agent::config_builder()
         .tls_config(tls)
+        .no_delay(true)
+        .max_idle_connections(32)
+        .max_idle_connections_per_host(8)
+        .max_idle_age(Duration::from_secs(90))
         .timeout_global(Some(timeout))
+        .max_redirects(5)
+        .user_agent(USER_AGENT);
+
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(valid_proxy) = validate_proxy_url(raw_proxy) {
+            if let Ok(proxy) = ureq::Proxy::new(&valid_proxy) {
+                builder = builder.proxy(Some(proxy));
+            }
+        }
+    }
+
+    builder.build().into()
+}
+
+/// Membangun `ureq::Agent` throughput ekstrem untuk mesin unduhan paralel (16 koneksi Keep-Alive
+/// per host CDN, `TCP_NODELAY`, timeout per-read agar berkas besar tidak terputus).
+pub fn build_high_throughput_agent(proxy_url: Option<&str>) -> ureq::Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+
+    let mut builder = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .no_delay(true)
+        .max_idle_connections(64)
+        .max_idle_connections_per_host(24)
+        .max_idle_age(Duration::from_secs(90))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(25)))
         .max_redirects(5)
         .user_agent(USER_AGENT);
 

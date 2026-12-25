@@ -11,7 +11,8 @@ use tokio::sync::watch;
 use crate::core::engine::download::{
     build_download_args, build_download_args_for_direct_stream, DownloadCommandOptions,
 };
-use crate::core::engine::fast_download::{run_fast_download, FastDownloadError};
+use crate::core::engine::fast_download::{run_fast_download, FastDownloadError, HydrationState};
+use crate::core::engine::formats::resolve_fast_plan_from_formats;
 use crate::core::engine::metadata::{
     classify_ytdlp_stderr, fetch_public_threads_metadata_fallback, DEFAULT_METADATA_TIMEOUT,
 };
@@ -181,7 +182,7 @@ pub async fn run_download_with_binary_cancellable(
     binary: &Path,
     options: &DownloadCommandOptions,
     sink: &dyn DownloadEventSink,
-    cancel_token: Option<CancelToken>,
+    mut cancel_token: Option<CancelToken>,
 ) -> Result<DownloadExecutionOutcome, EngineError> {
     if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
         return Ok(cancelled_outcome(task_id, sink));
@@ -204,37 +205,87 @@ pub async fn run_download_with_binary_cancellable(
         postprocessor: None,
     });
 
-    // Jalur akselerasi ekstrem murni Rust: gunakan URL stream HTTPS hasil inspeksi
-    // untuk unduhan paralel multi-koneksi langsung tanpa re-boot yt-dlp (~0 ms latency awal).
-    let can_use_fast_engine = options.direct_plan.is_some()
-        && options.effective_subtitle_mode() == crate::core::models::SubtitleDownloadMode::None
+    // Jalur akselerasi ekstrem murni Rust: gunakan URL stream HTTPS hasil hidrasi
+    // untuk unduhan paralel 16-worker langsung tanpa re-boot yt-dlp (~15-30 ms latency awal).
+    let fast_eligible = options.effective_subtitle_mode()
+        == crate::core::models::SubtitleDownloadMode::None
         && options.playlist_items.is_none()
         && !options.allow_playlist;
 
-    if can_use_fast_engine {
-        if let Some(plan) = options.direct_plan.as_ref() {
-            match run_fast_download(
-                task_id,
-                plan,
-                &options.output_dir,
-                options.ffmpeg_location.as_deref(),
-                options.proxy_url.as_deref(),
-                options.rate_limit.as_deref(),
-                sink,
-                cancel_token.clone(),
-            )
-            .await
-            {
-                Ok(fast_outcome) => return Ok(fast_outcome),
-                Err(FastDownloadError::Cancelled) => {
+    let mut resolved_plan = if fast_eligible {
+        options.direct_plan.clone()
+    } else {
+        None
+    };
+
+    // Jika modal kualitas dibuka instan lewat jalur Rust (~90 ms) dan pengguna langsung klik SIMPAN
+    // sebelum hidrasi latar belakang selesai, tempel pada proses hidrasi yang *sudah berjalan*
+    // agar tidak mem-boot ulang yt-dlp dari nol.
+    if fast_eligible && resolved_plan.is_none() {
+        if let Some(pending) = options.pending_hydration.as_ref() {
+            let mut rx = pending.rx.clone();
+            let hydrated = match cancel_token.as_mut() {
+                Some(token) => {
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => {
+                            return Ok(cancelled_outcome(task_id, sink));
+                        }
+                        res = rx.wait_for(|state| !matches!(state, HydrationState::InFlight)) => {
+                            res.ok().map(|guard| guard.clone())
+                        }
+                    }
+                }
+                None => rx
+                    .wait_for(|state| !matches!(state, HydrationState::InFlight))
+                    .await
+                    .ok()
+                    .map(|guard| guard.clone()),
+            };
+
+            if let Some(HydrationState::Ready(formats)) = hydrated {
+                resolved_plan = resolve_fast_plan_from_formats(
+                    &pending.preset,
+                    &formats,
+                    &pending.title,
+                    &pending.media_id,
+                    pending.uploader.as_deref(),
+                    pending.audio_quality,
+                );
+            }
+        }
+    }
+
+    if let Some(mut plan) = resolved_plan {
+        if let Some(stem) = options
+            .custom_filename_stem
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            plan.filename_stem = stem.to_string();
+        }
+        match run_fast_download(
+            task_id,
+            &plan,
+            &options.output_dir,
+            options.ffmpeg_location.as_deref(),
+            options.proxy_url.as_deref(),
+            options.rate_limit.as_deref(),
+            sink,
+            cancel_token.clone(),
+        )
+        .await
+        {
+            Ok(fast_outcome) => return Ok(fast_outcome),
+            Err(FastDownloadError::Cancelled) => {
+                return Ok(cancelled_outcome(task_id, sink));
+            }
+            Err(FastDownloadError::FallbackToYtDlp(_)) => {
+                if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
                     return Ok(cancelled_outcome(task_id, sink));
                 }
-                Err(FastDownloadError::FallbackToYtDlp(_)) => {
-                    if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
-                        return Ok(cancelled_outcome(task_id, sink));
-                    }
-                    // Lanjut mulus ke jalur `yt-dlp` tanpa memunculkan error ke pengguna.
-                }
+                // Lanjut mulus ke jalur `yt-dlp` tanpa memunculkan error ke pengguna.
             }
         }
     }
@@ -601,6 +652,7 @@ mod tests {
             cookies_from_browser: None,
             cookies_file: None,
             direct_plan: None,
+            pending_hydration: None,
         }
     }
 

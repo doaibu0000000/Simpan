@@ -1,9 +1,32 @@
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{OnceLock, RwLock};
 
 use crate::core::models::DependencyStatus;
+
+static BINARY_PATH_CACHE: OnceLock<RwLock<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
+
+fn binary_path_cache() -> &'static RwLock<HashMap<String, Option<PathBuf>>> {
+    BINARY_PATH_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Mengambil path binary dari cache RAM (~0 ms) atau memindai `PATH` bila belum di-cache.
+/// Cache otomatis disegarkan setiap kali `check_all_dependencies()` dipanggil.
+pub fn cached_binary_in_path(binary_name: &str) -> Option<PathBuf> {
+    if let Ok(guard) = binary_path_cache().read() {
+        if let Some(entry) = guard.get(binary_name) {
+            return entry.clone();
+        }
+    }
+    let resolved = find_binary_in_path(binary_name);
+    if let Ok(mut guard) = binary_path_cache().write() {
+        guard.insert(binary_name.to_string(), resolved.clone());
+    }
+    resolved
+}
 
 /// Nama binary standar untuk `yt-dlp`.
 pub const YT_DLP_BINARY: &str = "yt-dlp";
@@ -17,7 +40,19 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Memeriksa seluruh dependensi eksternal utama Simpan (`yt-dlp` dan `ffmpeg`).
 pub fn check_all_dependencies() -> Vec<DependencyStatus> {
-    vec![detect_yt_dlp(), detect_ffmpeg()]
+    let yt = detect_yt_dlp();
+    let ff = detect_ffmpeg();
+    if let Ok(mut guard) = binary_path_cache().write() {
+        guard.insert(
+            YT_DLP_BINARY.to_string(),
+            yt.path.as_deref().map(PathBuf::from),
+        );
+        guard.insert(
+            FFMPEG_BINARY.to_string(),
+            ff.path.as_deref().map(PathBuf::from),
+        );
+    }
+    vec![yt, ff]
 }
 
 /// Mendeteksi keberadaan, path, dan versi `yt-dlp` di sistem.

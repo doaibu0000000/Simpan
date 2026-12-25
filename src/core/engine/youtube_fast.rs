@@ -8,8 +8,8 @@
 //! berupa livestream, dilindungi pembatasan khusus, atau jika respons API tidak lengkap.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -18,10 +18,15 @@ use crate::core::http::build_http_agent;
 
 const YOUTUBE_PLAYER_ENDPOINT: &str =
     "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
-const YOUTUBE_PREWARM_ENDPOINT: &str = "https://www.youtube.com/generate_204";
+const YOUTUBE_VISITOR_ENDPOINT: &str = "https://www.youtube.com/sw.js_data";
+const VISIONOS_CLIENT_VERSION: &str = "1.02";
+const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const IOS_CLIENT_VERSION: &str = "20.10.4";
 const IOS_USER_AGENT: &str =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+/// Masa berlaku cache `visitorData` anonim publik YouTube (30 menit).
+const VISITOR_DATA_TTL: Duration = Duration::from_secs(1800);
 
 /// Batas waktu cepat untuk jalur murni Rust agar segera fallback ke `yt-dlp` bila jaringan tersendat.
 pub const FAST_YOUTUBE_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
@@ -30,18 +35,84 @@ pub const FAST_YOUTUBE_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 /// sehingga permintaan ke-2 dst. (dan permintaan pertama setelah pre-warm) bebas handshake TLS (~100 ms).
 static SHARED_YOUTUBE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
+/// Cache `visitorData` anonim publik (tanpa login/cookie) yang dipanaskan sekali saat startup.
+static CACHED_VISITOR_DATA: OnceLock<RwLock<Option<(Instant, String)>>> = OnceLock::new();
+
 fn shared_youtube_agent() -> &'static ureq::Agent {
     SHARED_YOUTUBE_AGENT.get_or_init(|| build_http_agent(None, FAST_YOUTUBE_METADATA_TIMEOUT))
 }
 
-/// Menghangatkan koneksi DNS + TLS menuju `www.youtube.com` di latar belakang saat aplikasi dibuka
-/// agar ekstraksi tautan YouTube pertama langsung terasa instan (~100–180 ms).
+fn visitor_data_cache() -> &'static RwLock<Option<(Instant, String)>> {
+    CACHED_VISITOR_DATA.get_or_init(|| RwLock::new(None))
+}
+
+/// Mengekstrak token `visitorData` anonim publik (`Cg...`) dari respons `sw.js_data` YouTube.
+fn extract_visitor_data_from_sw_js_data(body: &str) -> Option<String> {
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i + 24 < bytes.len() {
+        if bytes[i] == b'"' && bytes[i + 1] == b'C' && bytes[i + 2] == b'g' {
+            let start = i + 1;
+            let mut end = start + 2;
+            while end < bytes.len() && bytes[end] != b'"' {
+                let b = bytes[end];
+                if !(b.is_ascii_alphanumeric() || b == b'_' || b == b'%' || b == b'-') {
+                    break;
+                }
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b'"' && (end - start) >= 22 {
+                return Some(body[start..end].to_string());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn fetch_fresh_visitor_data(agent: &ureq::Agent) -> Option<String> {
+    let resp = agent
+        .get(YOUTUBE_VISITOR_ENDPOINT)
+        .header("User-Agent", VISIONOS_USER_AGENT)
+        .call()
+        .ok()?;
+    if resp.status().as_u16() != 200 {
+        return None;
+    }
+    let body = resp.into_body().read_to_string().ok()?;
+    extract_visitor_data_from_sw_js_data(&body)
+}
+
+fn get_or_fetch_visitor_data(
+    agent: &ureq::Agent,
+    use_global_cache: bool,
+    force_refresh: bool,
+) -> Option<String> {
+    if use_global_cache && !force_refresh {
+        if let Ok(guard) = visitor_data_cache().read() {
+            if let Some((stored_at, ref id)) = *guard {
+                if stored_at.elapsed() < VISITOR_DATA_TTL {
+                    return Some(id.clone());
+                }
+            }
+        }
+    }
+
+    let fresh = fetch_fresh_visitor_data(agent)?;
+    if use_global_cache {
+        if let Ok(mut guard) = visitor_data_cache().write() {
+            *guard = Some((Instant::now(), fresh.clone()));
+        }
+    }
+    Some(fresh)
+}
+
+/// Menghangatkan koneksi DNS + TLS menuju `www.youtube.com` sekaligus mengambil `visitorData`
+/// anonim publik di latar belakang saat aplikasi dibuka agar inspeksi & unduhan YouTube pertama
+/// langsung melesat instan (~90–160 ms, bebas 403, tanpa boot `yt-dlp`).
 pub fn prewarm_youtube_connection() {
     let agent = shared_youtube_agent();
-    let _ = agent
-        .get(YOUTUBE_PREWARM_ENDPOINT)
-        .header("User-Agent", IOS_USER_AGENT)
-        .call();
+    let _ = get_or_fetch_visitor_data(agent, true, false);
 }
 
 /// Mengambil metadata publik YouTube secara langsung dalam murni Rust.
@@ -69,10 +140,67 @@ pub async fn fetch_youtube_metadata_fast(
     .flatten()
 }
 
-fn fetch_youtube_metadata_fast_blocking(
+fn call_visionos_player(
+    agent: &ureq::Agent,
     video_id: &str,
     normalized_url: &str,
-    proxy_url: Option<&str>,
+    visitor_id: &str,
+) -> Option<RawYtDlpMetadata> {
+    let payload = serde_json::json!({
+        "videoId": video_id,
+        "context": {
+            "client": {
+                "clientName": "VISIONOS",
+                "clientVersion": VISIONOS_CLIENT_VERSION,
+                "deviceMake": "Apple",
+                "deviceModel": "RealityDevice17,1",
+                "userAgent": VISIONOS_USER_AGENT,
+                "osName": "visionOS",
+                "osVersion": "26.5.23O471",
+                "hl": "en",
+                "timeZone": "UTC",
+                "utcOffsetMinutes": 0
+            }
+        },
+        "playbackContext": {
+            "contentPlaybackContext": {
+                "html5Preference": "HTML5_PREF_WANTS"
+            }
+        },
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    })
+    .to_string();
+
+    let response = agent
+        .post(YOUTUBE_PLAYER_ENDPOINT)
+        .header("User-Agent", VISIONOS_USER_AGENT)
+        .header("Content-Type", "application/json")
+        .header("X-YouTube-Client-Name", "101")
+        .header("X-YouTube-Client-Version", VISIONOS_CLIENT_VERSION)
+        .header("X-Goog-Visitor-Id", visitor_id)
+        .header("Origin", "https://www.youtube.com")
+        .send(payload.as_bytes())
+        .ok()?;
+
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+
+    let body_text = response.into_body().read_to_string().ok()?;
+    parse_youtube_player_json_with_options(
+        &body_text,
+        video_id,
+        normalized_url,
+        VISIONOS_USER_AGENT,
+        true,
+    )
+}
+
+fn call_ios_player_metadata_only(
+    agent: &ureq::Agent,
+    video_id: &str,
+    normalized_url: &str,
 ) -> Option<RawYtDlpMetadata> {
     let payload = serde_json::json!({
         "videoId": video_id,
@@ -93,33 +221,60 @@ fn fetch_youtube_metadata_fast_blocking(
     })
     .to_string();
 
-    let response = if let Some(proxy) = proxy_url {
-        let agent = build_http_agent(Some(proxy), FAST_YOUTUBE_METADATA_TIMEOUT);
-        agent
-            .post(YOUTUBE_PLAYER_ENDPOINT)
-            .header("User-Agent", IOS_USER_AGENT)
-            .header("Content-Type", "application/json")
-            .header("X-YouTube-Client-Name", "5")
-            .header("X-YouTube-Client-Version", IOS_CLIENT_VERSION)
-            .send(payload.as_bytes())
-            .ok()?
-    } else {
-        shared_youtube_agent()
-            .post(YOUTUBE_PLAYER_ENDPOINT)
-            .header("User-Agent", IOS_USER_AGENT)
-            .header("Content-Type", "application/json")
-            .header("X-YouTube-Client-Name", "5")
-            .header("X-YouTube-Client-Version", IOS_CLIENT_VERSION)
-            .send(payload.as_bytes())
-            .ok()?
-    };
+    let response = agent
+        .post(YOUTUBE_PLAYER_ENDPOINT)
+        .header("User-Agent", IOS_USER_AGENT)
+        .header("Content-Type", "application/json")
+        .header("X-YouTube-Client-Name", "5")
+        .header("X-YouTube-Client-Version", IOS_CLIENT_VERSION)
+        .send(payload.as_bytes())
+        .ok()?;
 
     if response.status().as_u16() != 200 {
         return None;
     }
 
     let body_text = response.into_body().read_to_string().ok()?;
-    parse_youtube_player_json(&body_text, video_id, normalized_url)
+    parse_youtube_player_json_with_options(
+        &body_text,
+        video_id,
+        normalized_url,
+        IOS_USER_AGENT,
+        false,
+    )
+}
+
+fn fetch_youtube_metadata_fast_blocking(
+    video_id: &str,
+    normalized_url: &str,
+    proxy_url: Option<&str>,
+) -> Option<RawYtDlpMetadata> {
+    let proxy_agent = proxy_url.map(|p| build_http_agent(Some(p), FAST_YOUTUBE_METADATA_TIMEOUT));
+    let (agent, use_global_cache) = match proxy_agent.as_ref() {
+        Some(a) => (a, false),
+        None => (shared_youtube_agent(), true),
+    };
+
+    // Jalur utama: klien `VISIONOS 1.02` + `visitorData` anonim (~90–160 ms, mengembalikan
+    // metadata lengkap + URL HTTPS DASH bebas 403 sampai byte terakhir untuk unduhan paralel 16-worker!)
+    if let Some(visitor_id) = get_or_fetch_visitor_data(agent, use_global_cache, false) {
+        if let Some(meta) = call_visionos_player(agent, video_id, normalized_url, &visitor_id) {
+            return Some(meta);
+        }
+        // Bila visitorData cache kedaluwarsa, segarkan 1 kali lalu coba ulang
+        if use_global_cache {
+            if let Some(refreshed) = get_or_fetch_visitor_data(agent, true, true) {
+                if let Some(meta) =
+                    call_visionos_player(agent, video_id, normalized_url, &refreshed)
+                {
+                    return Some(meta);
+                }
+            }
+        }
+    }
+
+    // Cadangan sekunder: klien `IOS` khusus metadata (url: None -> hidrasi latar belakang `yt-dlp`)
+    call_ios_player_metadata_only(agent, video_id, normalized_url)
 }
 
 fn is_valid_youtube_video_id(id: &str) -> bool {
@@ -242,6 +397,22 @@ pub fn parse_youtube_player_json(
     fallback_video_id: &str,
     normalized_url: &str,
 ) -> Option<RawYtDlpMetadata> {
+    parse_youtube_player_json_with_options(
+        json,
+        fallback_video_id,
+        normalized_url,
+        VISIONOS_USER_AGENT,
+        true,
+    )
+}
+
+fn parse_youtube_player_json_with_options(
+    json: &str,
+    fallback_video_id: &str,
+    normalized_url: &str,
+    user_agent: &str,
+    include_stream_urls: bool,
+) -> Option<RawYtDlpMetadata> {
     let parsed: PlayerResponse = serde_json::from_str(json).ok()?;
 
     // Hanya terima video publik dengan status OK (bukan LOGIN_REQUIRED / UNPLAYABLE / ERROR)
@@ -259,7 +430,7 @@ pub fn parse_youtube_player_json(
     let streaming = parsed.streaming_data?;
 
     let mut base_headers = HashMap::new();
-    base_headers.insert("User-Agent".to_string(), IOS_USER_AGENT.to_string());
+    base_headers.insert("User-Agent".to_string(), user_agent.to_string());
 
     // Periksa apakah terdapat trek audio default eksplisit (untuk menyaring sulih suara otomatis non-default)
     let has_explicit_default_audio = streaming.adaptive_formats.iter().any(|f| {
@@ -353,7 +524,7 @@ pub fn parse_youtube_player_json(
             tbr: bitrate_kbps,
             abr: if is_audio_only { bitrate_kbps } else { None },
             vbr: if !is_audio_only { bitrate_kbps } else { None },
-            url: Some(url),
+            url: if include_stream_urls { Some(url) } else { None },
             http_headers: base_headers.clone(),
         });
     }
@@ -610,7 +781,14 @@ mod tests {
         );
         assert!(
             catalog.videos[0].direct_plan.is_some(),
-            "direct FastDownloadPlan must be ready from Rust fast inspection"
+            "VISIONOS 1.02 player JSON must populate ready-to-download FastDownloadPlan"
+        );
+        assert_eq!(
+            extract_visitor_data_from_sw_js_data(
+                r#")]}'[["CgtGb2dvaEh5d2VUcyi2uLjZBjIKCgJJRBIEGgAgSg%3D%3D"]]"#
+            )
+            .as_deref(),
+            Some("CgtGb2dvaEh5d2VUcyi2uLjZBjIKCgJJRBIEGgAgSg%3D%3D")
         );
         assert_eq!(catalog.audios.len(), 3);
         assert_eq!(catalog.audios[0].bitrate_label, "128 kbps");

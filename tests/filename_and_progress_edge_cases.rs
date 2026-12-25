@@ -65,6 +65,7 @@ fn base_options(url: &str) -> DownloadCommandOptions {
         cookies_from_browser: None,
         cookies_file: None,
         direct_plan: None,
+        pending_hydration: None,
     }
 }
 

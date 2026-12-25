@@ -9,7 +9,10 @@ use egui::{Context, Frame, Key, Margin, Modifiers, Panel};
 
 use crate::core::diagnostics::build_diagnostics_report;
 use crate::core::engine::carousel::CarouselMediaItem;
-use crate::core::engine::fast_download::FastDownloadMode;
+use crate::core::engine::fast_download::{
+    prewarm_cdn_connections, FastDownloadMode, HydrationState, PendingHydration,
+};
+use crate::core::engine::formats::resolve_fast_plan_from_formats;
 use crate::core::engine::playlist::PlaylistEntry;
 use crate::core::engine::runner::{DownloadEventSink, DownloadStatusEvent};
 use crate::core::engine::updater::{
@@ -19,15 +22,16 @@ use crate::core::engine::updater::{
 use crate::core::engine::youtube_fast::prewarm_youtube_connection;
 use crate::core::filesystem::default_os_download_dir;
 use crate::core::models::{
-    DownloadProgress, DownloadQualityPreset, DownloadStatus, DownloadTask, MediaKind, Platform,
+    DownloadProgress, DownloadQualityPreset, DownloadStatus, DownloadTask, FormatOption, MediaKind,
+    Platform,
 };
 use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
 use crate::core::queue::{DownloadQueueManager, QueueEventSink, QueueSnapshot};
 use crate::core::service::{
     build_batch_item_payloads, check_dependencies_report, fetch_media_info, fetch_playlist_info,
-    open_downloaded_file, prepare_enqueue_spec_with_settings, record_completed_task_history,
-    reveal_in_folder, validate_download_dir, DependencyHealthReport, EnqueueBatchPayload,
-    FetchMediaInfoResponse, FetchPlaylistInfoResponse, StartDownloadPayload,
+    hydrate_media_formats_with_ytdlp, open_downloaded_file, prepare_enqueue_spec_with_settings,
+    record_completed_task_history, reveal_in_folder, validate_download_dir, DependencyHealthReport,
+    EnqueueBatchPayload, FetchMediaInfoResponse, FetchPlaylistInfoResponse, StartDownloadPayload,
 };
 use crate::core::storage::history::{HistoryFilter, HistoryStore};
 use crate::core::storage::settings::{AppSettings, SettingsStore};
@@ -74,6 +78,10 @@ enum AppEvent {
     MediaPrefetched {
         normalized_url: String,
         response: FetchMediaInfoResponse,
+    },
+    StreamUrlsHydrated {
+        normalized_url: String,
+        formats: Vec<FormatOption>,
     },
     PlaylistInspected {
         response: FetchPlaylistInfoResponse,
@@ -170,6 +178,8 @@ pub struct SimpanApp {
     prefetch_in_flight: HashSet<String>,
     pending_inspect_url: Option<String>,
     prefetch_debounce_candidate: Option<(String, Instant)>,
+    // Saluran hidrasi latar belakang URL stream (cadangan otomatis bila jalur cepat tanpa URL)
+    hydration_channels: HashMap<String, tokio::sync::watch::Receiver<HydrationState>>,
 
     // State modal & toast
     download_options: DownloadOptionsState,
@@ -186,7 +196,7 @@ impl SimpanApp {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(4)
-            .max_blocking_threads(32)
+            .max_blocking_threads(64)
             .thread_name("simpan-worker")
             .build()
             .expect("gagal membuat runtime Tokio untuk Simpan");
@@ -237,6 +247,7 @@ impl SimpanApp {
             prefetch_in_flight: HashSet::new(),
             pending_inspect_url: None,
             prefetch_debounce_candidate: None,
+            hydration_channels: HashMap::new(),
             download_options: DownloadOptionsState::default(),
             history_modal: HistoryModalState::default(),
             batch_modal: BatchModalState::default(),
@@ -352,9 +363,113 @@ impl SimpanApp {
         });
     }
 
+    fn media_has_direct_urls(media: &crate::core::models::MediaInfo) -> bool {
+        media
+            .formats
+            .iter()
+            .any(|f| f.is_direct_http && f.stream_url.is_some())
+    }
+
+    fn prewarm_formats_cdn(&self, formats: &[FormatOption]) {
+        if let Some(fmt) = formats
+            .iter()
+            .find(|f| !f.is_audio_only && f.is_direct_http && f.stream_url.is_some())
+            .or_else(|| {
+                formats
+                    .iter()
+                    .find(|f| f.is_direct_http && f.stream_url.is_some())
+            })
+        {
+            if let Some(url) = fmt.stream_url.clone() {
+                let headers: Vec<(String, String)> = fmt
+                    .http_headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let proxy = self.settings.proxy_url.clone();
+                self.runtime.spawn_blocking(move || {
+                    prewarm_cdn_connections(&url, &headers, proxy.as_deref());
+                });
+            }
+        }
+    }
+
+    fn prewarm_media_cdn(&self, media: &crate::core::models::MediaInfo) {
+        self.prewarm_formats_cdn(&media.formats);
+    }
+
+    fn start_background_hydration_if_needed(
+        &mut self,
+        normalized_url: &str,
+        media: &crate::core::models::MediaInfo,
+    ) {
+        if Self::media_has_direct_urls(media) {
+            return;
+        }
+        if let Some(existing) = self.hydration_channels.get(normalized_url) {
+            if !matches!(*existing.borrow(), HydrationState::Failed) {
+                return;
+            }
+        }
+        let (tx_watch, rx_watch) = tokio::sync::watch::channel(HydrationState::InFlight);
+        self.hydration_channels
+            .insert(normalized_url.to_string(), rx_watch);
+
+        let url = normalized_url.to_string();
+        let settings = self.settings.clone();
+        let ui_tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let proxy = settings.proxy_url.clone();
+
+        self.runtime.spawn(async move {
+            match hydrate_media_formats_with_ytdlp(&url, &settings).await {
+                Some(formats) => {
+                    // Panaskan 4 soket Keep-Alive CDN segera setelah URL stream tiba
+                    if let Some(fmt) = formats
+                        .iter()
+                        .find(|f| !f.is_audio_only && f.is_direct_http && f.stream_url.is_some())
+                        .or_else(|| {
+                            formats
+                                .iter()
+                                .find(|f| f.is_direct_http && f.stream_url.is_some())
+                        })
+                    {
+                        if let Some(u) = fmt.stream_url.clone() {
+                            let h: Vec<(String, String)> = fmt
+                                .http_headers
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            let p = proxy.clone();
+                            tokio::task::spawn_blocking(move || {
+                                prewarm_cdn_connections(&u, &h, p.as_deref());
+                            });
+                        }
+                    }
+                    let _ = tx_watch.send(HydrationState::Ready(formats.clone()));
+                    let _ = ui_tx.send(AppEvent::StreamUrlsHydrated {
+                        normalized_url: url,
+                        formats,
+                    });
+                    ctx.request_repaint();
+                }
+                None => {
+                    let _ = tx_watch.send(HydrationState::Failed);
+                }
+            }
+        });
+    }
+
     fn open_media_response(&mut self, resp: FetchMediaInfoResponse) {
         if resp.ok {
             if let Some(media) = resp.media {
+                let norm_url = resp
+                    .parsed_url
+                    .as_ref()
+                    .map(|p| p.normalized_url.clone())
+                    .unwrap_or_else(|| media.url.clone());
+                self.prewarm_media_cdn(&media);
+                self.start_background_hydration_if_needed(&norm_url, &media);
                 self.download_options.open_media(
                     media,
                     resp.presets,
@@ -494,11 +609,51 @@ impl SimpanApp {
             }
         };
 
+        let norm_url = self
+            .download_options
+            .parsed_url
+            .as_ref()
+            .map(|p| p.normalized_url.clone())
+            .unwrap_or_else(|| media.url.clone());
+
         self.download_options.close();
         self.url_text.clear();
         self.url_error = None;
 
         let mut direct_plan = choice.direct_plan;
+        let mut pending_hydration = None;
+
+        if direct_plan.is_none()
+            && choice.subtitle_mode == crate::core::models::SubtitleDownloadMode::None
+        {
+            if let Some(rx) = self.hydration_channels.get(&norm_url) {
+                let state = rx.borrow().clone();
+                match state {
+                    HydrationState::Ready(formats) => {
+                        direct_plan = resolve_fast_plan_from_formats(
+                            &choice.preset,
+                            &formats,
+                            &media.title,
+                            &media.id,
+                            media.uploader.as_deref(),
+                            self.settings.default_audio_quality,
+                        );
+                    }
+                    HydrationState::InFlight => {
+                        pending_hydration = Some(PendingHydration {
+                            rx: rx.clone(),
+                            preset: choice.preset.clone(),
+                            title: media.title.clone(),
+                            media_id: media.id.clone(),
+                            uploader: media.uploader.clone(),
+                            audio_quality: self.settings.default_audio_quality,
+                        });
+                    }
+                    HydrationState::Failed => {}
+                }
+            }
+        }
+
         if let Some(plan) = direct_plan.as_mut() {
             if let FastDownloadMode::AudioTranscode { quality_arg, .. } = &mut plan.mode {
                 *quality_arg = self
@@ -527,6 +682,7 @@ impl SimpanApp {
             embed_thumbnail: Some(self.settings.embed_thumbnail),
             playlist_items: None,
             direct_plan,
+            pending_hydration,
         };
 
         let _enter = self.runtime.enter();
@@ -599,6 +755,7 @@ impl SimpanApp {
             embed_thumbnail: Some(self.settings.embed_thumbnail),
             playlist_items: Some(playlist_items),
             direct_plan: None,
+            pending_hydration: None,
         };
 
         let _enter = self.runtime.enter();
@@ -662,6 +819,7 @@ impl SimpanApp {
                 embed_thumbnail: Some(self.settings.embed_thumbnail),
                 playlist_items: None,
                 direct_plan: None,
+                pending_hydration: None,
             };
             match prepare_enqueue_spec_with_settings(&payload, Some(&self.settings))
                 .and_then(|spec| self.queue.enqueue(spec, sink.clone()))
@@ -763,6 +921,7 @@ impl SimpanApp {
                 }
                 self.settings = saved;
                 self.prefetch_cache.clear();
+                self.hydration_channels.clear();
                 self.settings_modal.close();
                 self.toasts
                     .push(ToastTone::Success, "Pengaturan disimpan", None, None);
@@ -788,6 +947,7 @@ impl SimpanApp {
                 self.download_dir = default_os_download_dir().to_string_lossy().into_owned();
                 self.settings = defaults.clone();
                 self.prefetch_cache.clear();
+                self.hydration_channels.clear();
                 self.settings_modal.open_with(&defaults, false);
                 self.toasts.push(
                     ToastTone::Info,
@@ -929,18 +1089,18 @@ impl SimpanApp {
                 } => {
                     self.prefetch_in_flight.remove(&normalized_url);
                     if response.ok {
-                        // Hangatkan cache thumbnail di GPU sejak dini agar modal langsung tajam!
-                        if let Some(thumb) = response
-                            .media
-                            .as_ref()
-                            .and_then(|m| m.thumbnail_url.as_deref())
-                        {
-                            let _ = self.thumbnails.get_or_request(
-                                thumb,
-                                self.settings.proxy_url.as_deref(),
-                                self.runtime.handle(),
-                                &self.ctx,
-                            );
+                        // Hangatkan cache thumbnail di GPU + 4 soket CDN sejak dini!
+                        if let Some(media) = response.media.as_ref() {
+                            if let Some(thumb) = media.thumbnail_url.as_deref() {
+                                let _ = self.thumbnails.get_or_request(
+                                    thumb,
+                                    self.settings.proxy_url.as_deref(),
+                                    self.runtime.handle(),
+                                    &self.ctx,
+                                );
+                            }
+                            self.prewarm_media_cdn(media);
+                            self.start_background_hydration_if_needed(&normalized_url, media);
                         }
                         self.insert_cached_media(normalized_url.clone(), response.clone());
                     }
@@ -950,6 +1110,19 @@ impl SimpanApp {
                         self.is_inspecting = false;
                         self.open_media_response(response);
                     }
+                }
+                AppEvent::StreamUrlsHydrated {
+                    normalized_url,
+                    formats,
+                } => {
+                    self.prewarm_formats_cdn(&formats);
+                    if let Some((_, resp)) = self.prefetch_cache.get_mut(&normalized_url) {
+                        if let Some(media) = resp.media.as_mut() {
+                            media.formats = formats.clone();
+                        }
+                    }
+                    self.download_options
+                        .hydrate_formats(&normalized_url, &formats);
                 }
                 AppEvent::PlaylistInspected {
                     response,

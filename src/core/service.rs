@@ -7,7 +7,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::core::dependencies::{
-    check_all_dependencies, find_binary_in_path, FFMPEG_BINARY, YT_DLP_BINARY,
+    cached_binary_in_path, check_all_dependencies, find_binary_in_path, FFMPEG_BINARY,
+    YT_DLP_BINARY,
 };
 use crate::core::engine::audio::{ensure_ffmpeg_for_audio, is_audio_preset, AudioQuality};
 use crate::core::engine::carousel::{
@@ -15,7 +16,7 @@ use crate::core::engine::carousel::{
     CarouselMediaItem,
 };
 use crate::core::engine::download::DownloadCommandOptions;
-use crate::core::engine::fast_download::FastDownloadPlan;
+use crate::core::engine::fast_download::{FastDownloadPlan, PendingHydration};
 use crate::core::engine::formats::{
     build_quality_presets_for_platform, normalize_media_info, QualityPresetOption,
 };
@@ -34,8 +35,8 @@ use crate::core::filesystem::{
     resolve_reveal_target, resolve_unique_filename_stem, RevealTarget,
 };
 use crate::core::models::{
-    DependencyStatus, DownloadQualityPreset, DownloadRequest, DownloadTask, MediaInfo, MediaKind,
-    Platform, SubtitleDownloadMode,
+    DependencyStatus, DownloadQualityPreset, DownloadRequest, DownloadTask, FormatOption,
+    MediaInfo, MediaKind, Platform, SubtitleDownloadMode,
 };
 use crate::core::platform::{
     detect_platform_url, parse_batch_urls, parse_supported_url, ParsedPlatformUrl,
@@ -280,6 +281,32 @@ pub async fn fetch_media_info(url: &str, settings: &AppSettings) -> FetchMediaIn
     .await
 }
 
+/// Menghidrasi daftar `FormatOption` lengkap dengan URL stream bertanda tangan penuh
+/// melalui `yt-dlp` di latar belakang (dipakai sebagai jaring pengaman otomatis bila jalur
+/// kilat YouTube mengembalikan metadata tanpa URL stream).
+pub async fn hydrate_media_formats_with_ytdlp(
+    url: &str,
+    settings: &AppSettings,
+) -> Option<Vec<FormatOption>> {
+    let binary = cached_binary_in_path(YT_DLP_BINARY)
+        .or_else(|| find_binary_in_path(YT_DLP_BINARY))
+        .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+    let resp = fetch_media_info_with_binary_full_options(
+        &binary,
+        url,
+        settings.proxy_url.as_deref(),
+        settings.cookies_from_browser.as_deref(),
+        settings.cookies_file.as_deref(),
+        DEFAULT_METADATA_TIMEOUT,
+    )
+    .await;
+    if resp.ok {
+        resp.media.map(|m| m.formats)
+    } else {
+        None
+    }
+}
+
 /// Alur lengkap inspeksi playlist YouTube dengan binary `yt-dlp` tertentu.
 pub async fn fetch_playlist_info_with_binary_full_options(
     binary: &Path,
@@ -388,6 +415,8 @@ pub struct StartDownloadPayload {
     pub playlist_items: Option<String>,
     #[serde(skip)]
     pub direct_plan: Option<FastDownloadPlan>,
+    #[serde(skip)]
+    pub pending_hydration: Option<PendingHydration>,
 }
 
 /// Payload untuk memasukkan beberapa tautan sekaligus ke antrean.
@@ -476,6 +505,7 @@ pub fn build_options_from_payload(
         cookies_from_browser: None,
         cookies_file: None,
         direct_plan: payload.direct_plan.clone(),
+        pending_hydration: payload.pending_hydration.clone(),
     }
 }
 
@@ -515,7 +545,7 @@ pub fn prepare_enqueue_spec_with_settings(
     payload: &StartDownloadPayload,
     settings: Option<&AppSettings>,
 ) -> Result<EnqueueTaskSpec, EngineError> {
-    let ffmpeg_location = find_binary_in_path(FFMPEG_BINARY);
+    let ffmpeg_location = cached_binary_in_path(FFMPEG_BINARY);
     if is_audio_preset(&payload.preset) {
         ensure_ffmpeg_for_audio(ffmpeg_location.is_some())?;
     }
@@ -607,6 +637,7 @@ pub fn build_batch_item_payloads(
                 embed_thumbnail: payload.embed_thumbnail,
                 playlist_items: None,
                 direct_plan: None,
+                pending_hydration: None,
             };
             (item.line_number, single)
         })
@@ -750,6 +781,7 @@ mod tests {
             embed_thumbnail: Some(false),
             playlist_items: None,
             direct_plan: None,
+            pending_hydration: None,
         };
 
         let settings = AppSettings {

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::engine::audio::AudioQuality;
 use crate::core::engine::fast_download::{DirectStreamSource, FastDownloadMode, FastDownloadPlan};
 use crate::core::engine::metadata::{RawYtDlpFormat, RawYtDlpMetadata, RawYtDlpSubtitleTrack};
 use crate::core::models::{
@@ -525,6 +526,157 @@ fn to_direct_source(fmt: &FormatOption) -> Option<DirectStreamSource> {
         filesize_bytes: fmt.filesize_bytes,
         extension: fmt.extension.clone(),
     })
+}
+
+/// Menyusun `FastDownloadPlan` dari daftar `FormatOption` yang telah di-hidrasi oleh `yt-dlp`
+/// berdasarkan `DownloadQualityPreset` pilihan pengguna.
+pub fn resolve_fast_plan_from_formats(
+    preset: &DownloadQualityPreset,
+    formats: &[FormatOption],
+    title: &str,
+    media_id: &str,
+    uploader: Option<&str>,
+    audio_quality: AudioQuality,
+) -> Option<FastDownloadPlan> {
+    if formats.is_empty() {
+        return None;
+    }
+
+    let filename_stem = if media_id.is_empty() || media_id == "unknown" {
+        title.to_string()
+    } else {
+        format!("{title} [{media_id}]")
+    };
+
+    let videos: Vec<&FormatOption> = formats.iter().filter(|f| !f.is_audio_only).collect();
+    let audios: Vec<&FormatOption> = formats.iter().filter(|f| f.is_audio_only).collect();
+    let best_m4a = pick_best_audio(&audios, Some("m4a"));
+    let best_audio = best_m4a.or_else(|| pick_best_audio(&audios, None));
+    let quality_arg = audio_quality.ytdlp_arg().to_ascii_lowercase();
+
+    match preset {
+        DownloadQualityPreset::AudioMp3 => {
+            let audio = best_audio.and_then(to_direct_source)?;
+            Some(FastDownloadPlan {
+                mode: FastDownloadMode::AudioTranscode {
+                    audio,
+                    output_ext: "mp3".to_string(),
+                    quality_arg,
+                    title: Some(title.to_string()),
+                    artist: uploader.map(ToString::to_string),
+                },
+                filename_stem,
+            })
+        }
+        DownloadQualityPreset::AudioM4a => {
+            if let Some(m4a_fmt) = best_m4a {
+                if let Some(stream) = to_direct_source(m4a_fmt) {
+                    return Some(FastDownloadPlan {
+                        mode: FastDownloadMode::SingleStream {
+                            stream,
+                            output_ext: "m4a".to_string(),
+                        },
+                        filename_stem,
+                    });
+                }
+            }
+            let audio = best_audio.and_then(to_direct_source)?;
+            Some(FastDownloadPlan {
+                mode: FastDownloadMode::AudioTranscode {
+                    audio,
+                    output_ext: "m4a".to_string(),
+                    quality_arg,
+                    title: Some(title.to_string()),
+                    artist: uploader.map(ToString::to_string),
+                },
+                filename_stem,
+            })
+        }
+        DownloadQualityPreset::SubtitleOnly => None,
+        DownloadQualityPreset::Custom(spec) => {
+            // Format selector berbentuk `137+140/137+ba/137` atau ID tunggal `18` / `140`
+            let first_branch = spec.split('/').next().unwrap_or(spec).trim();
+            if let Some((v_id, a_id)) = first_branch.split_once('+') {
+                let v_fmt = formats.iter().find(|f| f.format_id == v_id)?;
+                let a_fmt = formats
+                    .iter()
+                    .find(|f| f.format_id == a_id)
+                    .or(best_m4a)
+                    .or(best_audio)?;
+                let video = to_direct_source(v_fmt)?;
+                let audio = to_direct_source(a_fmt)?;
+                Some(FastDownloadPlan {
+                    mode: FastDownloadMode::DualStreamRemux {
+                        video,
+                        audio,
+                        output_ext: "mp4".to_string(),
+                    },
+                    filename_stem,
+                })
+            } else {
+                let single_fmt = formats.iter().find(|f| f.format_id == first_branch)?;
+                let stream = to_direct_source(single_fmt)?;
+                let out_ext = if single_fmt.is_audio_only {
+                    single_fmt.extension.to_ascii_lowercase()
+                } else if single_fmt.extension.eq_ignore_ascii_case("gif") {
+                    "gif".to_string()
+                } else {
+                    "mp4".to_string()
+                };
+                if !single_fmt.is_audio_only && !single_fmt.has_audio {
+                    if let Some(a_src) = best_m4a.or(best_audio).and_then(to_direct_source) {
+                        return Some(FastDownloadPlan {
+                            mode: FastDownloadMode::DualStreamRemux {
+                                video: stream,
+                                audio: a_src,
+                                output_ext: "mp4".to_string(),
+                            },
+                            filename_stem,
+                        });
+                    }
+                }
+                Some(FastDownloadPlan {
+                    mode: FastDownloadMode::SingleStream {
+                        stream,
+                        output_ext: out_ext,
+                    },
+                    filename_stem,
+                })
+            }
+        }
+        DownloadQualityPreset::Best
+        | DownloadQualityPreset::P1080
+        | DownloadQualityPreset::P720
+        | DownloadQualityPreset::P480 => {
+            let v_fmt = match preset {
+                DownloadQualityPreset::Best => pick_preferred_video(&videos),
+                DownloadQualityPreset::P1080 => pick_video_in_range(&videos, 900, 1150),
+                DownloadQualityPreset::P720 => pick_video_in_range(&videos, 650, 899),
+                DownloadQualityPreset::P480 => pick_video_in_range(&videos, 400, 649),
+                _ => None,
+            }?;
+            let v_src = to_direct_source(v_fmt)?;
+            if v_fmt.has_audio || best_audio.is_none() {
+                Some(FastDownloadPlan {
+                    mode: FastDownloadMode::SingleStream {
+                        stream: v_src,
+                        output_ext: v_fmt.extension.to_ascii_lowercase(),
+                    },
+                    filename_stem,
+                })
+            } else {
+                let a_src = best_m4a.or(best_audio).and_then(to_direct_source)?;
+                Some(FastDownloadPlan {
+                    mode: FastDownloadMode::DualStreamRemux {
+                        video: v_src,
+                        audio: a_src,
+                        output_ext: "mp4".to_string(),
+                    },
+                    filename_stem,
+                })
+            }
+        }
+    }
 }
 
 fn effective_option_height(option: &FormatOption) -> Option<u32> {
