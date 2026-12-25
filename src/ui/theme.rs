@@ -265,7 +265,8 @@ pub fn card_frame(p: &SimpanPalette) -> Frame {
         .inner_margin(Margin::symmetric(12, 10))
 }
 
-/// Frame pil status ringkas di bawah toolbar.
+/// Frame pil status ringkas di bawah toolbar (kapsul tepat 30 px persis `MainPage.xbf` Video+Downloader:
+/// `BorderThickness=1`, `Padding=12,6,12,6`, `CornerRadius=14`).
 pub fn pill_frame(p: &SimpanPalette, is_warning: bool) -> Frame {
     let border = if is_warning {
         Color32::from_rgba_unmultiplied(p.warning.r(), p.warning.g(), p.warning.b(), 120)
@@ -275,8 +276,8 @@ pub fn pill_frame(p: &SimpanPalette, is_warning: bool) -> Frame {
     Frame::NONE
         .fill(p.surface)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(20))
-        .inner_margin(Margin::symmetric(12, 5))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(12, 6))
 }
 
 /// Frame modal melayang dengan bayangan halus dan padding rapi.

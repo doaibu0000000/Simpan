@@ -1394,11 +1394,13 @@ impl eframe::App for SimpanApp {
             .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
                 left: 16,
                 right: 16,
-                top: 14,
+                top: 16,
                 bottom: 6,
             }))
             .show_separator_line(false)
             .show(ui, |ui| {
+                // Jarak vertikal toolbar -> pil status tepat 8 px (MainPage.xbf Margin.Bottom=8)
+                ui.spacing_mut().item_spacing.y = 7.0;
                 let prev_url = self.url_text.clone();
                 toolbar_action = show_toolbar(
                     ui,
@@ -1419,8 +1421,6 @@ impl eframe::App for SimpanApp {
                 if self.url_text != prev_url && self.url_error.is_some() {
                     self.url_error = None;
                 }
-
-                ui.add_space(8.0);
 
                 let live_detected = {
                     let trimmed = self.url_text.trim();

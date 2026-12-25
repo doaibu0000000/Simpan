@@ -588,7 +588,7 @@ pub fn primary_action_button(
             palette.accent
         };
 
-        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
 
         let start_x = rect.center().x - content_w * 0.5;
         let icon_rect =

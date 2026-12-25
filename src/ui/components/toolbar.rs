@@ -56,7 +56,8 @@ pub fn show_toolbar(
     let mut action = ToolbarAction::None;
 
     let card_resp = card_frame(palette)
-        .inner_margin(Margin::symmetric(10, 9))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(8, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -65,7 +66,7 @@ pub fn show_toolbar(
                 // Hitung lebar kotak input agar kartu toolbar sejajar presisi dengan bilah bawah
                 let right_controls_width = 118.0 + 8.0 + 5.0 + 8.0 + 4.0 * 36.0 + 3.0 * 3.0 + 16.0;
                 let outer_input_w = (ui.available_width() - right_controls_width).max(160.0);
-                let inner_input_w = (outer_input_w - 20.0).max(120.0);
+                let inner_input_w = (outer_input_w - 24.0).max(120.0);
 
                 let input_border = if props.url_error.is_some() {
                     palette.danger
@@ -76,10 +77,10 @@ pub fn show_toolbar(
                 Frame::NONE
                     .fill(palette.surface_subtle)
                     .stroke(Stroke::new(1.0, input_border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(10, 0))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(12, 0))
                     .show(ui, |ui| {
-                        ui.set_height(36.0);
+                        ui.set_height(34.0);
                         ui.set_width(inner_input_w);
                         ui.horizontal_centered(|ui| {
                             let clear_w = if props.url_text.is_empty() { 0.0 } else { 28.0 };
@@ -91,7 +92,7 @@ pub fn show_toolbar(
                                 )
                                 .frame(Frame::NONE)
                                 .align(egui::Align2::LEFT_CENTER)
-                                .min_size(vec2(text_edit_w, 34.0))
+                                .min_size(vec2(text_edit_w, 32.0))
                                 .desired_width(text_edit_w);
                             let resp = ui.add(edit);
 
@@ -159,8 +160,8 @@ pub fn show_toolbar(
                     action = ToolbarAction::InspectUrl;
                 }
 
-                // Garis pemisah vertikal tipis
-                let (sep_rect, _) = ui.allocate_exact_size(vec2(5.0, 22.0), egui::Sense::hover());
+                // Garis pemisah vertikal tipis (Height=24 persis MainPage.xbf)
+                let (sep_rect, _) = ui.allocate_exact_size(vec2(5.0, 24.0), egui::Sense::hover());
                 ui.painter().line_segment(
                     [
                         egui::pos2(sep_rect.center().x, sep_rect.top()),

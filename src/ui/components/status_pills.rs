@@ -1,4 +1,5 @@
-//! Baris pil status ringkas di bawah toolbar utama:
+//! Baris pil status ringkas di bawah toolbar utama (tinggi kapsul presisi 30 px
+//! persis `MainPage.xbf` Video+Downloader: `Padding=12,6,12,6`, `CornerRadius=14`):
 //! deteksi platform live, info 7 platform, batas kecepatan, peringatan dependensi, dan clipboard.
 
 use egui::{vec2, RichText, Ui};
@@ -41,6 +42,25 @@ pub struct StatusPillsProps<'a> {
     pub clipboard_suggestion: Option<&'a ParsedPlatformUrl>,
 }
 
+/// Merender kapsul pil presisi 30 px (`16 px` baris 12pt rata tengah + `6+6 px` padding + `1+1 px` border)
+/// persis `MainPage.xbf` Video+Downloader, tanpa terpengaruh tinggi minimum global `interact_size.y`.
+fn show_capsule_pill(
+    ui: &mut Ui,
+    palette: &SimpanPalette,
+    is_warning: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    pill_frame(palette, is_warning).show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 16.0;
+        ui.set_min_height(16.0);
+        ui.set_max_height(16.0);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            add_contents(ui);
+        });
+    });
+}
+
 /// Merender baris pil status ringkas.
 pub fn show_status_pills(
     ui: &mut Ui,
@@ -51,207 +71,190 @@ pub fn show_status_pills(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        ui.spacing_mut().interact_size.y = 30.0;
 
         // 1. Pil deteksi tautan live ATAU pil default "Gratis & lokal: 7 platform"
         if let Some(parsed) = props.live_detected {
-            pill_frame(palette, false).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (dot_rect, _) =
-                        ui.allocate_exact_size(vec2(8.0, 14.0), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        dot_rect.center(),
-                        4.0,
-                        palette.platform_color(parsed.platform),
-                    );
-                    ui.label(
-                        RichText::new(parsed.platform.display_name())
-                            .size(12.0)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    match props.prefetch_state {
-                        PrefetchBadgeState::Ready => {
-                            ui.label(
-                                RichText::new("· Siap instan")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(palette.accent),
-                            );
-                        }
-                        PrefetchBadgeState::Loading => {
-                            ui.label(
-                                RichText::new("· Menyiapkan cepat...")
-                                    .size(12.0)
-                                    .color(palette.text_secondary),
-                            );
-                        }
-                        PrefetchBadgeState::Idle => {
-                            let kind_label = if parsed.kind_hint == MediaKind::Playlist {
-                                "Playlist"
-                            } else if parsed.kind_hint == MediaKind::Carousel {
-                                "Carousel"
-                            } else if parsed.is_short_link {
-                                "Tautan pendek"
-                            } else {
-                                "Video publik"
-                            };
-                            ui.label(
-                                RichText::new(format!("· {kind_label}"))
-                                    .size(12.0)
-                                    .color(palette.text_secondary),
-                            );
-                        }
+            show_capsule_pill(ui, palette, false, |ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    dot_rect.center(),
+                    3.8,
+                    palette.platform_color(parsed.platform),
+                );
+                ui.label(
+                    RichText::new(parsed.platform.display_name())
+                        .size(12.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                match props.prefetch_state {
+                    PrefetchBadgeState::Ready => {
+                        ui.label(
+                            RichText::new("· Siap instan")
+                                .size(12.0)
+                                .strong()
+                                .color(palette.accent),
+                        );
                     }
-                });
+                    PrefetchBadgeState::Loading => {
+                        ui.label(
+                            RichText::new("· Menyiapkan cepat...")
+                                .size(12.0)
+                                .color(palette.text_secondary),
+                        );
+                    }
+                    PrefetchBadgeState::Idle => {
+                        let kind_label = if parsed.kind_hint == MediaKind::Playlist {
+                            "Playlist"
+                        } else if parsed.kind_hint == MediaKind::Carousel {
+                            "Carousel"
+                        } else if parsed.is_short_link {
+                            "Tautan pendek"
+                        } else {
+                            "Video publik"
+                        };
+                        ui.label(
+                            RichText::new(format!("· {kind_label}"))
+                                .size(12.0)
+                                .color(palette.text_secondary),
+                        );
+                    }
+                }
             });
         } else {
-            pill_frame(palette, false).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(vec2(13.0, 14.0), egui::Sense::hover());
-                    paint_icon(
-                        ui.painter(),
-                        egui::Rect::from_center_size(icon_rect.center(), vec2(13.0, 13.0)),
-                        IconKind::DownloadTray,
-                        palette.accent,
-                    );
-                    ui.label(
-                        RichText::new("Gratis & lokal:")
-                            .size(12.0)
-                            .color(palette.text_secondary),
-                    );
-                    ui.label(
-                        RichText::new("7 platform")
-                            .size(12.0)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    if accent_link_button(ui, palette, "Lihat daftar").clicked() {
-                        action = StatusPillAction::OpenPlatforms;
-                    }
-                });
+            show_capsule_pill(ui, palette, false, |ui| {
+                // Spasi internal presisi MainPage.xbf: ikon(12) + 8 px + label + 4 px + angka + 10 px + tautan
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 14.0), egui::Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(icon_rect.center(), vec2(12.0, 12.0)),
+                    IconKind::DownloadTray,
+                    palette.accent,
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Gratis & lokal:")
+                        .size(12.0)
+                        .color(palette.text_secondary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("7 platform")
+                        .size(12.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                ui.add_space(10.0);
+                if accent_link_button(ui, palette, "Lihat daftar").clicked() {
+                    action = StatusPillAction::OpenPlatforms;
+                }
             });
         }
 
         // 2. Pil batas kecepatan aktif
         if let Some(limit) = props.rate_limit {
-            pill_frame(palette, false).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(
-                        RichText::new(format!("Batas {limit}/dtk"))
-                            .size(12.0)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    if accent_link_button(ui, palette, "Hapus batas").clicked() {
-                        action = StatusPillAction::RemoveSpeedLimit;
-                    }
-                });
+            show_capsule_pill(ui, palette, false, |ui| {
+                ui.label(
+                    RichText::new(format!("Batas {limit}/dtk"))
+                        .size(12.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                if accent_link_button(ui, palette, "Hapus batas").clicked() {
+                    action = StatusPillAction::RemoveSpeedLimit;
+                }
             });
         }
 
         // 3. Pil peringatan dependensi hilang (yt-dlp / ffmpeg)
         if !props.missing_deps.is_empty() {
-            pill_frame(palette, true).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(vec2(13.0, 14.0), egui::Sense::hover());
-                    paint_icon(
-                        ui.painter(),
-                        egui::Rect::from_center_size(icon_rect.center(), vec2(13.0, 13.0)),
-                        IconKind::AlertTriangle,
-                        palette.warning,
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "Belum terpasang: {}",
-                            props.missing_deps.join(" & ")
-                        ))
-                        .size(12.0)
-                        .color(palette.text_secondary),
-                    );
-                    if accent_link_button(ui, palette, "Panduan pasang").clicked() {
-                        action = StatusPillAction::OpenInstallGuide;
-                    }
-                });
+            show_capsule_pill(ui, palette, true, |ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 14.0), egui::Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(icon_rect.center(), vec2(12.5, 12.5)),
+                    IconKind::AlertTriangle,
+                    palette.warning,
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Belum terpasang: {}",
+                        props.missing_deps.join(" & ")
+                    ))
+                    .size(12.0)
+                    .color(palette.text_secondary),
+                );
+                if accent_link_button(ui, palette, "Panduan pasang").clicked() {
+                    action = StatusPillAction::OpenInstallGuide;
+                }
             });
         } else if let Some(yt_status) = props.yt_dlp_status {
             // 4. Pil peringatan jika versi yt-dlp sudah usang
             if yt_status.is_outdated {
-                pill_frame(palette, true).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(vec2(13.0, 14.0), egui::Sense::hover());
-                        paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_center_size(icon_rect.center(), vec2(13.0, 13.0)),
-                            IconKind::AlertTriangle,
-                            palette.warning,
-                        );
-                        ui.label(
-                            RichText::new("yt-dlp sudah usang")
-                                .size(12.0)
-                                .color(palette.text_secondary),
-                        );
-                        let label = if props.is_updating_ytdlp {
-                            "Memperbarui..."
-                        } else {
-                            "Perbarui sekarang"
-                        };
-                        if !props.is_updating_ytdlp
-                            && accent_link_button(ui, palette, label).clicked()
-                        {
-                            action = StatusPillAction::UpdateYtDlp;
-                        }
-                    });
+                show_capsule_pill(ui, palette, true, |ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(vec2(13.0, 14.0), egui::Sense::hover());
+                    paint_icon(
+                        ui.painter(),
+                        egui::Rect::from_center_size(icon_rect.center(), vec2(12.5, 12.5)),
+                        IconKind::AlertTriangle,
+                        palette.warning,
+                    );
+                    ui.label(
+                        RichText::new("yt-dlp sudah usang")
+                            .size(12.0)
+                            .color(palette.text_secondary),
+                    );
+                    let label = if props.is_updating_ytdlp {
+                        "Memperbarui..."
+                    } else {
+                        "Perbarui sekarang"
+                    };
+                    if !props.is_updating_ytdlp && accent_link_button(ui, palette, label).clicked()
+                    {
+                        action = StatusPillAction::UpdateYtDlp;
+                    }
                 });
             }
         }
 
         // 5. Pil saran tautan dari Clipboard Watcher (opt-in)
         if let Some(clip) = props.clipboard_suggestion {
-            pill_frame(palette, false).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (dot_rect, _) =
-                        ui.allocate_exact_size(vec2(8.0, 14.0), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        dot_rect.center(),
-                        4.0,
-                        palette.platform_color(clip.platform),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "Tautan {} di clipboard",
-                            clip.platform.display_name()
-                        ))
-                        .size(12.0)
-                        .color(palette.text_secondary),
-                    );
-                    if accent_link_button(ui, palette, "Unduh").clicked() {
-                        action = StatusPillAction::AcceptClipboard(clip.normalized_url.clone());
-                    }
-                    if icon_button(
-                        ui,
-                        palette,
-                        IconKind::Close,
-                        18.0,
-                        "Abaikan saran clipboard",
-                        false,
-                        false,
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        action = StatusPillAction::DismissClipboard;
-                    }
-                });
+            show_capsule_pill(ui, palette, false, |ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    dot_rect.center(),
+                    3.8,
+                    palette.platform_color(clip.platform),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Tautan {} di clipboard",
+                        clip.platform.display_name()
+                    ))
+                    .size(12.0)
+                    .color(palette.text_secondary),
+                );
+                if accent_link_button(ui, palette, "Unduh").clicked() {
+                    action = StatusPillAction::AcceptClipboard(clip.normalized_url.clone());
+                }
+                if icon_button(
+                    ui,
+                    palette,
+                    IconKind::Close,
+                    16.0,
+                    "Abaikan saran clipboard",
+                    false,
+                    false,
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    action = StatusPillAction::DismissClipboard;
+                }
             });
         }
     });
