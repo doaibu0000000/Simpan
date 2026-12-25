@@ -1,23 +1,18 @@
-# Dependencies & build outputs
-node_modules/
-dist/
-dist-ssr/
-*.local
+# Build artifacts Rust
+/target
+**/*.rs.bk
+*.pdb
 
-# Rust / Tauri build artifacts
-src-tauri/target/
-src-tauri/gen/schemas/
-
-# Android build outputs & bundled web assets (generated during CI/build)
-android/.gradle/
-android/build/
-android/app/build/
-android/app/src/main/assets/
-
-# OS & editor files
+# File OS & editor
 .DS_Store
 Thumbs.db
-.vscode/*
-!.vscode/extensions.json
+Desktop.ini
+.vscode/
 .idea/
+*.swp
+*.swo
+*~
+
+# File sementara / log lokal
 *.log
+*.tmp

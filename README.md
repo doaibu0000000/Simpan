@@ -1,98 +1,106 @@
 <div align="center">
 
-<img src="./public/simpan-icon.svg" alt="Simpan App Icon" width="92" height="92" />
+<img src="./assets/simpan-icon.svg" alt="Ikon Aplikasi Simpan" width="92" height="92" />
 
 # Simpan
 
-**Fast, lightweight, privacy-first desktop downloader for public (non-DRM) video and audio across 7 social platforms.**
+**Pengunduh video dan audio publik (non-DRM) lintas 7 platform media sosial yang super cepat, sangat ringan, dan 100% lokal.**
 
-Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **`yt-dlp`**, and **`FFmpeg`** — 100% local, no accounts, no cloud, no telemetry.
+Dibangun secara penuh menggunakan **Full Rust** + antarmuka grafis native **`egui` (`eframe` OpenGL)**, **Tokio**, dan tetap memanfaatkan **`yt-dlp`** sebagai mesin ekstraktor karena pembaruannya yang sangat rutin — tanpa WebView, tanpa Chromium, tanpa Node.js, tanpa akun, dan tanpa telemetri.
 
 <p>
   <a href="https://github.com/doaibu0000000/Simpan/releases/latest">
-    <img src="https://img.shields.io/github/v/release/doaibu0000000/Simpan?style=flat-square&color=0284c7&label=release" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/doaibu0000000/Simpan?style=flat-square&color=00c1cd&label=rilis" alt="Rilis Terbaru" />
   </a>
   <a href="https://github.com/doaibu0000000/Simpan/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/doaibu0000000/Simpan/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/doaibu0000000/Simpan/ci.yml?branch=main&style=flat-square&label=status%20CI" alt="Status CI" />
   </a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-334155?style=flat-square" alt="Platforms" />
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=111" alt="Rust" />
-  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=111" alt="React 19" />
+  <img src="https://img.shields.io/badge/sistem-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Sistem Operasi" />
+  <img src="https://img.shields.io/badge/100%25%20Rust-egui%200.38-DEA584?style=flat-square&logo=rust&logoColor=111" alt="Full Rust dan egui" />
   <a href="./LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" />
+    <img src="https://img.shields.io/badge/lisensi-MIT-10b981?style=flat-square" alt="Lisensi MIT" />
   </a>
 </p>
 
 <p>
-  <a href="#supported-platforms">Supported Platforms</a> &middot;
-  <a href="#features">Features</a> &middot;
-  <a href="#installation">Installation</a> &middot;
-  <a href="#development">Development</a> &middot;
-  <a href="./docs/USER_GUIDE.md">User Guide</a> &middot;
-  <a href="./docs/ARCHITECTURE.md">Architecture</a>
+  <a href="#kenapa-full-rust--egui">Keunggulan</a> &middot;
+  <a href="#platform-yang-didukung">Platform</a> &middot;
+  <a href="#fitur-utama">Fitur</a> &middot;
+  <a href="#cara-pasang">Cara Pasang</a> &middot;
+  <a href="#pengembangan-lokal">Pengembangan</a> &middot;
+  <a href="./docs/PANDUAN_PENGGUNA.md">Panduan Pengguna</a> &middot;
+  <a href="./docs/ARSITEKTUR.md">Arsitektur</a>
 </p>
 
 <br />
 
-<img src="./docs/assets/simpan-preview.png" alt="Simpan Minimalist Dark UI" width="420" />
+<img src="./docs/assets/simpan-preview.png" alt="Tampilan Minimalis Gelap Simpan" width="420" />
 
 </div>
 
 ---
 
-## Supported Platforms
+## Kenapa Full Rust + egui?
 
-Simpan automatically detects, validates, and normalizes public URLs (including short links and share links) while stripping tracking query parameters (`si`, `igsh`, `mibextid`, `s`, `is_from_webapp`, etc.):
+Mulai versi **2.0.0**, seluruh bagian Simpan ditulis ulang secara total menggunakan **100% Rust** dengan antarmuka grafis native **`egui`**:
 
-| Platform | Supported Content | Short Links & Highlights |
-| --- | --- | --- |
-| **TikTok** | Vertical 9:16 videos (MP4 H.264), public sounds (MP3/M4A) | `vm.tiktok.com`, `vt.tiktok.com`, clean audio naming |
-| **YouTube** | Videos up to 4K, Shorts, Audio MP3/M4A, public subtitles, playlists | `youtu.be`, `.SRT` & embedded CC, interactive **Playlist Picker** |
-| **Instagram** | Reels & multi-clip Carousel posts | `/share/` links, selective **Multi-Media Picker** (`--playlist-items`) |
-| **Facebook** | Watch, Reels, public page videos & short clips | `fb.watch`, automatic title fallback cleanup |
-| **X (Twitter)** | Public videos & animated GIFs | `x.com` & `twitter.com`, clean filename sanitization |
-| **Pinterest** | Public Video Pins & animated GIFs | `pin.it`, title & description fallback |
-| **Threads** | Single videos & multi-media posts | `threads.com` & `threads.net`, **Multi-Media Picker** |
+- **Super Cepat & Sangat Ringan:** Tanpa WebView2, WebKitGTK, Electron, Chromium, ataupun Node.js. Aplikasi terbuka dalam hitungan milidetik, memakai RAM sangat kecil, dan CPU nyaris 0% saat diam.
+- **Satu Berkas Biner Native:** Seluruh logika, jaringan HTTP (`ureq`), dekode thumbnail (`image`), dialog berkas OS (`rfd`), clipboard (`arboard`), dan penyimpanan lokal terkompilasi menjadi satu berkas biner Rust yang ramping.
+- **Tetap Memakai `yt-dlp`:** Platform media sosial sangat sering mengubah protokol dan struktur halamannya. Dengan tetap menggunakan binary `yt-dlp` eksternal yang bisa diperbarui satu klik langsung dari aplikasi (`yt-dlp -U`), Simpan selalu sigap mengikuti pembaruan terbaru dari komunitas `yt-dlp`.
 
 ---
 
-## Features
+## Platform yang Didukung
 
-### Media Inspection & Format Control
-- **Live URL Detection:** Instant platform badges, context chips (`Playlist`, `Carousel`, `Short Link`), and automatic rejection of lookalike domains or non-media pages.
-- **Rich Preview & Quality Presets:** View thumbnail, creator, and duration before downloading; choose `Best`, `1080p`, `720p`, `480p`, `Audio MP3`, `Audio M4A`, or pick a specific `yt-dlp` format ID.
-- **FFmpeg Audio & Subtitles:** Extract MP3/M4A with selectable bitrate (`VBR 0`, `320`, `192`, `128 kbps`), embedded metadata and cover art, plus public `.SRT` or embedded subtitles.
+Simpan mendeteksi, memvalidasi, dan menormalisasi tautan publik secara otomatis (termasuk tautan pendek dan tautan berbagi) sekaligus membuang parameter pelacakan (`si`, `igsh`, `mibextid`, `s`, `is_from_webapp`, dan sejenisnya):
 
-### Batch, Playlists & Concurrent Queue
-- **Multiple Input Modes:** Single URL, multi-line **Batch** paste (with `#` comments and automatic deduplication), **YouTube Playlist Picker**, and **Multi-Media Picker** for Instagram Carousels & Threads.
-- **Async Parallel Queue:** Rust Tokio queue bounded by `Semaphore` (`1–6` concurrent downloads, default `2`) with live progress bars (percentage, speed, bytes, ETA, FFmpeg muxing state).
-- **Clean Task Controls:** Cancel queued or running downloads (cleanly terminating the `yt-dlp` child process), Retry failed jobs, Open File, Reveal in Folder, and cross-tab Toast notifications.
-
-### Local Storage, Network & Productivity
-- **100% Local Persistence:** Settings (`settings.json`) and searchable download history (`history.json`, up to 500 entries with 7-platform filters & one-click re-download) are stored atomically on your device.
-- **Dependency Doctor & `yt-dlp` Updater:** Detects `yt-dlp` and `FFmpeg`, guides per-OS installation, checks `yt-dlp` CalVer freshness, and triggers updates directly from the app.
-- **Optional Network Controls:** Configure `--limit-rate` (e.g., `500K`, `2M`, `10M`) and `--proxy` (`http://`, `https://`, `socks4://`, `socks5://`, `socks5h://`) with automatic credential redaction in diagnostic exports.
-- **Keyboard-First & Accessible:** Dark/Light/System themes, opt-in clipboard link detector (off by default), global shortcuts (`Ctrl/⌘+1..4`, `Ctrl/⌘+V`, `Ctrl/⌘+K`, `?`, `Esc`), and WAI-ARIA keyboard navigation.
+| Platform | Konten yang Didukung | Tautan Pendek & Fitur Khusus |
+| --- | --- | --- |
+| **TikTok** | Video vertikal 9:16 (MP4 H.264), suara publik (MP3/M4A) | `vm.tiktok.com`, `vt.tiktok.com`, penamaan audio rapi |
+| **YouTube** | Video hingga 4K, Shorts, Audio MP3/M4A, subtitle publik, playlist | `youtu.be`, subtitle `.SRT` & tertanam (CC), **Pemilih Playlist** interaktif |
+| **Instagram** | Reels & postingan Carousel banyak klip | Tautan `/share/`, **Pemilih Multi-Media** (`--playlist-items`) |
+| **Facebook** | Watch, Reels, video halaman publik & klip pendek | `fb.watch`, pembersihan judul otomatis |
+| **X (Twitter)** | Video publik & GIF animasi | `x.com` & `twitter.com`, sanitasi nama berkas aman |
+| **Pinterest** | Video Pin publik & GIF animasi | `pin.it`, domain regional (`id.pinterest.com`, `pinterest.co.id`, dll.) |
+| **Threads** | Video tunggal & postingan multi-media | `threads.com` & `threads.net`, fallback publik murni Rust |
 
 ---
 
-## Installation
+## Fitur Utama
 
-### 1. Download Simpan
+### Inspeksi Media & Kendali Kualitas
+- **Deteksi Tautan Langsung:** Lencana platform otomatis saat mengetik, penanda jenis konten (`Playlist`, `Carousel`, `Tautan pendek`), serta penolakan otomatis terhadap domain tiruan atau halaman bukan media.
+- **Pratinjau & Pilihan Kualitas Lengkap:** Lihat thumbnail, kreator, dan durasi sebelum mengunduh; pilih `Terbaik`, `1080p Full HD`, `720p HD`, `480p SD`, `Audio MP3`, `Audio M4A`, atau pilih langsung **ID format spesifik `yt-dlp`**.
+- **Audio & Subtitle via FFmpeg:** Ekstrak MP3/M4A dengan pilihan bitrate (`VBR 0`, `320`, `192`, `128 kbps`), penyematan metadata dan sampul gambar otomatis, serta unduh subtitle publik `.SRT` atau tanamkan langsung ke dalam video.
 
-Grab the latest prebuilt installer for your OS from [**GitHub Releases**](https://github.com/doaibu0000000/Simpan/releases/latest):
+### Unduh Massal, Playlist & Antrean Paralel
+- **Beragam Mode Input:** Tautan tunggal, **Unduh Massal** multi-baris (mendukung komentar `#` dan deduplikasi otomatis, otomatis terbuka saat menempel 2+ baris tautan), **Pemilih Playlist YouTube**, dan **Pemilih Carousel** untuk Instagram & Threads.
+- **Antrean Paralel Asinkron:** Digerakkan oleh `tokio::sync::Semaphore` (`1–6` unduhan bersamaan, bawaan `2`) dengan bilah progres langsung (persentase, kecepatan, ukuran unduhan, estimasi waktu selesai, dan tahap pemrosesan FFmpeg).
+- **Kendali Tugas Bersih:** Batalkan tugas menunggu maupun berjalan (menghentikan seluruh pohon proses `yt-dlp`/`FFmpeg` dengan bersih), Coba Ulang, Buka Berkas, Tampilkan di Folder, dan notifikasi Toast melayang.
 
-| OS | Installer Format | Architecture / Notes |
+### Penyimpanan Lokal, Jaringan & Produktivitas
+- **100% Lokal Tanpa Cloud:** Pengaturan (`settings.json`) dan riwayat unduhan hingga 500 entri (`history.json`) disimpan secara atomik langsung di perangkat Anda, lengkap dengan pencarian instan, filter 7 platform, dan unduh ulang satu klik.
+- **Dokter Dependensi & Pembaruan `yt-dlp`:** Mendeteksi keberadaan `yt-dlp` dan `FFmpeg`, memeriksa usia rilis CalVer `yt-dlp`, menyediakan panduan pemasangan per sistem operasi, dan memperbarui `yt-dlp` langsung dari aplikasi.
+- **Pengaturan Jaringan & Cookies Opsional:** Atur batas kecepatan (`--limit-rate`, mis. `500K`, `2M`, `10M`), proxy (`http://`, `https://`, `socks4://`, `socks5://`, `socks5h://`), serta cookies browser atau berkas `cookies.txt` (mati secara bawaan) dengan penyamaran kredensial otomatis di laporan diagnostik.
+- **Tema & Pintasan Papan Ketik:** Pilihan tema **Gelap (AlurStudio Cyan)** dan **Terang**, pemantau clipboard opt-in (mati secara bawaan demi privasi), serta pintasan cepat (`Ctrl+L`/`Ctrl+K`, `Ctrl+H`, `Ctrl+B`, `Ctrl+,`, `F1`, `Esc`).
+
+---
+
+## Cara Pasang
+
+### 1. Unduh Aplikasi Simpan
+
+Unduh berkas siap pakai terbaru untuk sistem operasi Anda melalui halaman [**Rilis GitHub**](https://github.com/doaibu0000000/Simpan/releases/latest):
+
+| Sistem Operasi | Format Berkas | Keterangan |
 | --- | --- | --- |
-| **Windows** | `.exe` (NSIS) / `.msi` | x64 (`yt-dlp` + `FFmpeg` via `winget`) |
-| **macOS** | `.dmg` | Apple Silicon (`aarch64`) & Intel (`x86_64`) |
-| **Linux** | `.AppImage` / `.deb` | x64 |
-| **Android** | `.apk` | Android 7.0+ (`arm64-v8a` & `armeabi-v7a`, `yt-dlp` & `FFmpeg` bundled inside — no extra setup!) |
+| **Windows (x64)** | `Simpan-*-windows-x64.zip` (`simpan.exe`) | Langsung jalankan, tanpa perlu pasang WebView2 |
+| **Linux (x64)** | `Simpan-*-linux-x64.tar.gz` | Biner native OpenGL ringan |
+| **macOS** | `Simpan-*-macos-*.tar.gz` | Mendukung Apple Silicon (`aarch64`) & Intel (`x86_64`) |
 
-### 2. Install Local Dependencies (`yt-dlp` & `FFmpeg`)
+### 2. Pasang `yt-dlp` (Wajib) & `FFmpeg` (Disarankan)
 
-Simpan uses system `yt-dlp` and `FFmpeg` binaries available on your `PATH`. The built-in **Dependency Doctor** verifies both at startup.
+Simpan menggunakan binary `yt-dlp` (untuk ekstraksi media terbaru dari 7 platform) dan `FFmpeg` (digunakan `yt-dlp` saat menggabungkan video+audio HD atau mengekstrak MP3/M4A) yang tersedia di `PATH` sistem. Fitur **Dokter Dependensi** bawaan akan memeriksanya otomatis saat aplikasi dibuka.
 
 <details open>
 <summary><strong>Windows (winget)</strong></summary>
@@ -125,100 +133,98 @@ pipx install yt-dlp
 
 ---
 
-## Development
+## Pengembangan Lokal
 
-### Prerequisites
+### Prasyarat
 
-- **Rust & Cargo** (stable toolchain)
-- **Node.js 20+** and **npm** *(on Windows PowerShell with strict ExecutionPolicy, use `npm.cmd`)*
-- **`yt-dlp`** and **`FFmpeg`** on `PATH`
-- **Linux only (Tauri v2 system libraries):**
+- **Rust & Cargo** (versi stabil `1.95+`)
+- **`yt-dlp`** dan **`FFmpeg`** di `PATH`
+- **Khusus Linux (pustaka sistem ringan untuk `egui` OpenGL & TLS):**
   ```bash
-  sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+  sudo apt update && sudo apt install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
   ```
 
-### Quick Start
+### Menjalankan dari Kode Sumber
 
 ```bash
-# 1. Clone the repository
+# 1. Klon repositori
 git clone https://github.com/doaibu0000000/Simpan.git
 cd Simpan
 
-# 2. Install frontend dependencies
-npm install
+# 2. Jalankan aplikasi desktop Simpan (mode pengembangan)
+cargo run
 
-# 3. Launch the Tauri desktop app in development mode
-npm run tauri dev
+# 3. Bangun biner rilis yang super cepat dan sangat ringan
+cargo build --release
 ```
 
-*(Optional: preview the React UI alone in a browser with interactive mock data via `npm run dev`.)*
-
-### Testing & Building
+### Pengujian & Pemeriksaan Kualitas
 
 ```bash
-# Frontend typecheck, unit tests (Vitest + Testing Library), and production bundle
-npm run typecheck
-npm test
-npm run build
+# Periksa lint ketat (Clippy tanpa peringatan)
+cargo clippy --all-targets -- -D warnings
 
-# Rust backend lint (Clippy) and unit + integration test suite
-cargo clippy --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-
-# Build native desktop installers (NSIS/MSI, DMG, DEB/AppImage)
-npm run build:desktop
+# Jalankan seluruh pengujian unit & integrasi Rust
+cargo test
 ```
-
-*(To regenerate all platform icons after editing `public/simpan-icon.svg`, run `npm run icons:generate`.)*
 
 ---
 
-## Project Structure
+## Struktur Proyek
 
 ```text
 Simpan/
-├── .github/workflows/       # CI (frontend + Rust tests/clippy) & cross-OS release pipeline
+├── Cargo.toml                   # Konfigurasi proyek 100% Rust + profil rilis ramping (LTO + strip)
+├── build.rs                     # Penyematan ikon & metadata biner Windows
+├── assets/                      # Ikon vektor & ikon aplikasi native (SVG, PNG, ICO)
 ├── docs/
-│   ├── ARCHITECTURE.md      # System architecture, IPC commands/events, and design decisions
-│   └── USER_GUIDE.md        # End-to-end user manual, shortcuts, and troubleshooting
-├── public/
-│   └── simpan-icon.svg      # Vector app icon source
-├── src/                     # Frontend (React 19 + TypeScript + Vite)
-│   ├── components/          # Reusable UI components & top-level views (Download, Queue, History, Settings)
-│   ├── hooks/               # Custom hooks (Tauri events, clipboard watcher, keyboard shortcuts, theme, toasts)
-│   ├── lib/                 # Tauri IPC wrappers, settings validation, formatters, diagnostics, preview fixtures
-│   └── types/               # TypeScript domain contracts mirrored 1:1 with Rust structs
-└── src-tauri/               # Backend (Rust + Tauri v2)
-    ├── src/
-    │   ├── commands/        # Tauri IPC command handlers
-    │   └── core/            # Domain logic: platform parsers, yt-dlp/FFmpeg engine, async queue, JSON storage
-    └── tests/               # Rust integration tests (7-platform matrix, queue/storage, bundle config)
+│   ├── ARSITEKTUR.md            # Penjelasan arsitektur Full Rust + egui + Tokio
+│   └── PANDUAN_PENGGUNA.md      # Buku panduan lengkap pemakaian, pintasan & pemecahan masalah
+├── src/
+│   ├── main.rs                  # Titik masuk eframe OpenGL (`glow`) + ikon jendela
+│   ├── lib.rs                   # Ekspor pustaka inti & modul UI
+│   ├── core/                    # Logika domain murni Rust (terpisah penuh dari UI)
+│   │   ├── platform/            # Parser & normalizer 7 platform publik
+│   │   ├── engine/              # Inspeksi yt-dlp, argumen aman, progress parser, runner & updater
+│   │   ├── storage/             # Penyimpanan atomik settings.json & history.json
+│   │   ├── http.rs              # Klien HTTP murni Rust (`ureq`) tanpa `curl`
+│   │   ├── queue.rs             # Antrean paralel Tokio Semaphore (1–6)
+│   │   ├── service.rs           # Layanan inspeksi, antrean, validasi folder & aksi berkas OS
+│   │   ├── formatters.rs        # Pemformatan ukuran, kecepatan, ETA & waktu Bahasa Indonesia
+│   │   └── diagnostics.rs       # Generator diagnostik ramah privasi
+│   └── ui/                      # Antarmuka native 100% Rust menggunakan egui
+│       ├── app.rs               # State utama SimpanApp & jembatan event Tokio -> egui
+│       ├── theme.rs             # Tema Gelap AlurStudio Cyan & Terang
+│       ├── icons.rs             # Ikon vektor tajam langsung via egui::Painter
+│       ├── thumbnails.rs        # Pemuat & cache thumbnail asinkron berbatas memori
+│       └── components/          # Toolbar, pil status, kartu unduhan, save bar, toast & 6 modal
+└── tests/                       # Pengujian integrasi (matriks 7 platform, antrean, penyimpanan, edge-case)
 ```
 
-For a deeper look at how the React frontend communicates with the Rust backend, see [**docs/ARCHITECTURE.md**](./docs/ARCHITECTURE.md).
+Untuk penjelasan teknis lebih mendalam, silakan baca [**docs/ARSITEKTUR.md**](./docs/ARSITEKTUR.md).
 
 ---
 
-## Privacy & Usage Scope
+## Privasi & Batasan Penggunaan
 
 > [!IMPORTANT]
-> Simpan is strictly intended for downloading **public, non-DRM** content (or media you own/have permission to download). It does **not** bypass DRM (Widevine/PlayReady/FairPlay), paywalls, private accounts requiring authentication, or anti-bot/CAPTCHA protections.
+> Simpan hanya ditujukan untuk mengunduh konten **publik dan non-DRM** (atau media milik Anda sendiri / yang Anda miliki izinnya). Simpan **tidak** membobol proteksi DRM (Widevine/PlayReady/FairPlay), konten berbayar (*paywall*), akun privat tanpa izin, maupun perlindungan anti-bot/CAPTCHA.
 >
-> All settings, download history, and processing stay **100% local** on your device with zero accounts, cloud sync, or telemetry. Users are responsible for complying with copyright laws and each platform's terms of service.
+> Seluruh pengaturan, riwayat unduhan, dan proses pengolahan berjalan **100% lokal** di perangkat Anda tanpa akun, tanpa sinkronisasi cloud, dan tanpa telemetri. Pengguna bertanggung jawab penuh atas kepatuhan terhadap hukum hak cipta dan ketentuan masing-masing platform.
 
 ---
 
-## Documentation & Contributing
+## Dokumentasi & Kontribusi
 
-- [**User Guide**](./docs/USER_GUIDE.md) — Complete walkthrough of features, shortcuts, network settings, and troubleshooting.
-- [**Architecture**](./docs/ARCHITECTURE.md) — System overview, directory layout, and Tauri IPC contract.
-- [**Changelog**](./CHANGELOG.md) — Version history and release notes.
-- [**Contributing Guide**](./CONTRIBUTING.md) — How to set up locally, run checks, and open a Pull Request.
+- [**Panduan Pengguna**](./docs/PANDUAN_PENGGUNA.md) — Panduan lengkap fitur, pintasan papan ketik, pengaturan jaringan, dan solusi kendala.
+- [**Arsitektur**](./docs/ARSITEKTUR.md) — Gambaran arsitektur Full Rust + `egui`, alur data asinkron, dan struktur modul.
+- [**Catatan Perubahan**](./CHANGELOG.md) — Riwayat versi dan pembaruan rilis.
+- [**Panduan Kontribusi**](./CONTRIBUTING.md) — Cara menyiapkan lingkungan lokal, menjalankan tes, dan mengirim *Pull Request*.
 
-### Acknowledgements
+### Ucapan Terima Kasih
 
-Built on top of the open-source work of [**Tauri**](https://tauri.app/), [**yt-dlp**](https://github.com/yt-dlp/yt-dlp), [**FFmpeg**](https://ffmpeg.org/), and [**React**](https://react.dev/). Created by [@doaibu0000000](https://github.com/doaibu0000000) and [@devviscode](https://github.com/devviscode).
+Dibangun di atas karya sumber terbuka [**Rust**](https://www.rust-lang.org/), [**egui / eframe**](https://github.com/emilk/egui), [**Tokio**](https://tokio.rs/), [**yt-dlp**](https://github.com/yt-dlp/yt-dlp), dan [**FFmpeg**](https://ffmpeg.org/). Dibuat oleh [@doaibu0000000](https://github.com/doaibu0000000) dan [@devviscode](https://github.com/devviscode).
 
-### License
+### Lisensi
 
-Distributed under the [**MIT License**](./LICENSE).
+Didistribusikan di bawah [**Lisensi MIT**](./LICENSE).

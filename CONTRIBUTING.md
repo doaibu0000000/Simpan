@@ -1,76 +1,58 @@
-# Contributing to Simpan
+# Panduan Kontribusi Simpan
 
-Thank you for your interest in contributing to **Simpan**! This guide explains how to set up the project locally, follow repository conventions, and submit a clean Pull Request.
-
----
-
-## Scope & Policy
-
-Before proposing a feature or fix, please note Simpan's core boundary:
-
-- **Public & Non-DRM Only:** Simpan only processes publicly accessible, non-DRM media. Pull Requests introducing DRM circumvention, paywall bypasses, unauthorized private-account scraping, or CAPTCHA/anti-bot bypasses will not be accepted.
-- **Local-First Privacy:** Keep configuration, history, and diagnostics strictly local without third-party telemetry or tracking.
+Terima kasih atas minat Anda untuk berkontribusi pada **Simpan**! Panduan ini menjelaskan cara menyiapkan proyek secara lokal, aturan proyek, dan langkah mengirim *Pull Request*.
 
 ---
 
-## Local Setup
+## Batasan & Kebijakan Proyek
 
-### Prerequisites
+Sebelum mengusulkan fitur atau perbaikan, harap pahami prinsip dasar Simpan:
 
-- **Rust & Cargo** (stable toolchain)
-- **Node.js 20+** and **npm**
-- **`yt-dlp`** and **`FFmpeg`** on your system `PATH`
-- **Linux (Tauri v2):** `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libgtk-3-dev`
+- **Hanya Konten Publik & Non-DRM:** Simpan hanya memproses media publik non-DRM. Kontribusi yang bertujuan membobol DRM, *paywall*, scraping akun privat tanpa izin, atau melewati CAPTCHA/anti-bot tidak akan diterima.
+- **Privasi 100% Lokal:** Seluruh konfigurasi, riwayat, dan diagnostik harus tetap lokal tanpa telemetri maupun pelacakan pihak ketiga.
+- **Full Rust + `egui` + `yt-dlp`:** Jaga agar seluruh aplikasi tetap murni Rust (`egui`/`Tokio`), ringan, dan hanya bergantung pada `yt-dlp` (serta `FFmpeg` opsional) sebagai binary eksternal.
 
-### Run Locally
+---
+
+## Persiapan Lokal
+
+### Prasyarat
+
+- **Rust & Cargo** (versi stabil `1.95+`)
+- **`yt-dlp`** dan **`FFmpeg`** di `PATH` sistem
+- **Linux:** `pkg-config libssl-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev`
+
+### Menjalankan Secara Lokal
 
 ```bash
-npm install
-npm run tauri dev
-```
-
-To inspect frontend components in a regular browser with mock data (no Rust backend required):
-
-```bash
-npm run dev
+cargo run
 ```
 
 ---
 
-## Running Verification Checks
+## Pemeriksaan Sebelum Mengirim Pull Request
 
-Please make sure all frontend and backend checks pass before opening a Pull Request:
+Pastikan seluruh pemeriksaan berikut lulus tanpa kesalahan maupun peringatan:
 
 ```bash
-# Frontend
-npm run typecheck
-npm test
-npm run build
-
-# Rust Backend
-cargo clippy --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
 ---
 
-## Code Organization
+## Susunan Kode
 
-- **Rust Domain & IPC (`src-tauri/src/`):**
-  - Keep business logic inside `src-tauri/src/core/` so it stays testable without a Tauri window.
-  - Keep `src-tauri/src/commands/` thin—parse inputs, delegate to `core/`, and map results to serializable IPC payloads.
-  - Whenever you change a Rust IPC struct/enum in `src-tauri/src/core/models.rs`, mirror it 1:1 in `src/types/media.ts`.
-- **Frontend (`src/`):**
-  - Shared IPC bindings live in `src/lib/tauri.ts`.
-  - Shared settings defaults/validators live in `src/lib/settings.ts`.
-  - Browser-preview sample fixtures live in `src/lib/previewFixtures.ts` so UI views remain focused on presentation and state.
-  - Add or update Vitest + Testing Library specs alongside UI or utility changes.
+- **`src/core/`**: Seluruh logika domain (parser 7 platform, mesin `yt-dlp`, antrean Tokio, penyimpanan JSON, formatters, diagnostik, dan klien HTTP). Wajib tetap independen dari `egui` agar mudah diuji otomatis.
+- **`src/ui/`**: Antarmuka desktop `egui` (`app.rs`, `theme.rs`, `icons.rs`, `thumbnails.rs`, dan `components/`).
+- **`tests/`**: Pengujian integrasi menyeluruh untuk matriks 7 platform, paralelisme antrean, penyimpanan lokal, dan kasus tepi nama berkas/progres.
 
 ---
 
-## Pull Request Process
+## Alur Pull Request
 
-1. Fork the repository and create a focused branch from `main` (e.g. `feat/short-description` or `fix/short-description`).
-2. Keep commits clear and descriptive (Conventional Commits style such as `feat(...)`, `fix(...)`, `docs(...)`, `refactor(...)`, `test(...)` is encouraged).
-3. Fill out the Pull Request template and verify that GitHub Actions **CI** passes.
-4. For bug reports, you can copy a privacy-safe system summary directly from **Settings → Copy Diagnostics** inside Simpan.
+1. *Fork* repositori dan buat cabang khusus dari `main` (mis. `feat/fitur-baru` atau `fix/perbaikan-bug`).
+2. Gunakan pesan commit yang jelas dan terstruktur (mis. `feat(...)`, `fix(...)`, `docs(...)`, `refactor(...)`, `test(...)`).
+3. Isi templat *Pull Request* dan pastikan seluruh pekerjaan CI GitHub Actions berstatus hijau.
+4. Untuk laporan bug, Anda dapat menyalin ringkasan sistem aman dari **Pengaturan → Lanjutan → Salin diagnostik**.

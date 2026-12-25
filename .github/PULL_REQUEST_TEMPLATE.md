@@ -1,25 +1,19 @@
-## Summary
+## Ringkasan Perubahan
 
-<!-- Briefly describe what this Pull Request changes and why. -->
+<!-- Jelaskan secara singkat apa yang diubah dan mengapa perubahan ini diperlukan. -->
 
--
+## Jenis Perubahan
 
-## Type of Change
+- [ ] Perbaikan bug (`fix`)
+- [ ] Fitur baru (`feat`)
+- [ ] Peningkatan performa / refactor (`refactor` / `perf`)
+- [ ] Dokumentasi (`docs`)
+- [ ] Pengujian (`test`)
 
-- [ ] Bug fix
-- [ ] New feature
-- [ ] Refactor / code cleanup
-- [ ] Documentation update
-- [ ] Build / CI change
+## Daftar Periksa
 
-## Verification
-
-- [ ] `npm run typecheck` and `npm run build` pass
-- [ ] `npm test` (Vitest) passes
-- [ ] `cargo clippy --all-targets -- -D warnings` and `cargo test` in `src-tauri/` pass
-- [ ] Manually verified in the desktop app (`npm run tauri dev`) if UI/IPC behavior changed
-
-## Scope Check
-
-- [ ] Changes strictly target public, non-DRM content (no DRM, paywall, private-auth, or CAPTCHA bypasses)
-- [ ] No sensitive paths, credentials, or telemetry were introduced
+- [ ] Hanya memproses konten publik non-DRM (tanpa bypass DRM/paywall/CAPTCHA)
+- [ ] `cargo fmt --all -- --check` lulus
+- [ ] `cargo clippy --all-targets -- -D warnings` lulus tanpa peringatan
+- [ ] `cargo test` lulus seluruhnya
+- [ ] Dokumentasi Bahasa Indonesia telah diperbarui bila diperlukan

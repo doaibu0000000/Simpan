@@ -1,4 +1,4 @@
-name: Release Simpan
+name: Rilis Simpan (Full Rust + egui)
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Optional release tag (e.g. v1.1.0) for manual release"
+        description: "Tag rilis opsional (mis. v2.0.0)"
         required: false
-        default: "v1.1.0"
+        default: "v2.0.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -19,196 +19,108 @@ permissions:
   contents: write
 
 jobs:
-  verify:
-    name: Verify Frontend & Rust Suites
+  verifikasi:
+    name: Verifikasi Clippy & Pengujian Rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install Tauri v2 Linux system dependencies
+      - name: Pasang pustaka sistem Linux
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+          sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - name: Run Rust clippy & tests
-        working-directory: src-tauri
-        run: |
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
 
-  build-windows-linux:
-    name: Build Desktop (${{ matrix.label }})
-    needs: verify
+  bangun-rilis:
+    name: Bangun Biner (${{ matrix.label }})
+    needs: verifikasi
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: Windows (x64 NSIS/MSI)
-            platform: windows-latest
-          - label: Linux (x64 DEB/AppImage)
-            platform: ubuntu-22.04
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_suffix: windows-x64
+            ext: .exe
+          - label: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact_suffix: linux-x64
+            ext: ""
+          - label: macOS Apple Silicon
+            os: macos-15
+            target: aarch64-apple-darwin
+            artifact_suffix: macos-arm64
+            ext: ""
 
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-
-      - name: Install Tauri v2 Linux bundle dependencies
+      - name: Pasang pustaka sistem Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+          sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build & upload desktop installers
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
-          releaseName: "Simpan ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}"
-          releaseBody: |
-            ## Simpan Release
+          targets: ${{ matrix.target }}
 
-            Minimalist, privacy-first downloader for **public, non-DRM** video and audio across 7 platforms: **TikTok, YouTube, Instagram, Facebook, X (Twitter), Pinterest, and Threads**.
+      - uses: Swatinem/rust-cache@v2
 
-            ### Downloads
-            - **Windows (x64):** `Simpan_*_x64-setup.exe` (recommended) or `Simpan_*_x64_en-US.msi`
-            - **Android (7.0+):** `Simpan-*-android.apk` *(includes bundled `yt-dlp` & `FFmpeg` — install directly on your phone!)*
-            - **Linux (x64):** `.AppImage` or `.deb`
-            - **macOS (Universal):** `.dmg` *(Apple Silicon & Intel — attached automatically when macOS runner completes)*
+      - name: Kompilasi biner rilis optimal
+        run: cargo build --release --target ${{ matrix.target }}
 
-            ### Prerequisites
-            Desktop builds use local `yt-dlp` and `FFmpeg` on your system `PATH`. Android APK bundles both automatically.
-
-            ### Changelog
-            See [`CHANGELOG.md`](CHANGELOG.md) for the complete list of changes.
-          releaseDraft: true
-          prerelease: false
-
-  build-android:
-    name: Build Android APK
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Build Simpan web frontend
-        run: |
-          npm ci
-          npm run build
-          rm -rf android/app/src/main/assets
-          mkdir -p android/app/src/main/assets
-          cp -r dist/* android/app/src/main/assets/
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.11.1
-
-      - name: Build signed installable Android APK
-        working-directory: android
-        run: gradle assembleRelease --no-daemon
-
-      - name: Prepare named Android APK artifact
+      - name: Kemas arsip rilis (Windows ZIP)
+        if: runner.os == 'Windows'
+        shell: pwsh
         env:
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
-          mkdir -p release-android
-          cp android/app/build/outputs/apk/release/app-release.apk "release-android/Simpan-${TAG_NAME}-android.apk"
-          ls -lh release-android/
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\simpan.exe" "dist-release\simpan.exe"
+          Copy-Item "README.md", "LICENSE" "dist-release\"
+          Compress-Archive -Path "dist-release\*" -DestinationPath "Simpan-$env:TAG_NAME-${{ matrix.artifact_suffix }}.zip" -Force
 
-      - name: Upload Android APK artifact
+      - name: Kemas arsip rilis (Linux / macOS TAR.GZ)
+        if: runner.os != 'Windows'
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
+        run: |
+          mkdir -p dist-release
+          cp "target/${{ matrix.target }}/release/simpan" "dist-release/simpan"
+          chmod +x "dist-release/simpan"
+          cp README.md LICENSE dist-release/
+          tar -czf "Simpan-${TAG_NAME}-${{ matrix.artifact_suffix }}.tar.gz" -C dist-release .
+
+      - name: Unggah artefak rilis
         uses: actions/upload-artifact@v4
         with:
-          name: simpan-android-apk
-          path: release-android/*.apk
+          name: simpan-${{ matrix.artifact_suffix }}
+          path: Simpan-*
 
-  publish-release:
-    name: Publish Release (Windows, Linux & Android)
-    needs: [build-windows-linux, build-android]
+  publikasi-rilis:
+    name: Publikasikan Rilis GitHub
+    needs: bangun-rilis
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Download Android APK artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: simpan-android-apk
-          path: release-android
-
-      - name: Upload Android APK and publish GitHub Release
+          path: all-artifacts
+          merge-multiple: true
+      - name: Buat & terbitkan rilis GitHub
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
-          gh release upload "$TAG_NAME" release-android/*.apk --clobber
-          gh release edit "$TAG_NAME" --draft=false --latest
-
-  build-macos:
-    name: Build macOS Universal DMG (non-blocking)
-    needs: publish-release
-    continue-on-error: true
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build macOS Universal DMG & attach to published Release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
-          releaseName: "Simpan ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}"
-          releaseDraft: false
-          prerelease: false
-          args: "--target universal-apple-darwin"
+          gh release create "$TAG_NAME" all-artifacts/* \
+            --title "Simpan $TAG_NAME (Full Rust + egui)" \
+            --notes "Rilis **Simpan $TAG_NAME** berbasis **100% Full Rust + egui** dan \`yt-dlp\` — super cepat, sangat ringan, tanpa WebView, dan 100% lokal. Lihat [CHANGELOG.md](CHANGELOG.md) untuk daftar perubahan lengkap." \
+            || gh release upload "$TAG_NAME" all-artifacts/* --clobber
