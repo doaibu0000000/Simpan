@@ -142,9 +142,43 @@ fn is_terminal_status(status: DownloadStatus) -> bool {
     )
 }
 
+/// Pembungkus RAII untuk `tokio::runtime::Runtime` agar saat jendela ditutup (`×`),
+/// runtime berhenti bersih dalam batas maksimal 250 ms (`shutdown_timeout`) dan tidak pernah
+/// membekukan thread UI utama Windows ketika ada worker jaringan yang masih aktif.
+struct GracefulRuntime(Option<tokio::runtime::Runtime>);
+
+impl GracefulRuntime {
+    fn new(rt: tokio::runtime::Runtime) -> Self {
+        Self(Some(rt))
+    }
+
+    fn shutdown_gracefully(&mut self, timeout: Duration) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_timeout(timeout);
+        }
+    }
+}
+
+impl std::ops::Deref for GracefulRuntime {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_ref()
+            .expect("Tokio runtime sudah dimatikan saat penutupan aplikasi")
+    }
+}
+
+impl Drop for GracefulRuntime {
+    fn drop(&mut self) {
+        self.shutdown_gracefully(Duration::from_millis(250));
+    }
+}
+
 /// Aplikasi desktop utama Simpan berbasis Full Rust + `egui`.
 pub struct SimpanApp {
-    runtime: tokio::runtime::Runtime,
+    runtime: GracefulRuntime,
+    is_shutting_down: bool,
     settings_store: SettingsStore,
     history_store: HistoryStore,
     queue: DownloadQueueManager,
@@ -229,7 +263,8 @@ impl SimpanApp {
         let (tx, rx) = mpsc::channel();
 
         let app = Self {
-            runtime,
+            runtime: GracefulRuntime::new(runtime),
+            is_shutting_down: false,
             settings_store,
             history_store,
             queue,
@@ -1514,10 +1549,38 @@ impl SimpanApp {
             self.platforms_open = true;
         }
     }
+
+    /// Memicu penutupan bersih seluruh antrean unduhan, child process `yt-dlp`/`ffmpeg`,
+    /// dan prefetch latar belakang segera saat pengguna menekan tombol tutup (`×`).
+    fn begin_clean_shutdown(&mut self) {
+        if self.is_shutting_down {
+            return;
+        }
+        self.is_shutting_down = true;
+        self.is_inspecting = false;
+        self.pending_inspect_url = None;
+        self.pending_playlist_url = None;
+        self.prefetch_debounce_candidate = None;
+        let _ = self.queue.cancel_all_active();
+    }
+}
+
+impl Drop for SimpanApp {
+    fn drop(&mut self) {
+        self.begin_clean_shutdown();
+        self.runtime.shutdown_gracefully(Duration::from_millis(250));
+    }
 }
 
 impl eframe::App for SimpanApp {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.begin_clean_shutdown();
+            return;
+        }
+        if self.is_shutting_down {
+            return;
+        }
         self.drain_events();
         self.thumbnails.poll(ctx);
         self.poll_clipboard_if_enabled();
@@ -2005,5 +2068,10 @@ impl eframe::App for SimpanApp {
                 }
             }
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.begin_clean_shutdown();
+        self.runtime.shutdown_gracefully(Duration::from_millis(250));
     }
 }

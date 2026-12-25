@@ -664,6 +664,40 @@ impl DownloadQueueManager {
         Ok(cancelled_task)
     }
 
+    /// Membatalkan seluruh tugas aktif & antrean sekaligus secara instan (dipakai saat pengguna
+    /// menutup jendela aplikasi agar seluruh worker paralel, `yt-dlp`, dan `ffmpeg` langsung
+    /// berhenti bersih tanpa membeku atau meninggalkan proses yatim).
+    pub fn cancel_all_active(&self) -> usize {
+        let handles: Vec<CancelHandle> = {
+            let mut inner = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut collected = Vec::new();
+            for record in &mut inner.tasks {
+                if is_cancellable_status(record.task.status) {
+                    if let Some(h) = record.cancel_handle.take() {
+                        collected.push(h);
+                    }
+                    record.task.status = DownloadStatus::Cancelled;
+                    record.task.error_message = None;
+                    if let Some(progress) = record.task.progress.as_mut() {
+                        progress.speed_bytes_per_sec = None;
+                        progress.eta_seconds = None;
+                    }
+                    record.task.updated_at_epoch_ms = now_epoch_ms();
+                }
+            }
+            collected
+        };
+
+        let count = handles.len();
+        for handle in handles {
+            handle.cancel();
+        }
+        count
+    }
+
     /// Mengulang tugas berstatus `Failed` atau `Cancelled` menggunakan konfigurasi `options`
     /// yang tersimpan pada `QueueTaskRecord`: mereset progress/error, mengembalikan status
     /// ke `Queued`, lalu menjadwalkannya kembali pada `Semaphore`.
@@ -1949,6 +1983,37 @@ mod tests {
 
         opts.playlist_items = Some("1,2".to_string());
         assert!(!is_jit_fast_eligible(&opts));
+    }
+
+    #[tokio::test]
+    async fn cancel_all_active_stops_running_and_queued_tasks_cleanly_for_shutdown() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let executor = Arc::new(GatedMockExecutor {
+            started: AtomicUsize::new(0),
+            current_active: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
+            gate: Arc::clone(&gate),
+        });
+        let manager = DownloadQueueManager::with_executor(2, executor);
+        let sink = Arc::new(TestQueueSink::default());
+
+        for idx in 1..=5 {
+            manager
+                .enqueue(
+                    make_spec(idx, &format!("https://www.youtube.com/watch?v=ep{idx:09}")),
+                    sink.clone(),
+                )
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let cancelled = manager.cancel_all_active();
+        assert_eq!(cancelled, 5);
+
+        let snap = manager.snapshot();
+        assert_eq!(snap.active_count, 0);
+        assert_eq!(snap.queued_count, 0);
+        assert_eq!(snap.cancelled_count, 5);
     }
 
     #[tokio::test]

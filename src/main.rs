@@ -37,9 +37,16 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "Simpan",
         options,
         Box::new(|cc| Ok(Box::new(SimpanApp::new(cc)))),
-    )
+    );
+
+    // Pastikan seluruh proses keluar tuntas dan bersih (kode 0) setelah `on_exit` & `Drop`
+    // menyelesaikan pembatalan tugas, tanpa tertahan thread soket latar belakang OS.
+    if result.is_ok() {
+        std::process::exit(0);
+    }
+    result
 }
