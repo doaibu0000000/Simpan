@@ -9,6 +9,7 @@ pub mod metadata;
 pub mod playlist;
 pub mod progress;
 pub mod runner;
+pub mod social_fast;
 pub mod updater;
 pub mod youtube_fast;
 

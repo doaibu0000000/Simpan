@@ -15,6 +15,7 @@ use crate::core::engine::fast_download::{
 use crate::core::engine::formats::resolve_fast_plan_from_formats;
 use crate::core::engine::playlist::PlaylistEntry;
 use crate::core::engine::runner::{DownloadEventSink, DownloadStatusEvent};
+use crate::core::engine::social_fast::prewarm_social_connections;
 use crate::core::engine::updater::{
     check_current_ytdlp_status, run_current_ytdlp_update, YtDlpUpdateActionResult,
     YtDlpUpdateStatus,
@@ -266,6 +267,7 @@ impl SimpanApp {
             .is_none_or(str::is_empty)
         {
             app.runtime.spawn_blocking(prewarm_youtube_connection);
+            app.runtime.spawn_blocking(prewarm_social_connections);
         }
         app
     }
@@ -1393,9 +1395,14 @@ impl eframe::App for SimpanApp {
                 if self.url_text != prev_url {
                     if let Some(ref parsed) = live_detected {
                         if parsed.kind_hint != MediaKind::Playlist {
-                            self.prefetch_debounce_candidate =
-                                Some((parsed.normalized_url.clone(), Instant::now()));
-                            ctx.request_repaint_after(PREFETCH_DEBOUNCE);
+                            if self.url_text.len().saturating_sub(prev_url.len()) >= 12 {
+                                self.prefetch_debounce_candidate = None;
+                                self.maybe_schedule_prefetch(&parsed.normalized_url);
+                            } else {
+                                self.prefetch_debounce_candidate =
+                                    Some((parsed.normalized_url.clone(), Instant::now()));
+                                ctx.request_repaint_after(PREFETCH_DEBOUNCE);
+                            }
                         } else {
                             self.prefetch_debounce_candidate = None;
                         }

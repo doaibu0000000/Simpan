@@ -28,6 +28,7 @@ use crate::core::engine::playlist::{
     fetch_playlist_with_binary_full_options, resolve_youtube_playlist_url, PlaylistInfo,
     DEFAULT_PLAYLIST_TIMEOUT,
 };
+use crate::core::engine::social_fast::fetch_social_metadata_fast;
 use crate::core::engine::youtube_fast::fetch_youtube_metadata_fast;
 use crate::core::engine::EngineError;
 use crate::core::filesystem::{
@@ -224,10 +225,11 @@ pub async fn fetch_media_info_with_binary_full_options(
     }
 }
 
-/// Inspeksi media menggunakan jalur akselerasi murni Rust (~100 ms untuk YouTube publik)
+/// Inspeksi media menggunakan jalur akselerasi murni Rust (~100–450 ms untuk seluruh 7 platform publik)
 /// dengan fallback otomatis ke binary `yt-dlp` di sistem dan pengaturan aktif pengguna.
 pub async fn fetch_media_info(url: &str, settings: &AppSettings) -> FetchMediaInfoResponse {
-    // Jalur kilat murni Rust untuk YouTube publik tanpa cookies kustom (~30x lebih cepat dari boot yt-dlp)
+    // Jalur kilat murni Rust untuk seluruh 7 platform publik tanpa cookies kustom
+    // (menghilangkan cold-start Python `yt-dlp.exe` 1,3–5 detik!)
     let no_custom_cookies = settings
         .cookies_from_browser
         .as_deref()
@@ -265,11 +267,38 @@ pub async fn fetch_media_info(url: &str, settings: &AppSettings) -> FetchMediaIn
                         };
                     }
                 }
+            } else if parsed_url.platform != Platform::YouTube {
+                if let Some(raw_meta) =
+                    fetch_social_metadata_fast(&parsed_url, settings.proxy_url.as_deref()).await
+                {
+                    let carousel_items = normalize_carousel_items(&raw_meta, &parsed_url);
+                    let effective_meta = if carousel_items.len() > 1 {
+                        hydrate_carousel_parent_metadata(&raw_meta)
+                    } else {
+                        raw_meta
+                    };
+                    let mut media = normalize_media_info(&effective_meta, &parsed_url);
+                    if carousel_items.len() > 1 {
+                        media.kind = MediaKind::Carousel;
+                    }
+                    let presets =
+                        build_quality_presets_for_platform(&media.formats, media.platform);
+                    return FetchMediaInfoResponse {
+                        ok: true,
+                        media: Some(media),
+                        presets,
+                        carousel_items,
+                        parsed_url: Some(parsed_url),
+                        error: None,
+                    };
+                }
             }
         }
     }
 
-    let binary = find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+    let binary = cached_binary_in_path(YT_DLP_BINARY)
+        .or_else(|| find_binary_in_path(YT_DLP_BINARY))
+        .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
     fetch_media_info_with_binary_full_options(
         &binary,
         url,

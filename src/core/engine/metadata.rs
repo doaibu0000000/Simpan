@@ -628,12 +628,14 @@ pub fn parse_public_threads_html(
     let formats: Vec<RawYtDlpFormat> = video_urls
         .iter()
         .enumerate()
-        .map(|(idx, _)| RawYtDlpFormat {
+        .map(|(idx, stream_url)| RawYtDlpFormat {
             format_id: format!("threads-{idx}"),
             ext: Some("mp4".to_string()),
+            protocol: Some("https".to_string()),
             height: Some(if idx == 0 { 1080 } else { 720 }),
             vcodec: Some("h264".to_string()),
             acodec: Some("mp4a".to_string()),
+            url: Some(stream_url.clone()),
             ..Default::default()
         })
         .collect();
