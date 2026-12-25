@@ -128,31 +128,96 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             }
         }
         IconKind::FolderOutline => {
-            let pts = [
-                p(0.12, 0.24),
-                p(0.42, 0.24),
-                p(0.50, 0.34),
-                p(0.88, 0.34),
-                p(0.88, 0.80),
-                p(0.12, 0.80),
-                p(0.12, 0.24),
+            // Mengikuti bentuk presisi FontAwesome 6 Regular Folder (U+F07B):
+            // outline folder tertutup dengan sudut membulat & bahu tab miring halus.
+            let outline_stroke = Stroke::new((s * 0.092).clamp(1.25, 2.0), color);
+            let pts = vec![
+                p(0.06, 0.22),
+                p(0.09, 0.14),
+                p(0.17, 0.11),
+                p(0.37, 0.11),
+                p(0.42, 0.13),
+                p(0.51, 0.22),
+                p(0.83, 0.22),
+                p(0.91, 0.25),
+                p(0.94, 0.33),
+                p(0.94, 0.77),
+                p(0.91, 0.85),
+                p(0.83, 0.88),
+                p(0.17, 0.88),
+                p(0.09, 0.85),
+                p(0.06, 0.77),
             ];
-            for win in pts.windows(2) {
-                painter.line_segment([win[0], win[1]], stroke);
-            }
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::closed_line(
+                pts,
+                outline_stroke,
+            )));
         }
         IconKind::FolderSolid => {
-            let tab = Rect::from_min_max(p(0.12, 0.24), p(0.46, 0.38));
-            let body = Rect::from_min_max(p(0.12, 0.33), p(0.88, 0.80));
-            painter.rect_filled(tab, CornerRadius::same(2), color);
-            painter.rect_filled(body, CornerRadius::same(3), color);
+            // Mengikuti bentuk presisi FontAwesome 6 Regular FolderOpen (U+F07C):
+            // bingkai folder belakang berongga (outline) + tutup depan miring penuh (solid).
+            let back_stroke = Stroke::new((s * 0.088).clamp(1.2, 1.9), color);
+            let back_pts = vec![
+                p(0.07, 0.74),
+                p(0.07, 0.24),
+                p(0.10, 0.17),
+                p(0.16, 0.14),
+                p(0.34, 0.14),
+                p(0.39, 0.16),
+                p(0.47, 0.24),
+                p(0.70, 0.24),
+                p(0.76, 0.27),
+                p(0.78, 0.33),
+                p(0.78, 0.39),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                back_pts,
+                back_stroke,
+            )));
+
+            // Tutup depan miring solid berbentuk poligon cembung mulus
+            let flap_pts = vec![
+                p(0.22, 0.45),
+                p(0.27, 0.43),
+                p(0.92, 0.43),
+                p(0.96, 0.46),
+                p(0.96, 0.51),
+                p(0.82, 0.81),
+                p(0.77, 0.85),
+                p(0.14, 0.85),
+                p(0.08, 0.82),
+                p(0.06, 0.76),
+            ];
+            painter.add(egui::Shape::convex_polygon(flap_pts, color, Stroke::NONE));
         }
         IconKind::Pencil => {
-            painter.line_segment([p(0.20, 0.80), p(0.72, 0.28)], stroke);
-            painter.line_segment([p(0.62, 0.18), p(0.82, 0.38)], stroke);
-            painter.line_segment([p(0.20, 0.80), p(0.15, 0.85)], stroke);
-            painter.line_segment([p(0.15, 0.85), p(0.32, 0.83)], stroke);
-            painter.line_segment([p(0.32, 0.83), p(0.82, 0.33)], stroke);
+            // Mengikuti bentuk presisi Segoe MDL2 Edit (U+E70F):
+            // pensil diagonal 45° berujung runcing, pangkal penghapus membulat, dan garis pita leher.
+            let pen_stroke = Stroke::new((s * 0.078).clamp(1.15, 1.75), color);
+            let outline = vec![
+                p(0.06, 0.94),
+                p(0.13, 0.67),
+                p(0.71, 0.09),
+                p(0.77, 0.05),
+                p(0.84, 0.05),
+                p(0.90, 0.08),
+                p(0.94, 0.14),
+                p(0.95, 0.21),
+                p(0.91, 0.28),
+                p(0.33, 0.86),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::closed_line(
+                outline, pen_stroke,
+            )));
+
+            // Garis pita penghapus di bagian atas kanan
+            painter.line_segment([p(0.66, 0.14), p(0.85, 0.33)], pen_stroke);
+
+            // Lengkungan batas kayu ujung pensil di kiri bawah
+            let nib_seam = vec![p(0.15, 0.68), p(0.25, 0.75), p(0.32, 0.85)];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                nib_seam, pen_stroke,
+            )));
         }
         IconKind::Close => {
             painter.line_segment([p(0.24, 0.24), p(0.76, 0.76)], stroke);
@@ -345,7 +410,12 @@ pub fn icon_button(
             ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
         }
 
-        let icon_rect = Rect::from_center_size(rect.center(), vec2(size * 0.48, size * 0.48));
+        let icon_scale = match icon {
+            IconKind::FolderSolid | IconKind::FolderOutline | IconKind::Pencil => 0.54,
+            _ => 0.48,
+        };
+        let icon_rect =
+            Rect::from_center_size(rect.center(), vec2(size * icon_scale, size * icon_scale));
         paint_icon(ui.painter(), icon_rect, icon, fg);
 
         if show_badge_dot {

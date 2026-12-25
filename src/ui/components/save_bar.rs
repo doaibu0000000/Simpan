@@ -24,7 +24,7 @@ pub fn show_save_bar(ui: &mut Ui, palette: &SimpanPalette, download_dir: &str) -
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
 
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(17.0, 17.0), egui::Sense::hover());
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
                 paint_icon(
                     ui.painter(),
                     icon_rect,
