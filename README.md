@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/simpan-icon.svg" alt="Ikon Aplikasi Simpan" width="92" height="92" />
+<img src="./assets/icon.png" alt="Logo Aplikasi Simpan" width="96" height="96" />
 
 # Simpan
 

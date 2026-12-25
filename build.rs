@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     #[cfg(windows)]
     {
         if std::path::Path::new("assets/icon.ico").exists() {
