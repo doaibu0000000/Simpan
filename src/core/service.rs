@@ -27,6 +27,7 @@ use crate::core::engine::playlist::{
     fetch_playlist_with_binary_full_options, resolve_youtube_playlist_url, PlaylistInfo,
     DEFAULT_PLAYLIST_TIMEOUT,
 };
+use crate::core::engine::youtube_fast::fetch_youtube_metadata_fast;
 use crate::core::engine::EngineError;
 use crate::core::filesystem::{
     ensure_writable_directory, expected_extension_for_preset, resolve_existing_file_path,
@@ -222,8 +223,51 @@ pub async fn fetch_media_info_with_binary_full_options(
     }
 }
 
-/// Inspeksi media menggunakan binary `yt-dlp` di sistem dan pengaturan aktif pengguna.
+/// Inspeksi media menggunakan jalur akselerasi murni Rust (~100 ms untuk YouTube publik)
+/// dengan fallback otomatis ke binary `yt-dlp` di sistem dan pengaturan aktif pengguna.
 pub async fn fetch_media_info(url: &str, settings: &AppSettings) -> FetchMediaInfoResponse {
+    // Jalur kilat murni Rust untuk YouTube publik tanpa cookies kustom (~30x lebih cepat dari boot yt-dlp)
+    let no_custom_cookies = settings
+        .cookies_from_browser
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+        && settings
+            .cookies_file
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+
+    if no_custom_cookies {
+        if let Ok(parsed_url) = detect_platform_url(url) {
+            if parsed_url.platform == Platform::YouTube
+                && parsed_url.kind_hint != MediaKind::Playlist
+            {
+                if let Some(video_id) = parsed_url.content_id.as_deref() {
+                    if let Some(raw_meta) = fetch_youtube_metadata_fast(
+                        video_id,
+                        &parsed_url.normalized_url,
+                        settings.proxy_url.as_deref(),
+                    )
+                    .await
+                    {
+                        let media = normalize_media_info(&raw_meta, &parsed_url);
+                        let presets =
+                            build_quality_presets_for_platform(&media.formats, media.platform);
+                        return FetchMediaInfoResponse {
+                            ok: true,
+                            media: Some(media),
+                            presets,
+                            carousel_items: Vec::new(),
+                            parsed_url: Some(parsed_url),
+                            error: None,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
     let binary = find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
     fetch_media_info_with_binary_full_options(
         &binary,

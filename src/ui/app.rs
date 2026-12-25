@@ -16,6 +16,7 @@ use crate::core::engine::updater::{
     check_current_ytdlp_status, run_current_ytdlp_update, YtDlpUpdateActionResult,
     YtDlpUpdateStatus,
 };
+use crate::core::engine::youtube_fast::prewarm_youtube_connection;
 use crate::core::filesystem::default_os_download_dir;
 use crate::core::models::{
     DownloadProgress, DownloadQualityPreset, DownloadStatus, DownloadTask, MediaKind, Platform,
@@ -60,8 +61,8 @@ use crate::ui::thumbnails::ThumbnailCache;
 const PREFETCH_CACHE_TTL: Duration = Duration::from_secs(240);
 /// Jumlah maksimum tautan yang disimpan di cache RAM.
 const PREFETCH_CACHE_MAX_ENTRIES: usize = 24;
-/// Debounce singkat sebelum memulai speculative prefetch setelah input URL berubah.
-const PREFETCH_DEBOUNCE: Duration = Duration::from_millis(160);
+/// Debounce sangat singkat sebelum memulai speculative prefetch setelah input URL berubah.
+const PREFETCH_DEBOUNCE: Duration = Duration::from_millis(60);
 
 /// Event asinkron dari worker Tokio menuju loop UI `egui`.
 enum AppEvent {
@@ -246,6 +247,15 @@ impl SimpanApp {
         };
 
         app.spawn_dependency_check();
+        if app
+            .settings
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+        {
+            app.runtime.spawn_blocking(prewarm_youtube_connection);
+        }
         app
     }
 

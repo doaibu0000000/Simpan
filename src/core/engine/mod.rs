@@ -10,6 +10,7 @@ pub mod playlist;
 pub mod progress;
 pub mod runner;
 pub mod updater;
+pub mod youtube_fast;
 
 use serde::{Deserialize, Serialize};
 
