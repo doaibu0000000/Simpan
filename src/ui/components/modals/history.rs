@@ -13,7 +13,7 @@ use crate::core::engine::audio::is_audio_preset;
 use crate::core::storage::history::{HistoryEntry, HistoryQueryResult};
 use crate::ui::icons::{colored_icon_button, paint_icon, IconKind};
 use crate::ui::theme::{SimpanPalette, ThemeMode};
-use crate::ui::thumbnails::ThumbnailCache;
+use crate::ui::thumbnails::{cover_uv_rect, ThumbnailCache};
 
 /// Aksi yang dipicu dari Flyout Riwayat Unduhan.
 pub enum HistoryAction {
@@ -37,26 +37,6 @@ impl HistoryModalState {
 
     pub fn close(&mut self) {
         self.open = false;
-    }
-}
-
-/// Menghitung koordinat UV center-crop (`UniformToFill`) agar thumbnail potret maupun lanskap
-/// mengisi kotak pratinjau riwayat secara proporsional tanpa distorsi.
-fn cover_uv_rect(tex_size: [usize; 2], target_w: f32, target_h: f32) -> Rect {
-    let tw = tex_size[0].max(1) as f32;
-    let th = tex_size[1].max(1) as f32;
-    let tex_aspect = tw / th;
-    let box_aspect = target_w / target_h;
-    if (tex_aspect - box_aspect).abs() < 0.01 {
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-    } else if tex_aspect > box_aspect {
-        let visible_u = box_aspect / tex_aspect;
-        let margin = (1.0 - visible_u) * 0.5;
-        Rect::from_min_max(pos2(margin, 0.0), pos2(1.0 - margin, 1.0))
-    } else {
-        let visible_v = tex_aspect / box_aspect;
-        let margin = (1.0 - visible_v) * 0.5;
-        Rect::from_min_max(pos2(0.0, margin), pos2(1.0, 1.0 - margin))
     }
 }
 

@@ -7,16 +7,39 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use egui::{pos2, ColorImage, Context, Rect, TextureFilter, TextureHandle, TextureOptions};
 use image::imageops::FilterType;
+use image::DynamicImage;
 
 use crate::core::http::fetch_bytes_blocking;
 
 const MAX_CACHED_TEXTURES: usize = 64;
-const MAX_THUMBNAIL_BYTES: usize = 3 * 1024 * 1024;
+const MAX_THUMBNAIL_BYTES: usize = 4 * 1024 * 1024;
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(8);
-const THUMB_MAX_WIDTH: u32 = 240;
-const THUMB_MAX_HEIGHT: u32 = 136;
+/// Batas sisi terpanjang thumbnail HD (720 px): menjaga gambar potret 9:16 (TikTok/Reels/Shorts)
+/// tetap super tajam di `405×720` dan lanskap 16:9 di `720×405` tanpa menggelembungkan VRAM.
+const THUMB_MAX_EDGE: u32 = 720;
+
+/// Menghitung koordinat UV center-crop (`UniformToFill`) agar thumbnail potret (9:16) maupun
+/// lanskap (16:9) mengisi kotak target secara utuh tanpa distorsi gepeng/melar.
+pub fn cover_uv_rect(tex_size: [usize; 2], target_w: f32, target_h: f32) -> Rect {
+    let tw = tex_size[0].max(1) as f32;
+    let th = tex_size[1].max(1) as f32;
+    let tex_aspect = tw / th;
+    let box_aspect = target_w / target_h;
+
+    if (tex_aspect - box_aspect).abs() < 0.01 {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    } else if tex_aspect > box_aspect {
+        let visible_u = box_aspect / tex_aspect;
+        let margin = (1.0 - visible_u) * 0.5;
+        Rect::from_min_max(pos2(margin, 0.0), pos2(1.0 - margin, 1.0))
+    } else {
+        let visible_v = tex_aspect / box_aspect;
+        let margin = (1.0 - visible_v) * 0.5;
+        Rect::from_min_max(pos2(0.0, margin), pos2(1.0, 1.0 - margin))
+    }
+}
 
 enum ThumbnailResult {
     Loaded { url: String, image: ColorImage },
@@ -58,8 +81,11 @@ impl ThumbnailCache {
             match msg {
                 ThumbnailResult::Loaded { url, image } => {
                     self.in_flight.remove(&url);
-                    let handle =
-                        ctx.load_texture(format!("thumb:{url}"), image, TextureOptions::LINEAR);
+                    let tex_opts = TextureOptions {
+                        mipmap_mode: Some(TextureFilter::Linear),
+                        ..TextureOptions::LINEAR
+                    };
+                    let handle = ctx.load_texture(format!("thumb:{url}"), image, tex_opts);
                     if !self.textures.contains_key(&url) {
                         self.order.push_back(url.clone());
                     }
@@ -127,12 +153,50 @@ impl ThumbnailCache {
     }
 }
 
+/// Menyesuaikan resolusi thumbnail secara proporsional hanya jika sisi terpanjang melebihi
+/// `THUMB_MAX_EDGE` (720 px) dengan filter `Lanczos3` agar gambar potret maupun lanskap
+/// selalu tampil super tajam tanpa buram.
+fn resize_thumbnail_preserving_sharpness(decoded: DynamicImage) -> DynamicImage {
+    if decoded.width() <= THUMB_MAX_EDGE && decoded.height() <= THUMB_MAX_EDGE {
+        decoded
+    } else {
+        decoded.resize(THUMB_MAX_EDGE, THUMB_MAX_EDGE, FilterType::Lanczos3)
+    }
+}
+
 fn fetch_and_decode_thumbnail(url: &str, proxy_url: Option<&str>) -> Result<ColorImage, String> {
     let bytes = fetch_bytes_blocking(url, proxy_url, THUMBNAIL_TIMEOUT, MAX_THUMBNAIL_BYTES)?;
     let decoded = image::load_from_memory(&bytes)
         .map_err(|err| format!("Gagal mendekode gambar thumbnail: {err}"))?;
-    let resized = decoded.resize(THUMB_MAX_WIDTH, THUMB_MAX_HEIGHT, FilterType::Triangle);
+    let resized = resize_thumbnail_preserving_sharpness(decoded);
     let rgba = resized.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Ok(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbaImage;
+
+    #[test]
+    fn portrait_thumbnail_preserves_hd_width_instead_of_crushing_to_76px() {
+        let img = DynamicImage::ImageRgba8(RgbaImage::new(576, 1024));
+        let resized = resize_thumbnail_preserving_sharpness(img);
+        assert_eq!(resized.width(), 405);
+        assert_eq!(resized.height(), 720);
+    }
+
+    #[test]
+    fn landscape_and_small_thumbnails_never_upscale_or_over_shrink() {
+        let hd = DynamicImage::ImageRgba8(RgbaImage::new(1280, 720));
+        let resized_hd = resize_thumbnail_preserving_sharpness(hd);
+        assert_eq!(resized_hd.width(), 720);
+        assert_eq!(resized_hd.height(), 405);
+
+        let medium = DynamicImage::ImageRgba8(RgbaImage::new(480, 360));
+        let resized_medium = resize_thumbnail_preserving_sharpness(medium);
+        assert_eq!(resized_medium.width(), 480);
+        assert_eq!(resized_medium.height(), 360);
+    }
 }

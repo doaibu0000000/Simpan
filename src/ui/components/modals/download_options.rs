@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use egui::epaint::RectShape;
 use egui::{
     pos2, vec2, Align, Align2, ComboBox, Context, CornerRadius, FontId, Frame, Id, Key, Layout,
     Margin, Modal, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
@@ -25,7 +26,7 @@ use crate::ui::icons::{
     close_circle_button, paint_icon, primary_action_button, secondary_button, IconKind,
 };
 use crate::ui::theme::{modal_frame, subtle_box_frame, SimpanPalette};
-use crate::ui::thumbnails::ThumbnailCache;
+use crate::ui::thumbnails::{cover_uv_rect, ThumbnailCache};
 
 /// Pilihan format tunggal yang dipilih pengguna dari modal kualitas.
 #[derive(Debug, Clone)]
@@ -538,8 +539,10 @@ fn show_clean_media_header(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
 
-        // Thumbnail 16:9 proporsional di sisi kiri
-        let (thumb_rect, _) = ui.allocate_exact_size(vec2(166.0, 96.0), Sense::hover());
+        // Thumbnail 16:9 proporsional di sisi kiri (center-crop UniformToFill + sudut bulat 6 px, tajam HD)
+        const THUMB_W: f32 = 166.0;
+        const THUMB_H: f32 = 96.0;
+        let (thumb_rect, _) = ui.allocate_exact_size(vec2(THUMB_W, THUMB_H), Sense::hover());
         ui.painter()
             .rect_filled(thumb_rect, CornerRadius::same(6), palette.surface_subtle);
 
@@ -557,12 +560,11 @@ fn show_clean_media_header(
         if let Some(handle) =
             thumb_url.and_then(|url| thumbnails.get_or_request(url, proxy_url, runtime, ui.ctx()))
         {
-            ui.painter().image(
-                handle.id(),
-                thumb_rect,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
+            let uv = cover_uv_rect(handle.resolution(), THUMB_W, THUMB_H);
+            ui.painter().add(egui::Shape::Rect(
+                RectShape::filled(thumb_rect, CornerRadius::same(6), egui::Color32::WHITE)
+                    .with_texture(handle.id(), uv),
+            ));
         } else {
             paint_icon(
                 ui.painter(),

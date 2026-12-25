@@ -20,7 +20,7 @@ use crate::core::formatters::{
 use crate::core::models::{DownloadQualityPreset, DownloadStatus, DownloadTask};
 use crate::ui::icons::{colored_icon_button, paint_icon, paint_refresh_icon, IconKind};
 use crate::ui::theme::{card_frame, SimpanPalette, ThemeMode};
-use crate::ui::thumbnails::ThumbnailCache;
+use crate::ui::thumbnails::{cover_uv_rect, ThumbnailCache};
 
 /// Aksi pada satu kartu tugas unduhan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,26 +111,6 @@ fn show_empty_state(ui: &mut Ui, palette: &SimpanPalette) {
                 .color(palette.text_muted),
         );
     });
-}
-
-/// Menghitung koordinat UV center-crop (`UniformToFill`) agar thumbnail potret (9:16) maupun
-/// lanskap (16:9) mengisi kotak 160×90 secara utuh tanpa distorsi gepeng.
-fn cover_uv_rect(tex_size: [usize; 2], target_w: f32, target_h: f32) -> Rect {
-    let tw = tex_size[0].max(1) as f32;
-    let th = tex_size[1].max(1) as f32;
-    let tex_aspect = tw / th;
-    let box_aspect = target_w / target_h;
-    if (tex_aspect - box_aspect).abs() < 0.01 {
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-    } else if tex_aspect > box_aspect {
-        let visible_u = box_aspect / tex_aspect;
-        let margin = (1.0 - visible_u) * 0.5;
-        Rect::from_min_max(pos2(margin, 0.0), pos2(1.0 - margin, 1.0))
-    } else {
-        let visible_v = tex_aspect / box_aspect;
-        let margin = (1.0 - visible_v) * 0.5;
-        Rect::from_min_max(pos2(0.0, margin), pos2(1.0, 1.0 - margin))
-    }
 }
 
 /// Menurunkan pil ekstensi bersih (`mp4`, `m4a`, `mp3`, `srt`) & pil resolusi/format bersih
