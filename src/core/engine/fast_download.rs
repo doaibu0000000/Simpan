@@ -58,7 +58,38 @@ const MAX_CHUNK_RETRIES: usize = 5;
 /// Jumlah soket Keep-Alive yang dipanaskan lebih dulu ke host CDN saat modal kualitas terbuka.
 const CDN_PREWARM_SOCKETS: usize = 6;
 
-/// Pool koneksi HTTP/1.1 Keep-Alive persisten lintas unduhan (16 soket per host CDN + TCP_NODELAY)
+/// Penghitung global jumlah unduhan paralel Rust yang sedang aktif bersamaan agar total soket
+/// lintas antrean selalu terkendali (~16–28 soket total) dan tidak memicu kongesti TCP/bufferbloat
+/// ketika pengguna menjalankan 2–6 unduhan sekaligus pada jalur internet 30–100 Mbps.
+static ACTIVE_FAST_DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
+
+struct ActiveDownloadGuard;
+
+impl ActiveDownloadGuard {
+    fn enter() -> (Self, usize) {
+        let active = ACTIVE_FAST_DOWNLOADS.fetch_add(1, Ordering::AcqRel) + 1;
+        (Self, active)
+    }
+}
+
+impl Drop for ActiveDownloadGuard {
+    fn drop(&mut self) {
+        ACTIVE_FAST_DOWNLOADS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Menghitung batas worker optimal per stream video & audio secara adaptif mengikuti jumlah
+/// unduhan yang aktif bersamaan (mencegah 80–120 soket saling bertabrakan di jalur ISP).
+pub(crate) fn adaptive_worker_caps(active_downloads: usize) -> (usize, usize) {
+    match active_downloads {
+        0 | 1 => (MAX_WORKERS_PER_STREAM, MAX_AUDIO_WORKERS_IN_REMUX), // 16 video + 4 audio
+        2 => (8, 2),                                                   // 2 × 10 = 20 soket
+        3 | 4 => (6, 2),                                               // 4 × 8  = 32 soket maks
+        _ => (4, 1),                                                   // 6 × 5  = 30 soket maks
+    }
+}
+
+/// Pool koneksi HTTP/1.1 Keep-Alive persisten lintas unduhan (160 soket total / 48 per host CDN)
 /// sehingga tidak perlu memuat ulang Root CA OS maupun melakukan handshake TLS berulang.
 static SHARED_DOWNLOAD_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
@@ -569,6 +600,8 @@ pub async fn run_fast_download(
     };
     let (progress_ticker, mut progress_rx) = progress_task;
 
+    let (_active_guard, active_count) = ActiveDownloadGuard::enter();
+    let (video_worker_cap, audio_worker_cap) = adaptive_worker_caps(active_count);
     let proxy_owned = proxy_url.map(ToString::to_string);
 
     let download_result: Result<PathBuf, FastDownloadError> = match &plan.mode {
@@ -580,7 +613,7 @@ pub async fn run_fast_download(
                 stream.clone(),
                 part_path.clone(),
                 proxy_owned.clone(),
-                MAX_WORKERS_PER_STREAM,
+                video_worker_cap,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 true,
@@ -633,7 +666,7 @@ pub async fn run_fast_download(
                 video.clone(),
                 video_part.clone(),
                 proxy_owned.clone(),
-                MAX_WORKERS_PER_STREAM,
+                video_worker_cap,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 false,
@@ -646,7 +679,7 @@ pub async fn run_fast_download(
                 audio.clone(),
                 audio_part.clone(),
                 proxy_owned.clone(),
-                MAX_AUDIO_WORKERS_IN_REMUX,
+                audio_worker_cap,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 false,
@@ -725,7 +758,7 @@ pub async fn run_fast_download(
                 audio.clone(),
                 audio_part.clone(),
                 proxy_owned.clone(),
-                MAX_WORKERS_PER_STREAM,
+                video_worker_cap,
                 Arc::clone(&downloaded_bytes),
                 Arc::clone(&total_bytes_shared),
                 true,
@@ -1509,6 +1542,14 @@ mod tests {
             expected_start = e + 1;
         }
         assert_eq!(expected_start, total);
+    }
+
+    #[test]
+    fn adaptive_worker_caps_prevent_socket_congestion_during_parallel_playlists() {
+        assert_eq!(adaptive_worker_caps(1), (16, 4));
+        assert_eq!(adaptive_worker_caps(2), (8, 2));
+        assert_eq!(adaptive_worker_caps(4), (6, 2));
+        assert_eq!(adaptive_worker_caps(6), (4, 1));
     }
 
     #[test]

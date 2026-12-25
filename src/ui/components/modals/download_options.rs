@@ -153,7 +153,7 @@ impl Default for DownloadOptionsState {
             selected_carousel_indexes: HashSet::new(),
             selected_playlist_ids: HashSet::new(),
             multi_preset: MultiPresetKey::Best,
-            playlist_concurrency: 4,
+            playlist_concurrency: 1,
             playlist_filter: String::new(),
         }
     }
@@ -204,7 +204,7 @@ impl DownloadOptionsState {
         &mut self,
         playlist: PlaylistInfo,
         parsed_url: Option<ParsedPlatformUrl>,
-        current_concurrency: usize,
+        _current_concurrency: usize,
     ) {
         self.selected_playlist_ids = playlist
             .entries
@@ -219,8 +219,8 @@ impl DownloadOptionsState {
         self.parsed_url = parsed_url;
         self.is_loading_playlist = false;
         self.multi_preset = MultiPresetKey::Best;
-        // Untuk playlist massal, tawarkan paralelisme cepat (minimal 4 bila masih default 2) agar melesat!
-        self.playlist_concurrency = current_concurrency.clamp(1, 6).max(4);
+        // Bawaan 1 video (Fokus maks 100% bandwidth ISP lewat 16 worker paralel tanpa terpecah/kongesti)
+        self.playlist_concurrency = 1;
         self.playlist_filter.clear();
         self.open = true;
     }
@@ -1605,17 +1605,19 @@ fn show_playlist_picker(
                     .size(13.0)
                     .color(palette.text_secondary),
             );
+            let selected_lbl = match state.playlist_concurrency {
+                1 => "1 video (Fokus maks)".to_string(),
+                n => format!("{n} video sekaligus"),
+            };
             ComboBox::from_id_salt("playlist_concurrency")
-                .selected_text(format!("{} video sekaligus", state.playlist_concurrency))
-                .width(142.0)
+                .selected_text(selected_lbl)
+                .width(162.0)
                 .show_ui(ui, |ui| {
-                    for n in [2usize, 3, 4, 6] {
-                        let lbl = if n == 6 {
-                            "6 video (Ekstrem)".to_string()
-                        } else if n == 4 {
-                            "4 video (Cepat)".to_string()
-                        } else {
-                            format!("{n} video sekaligus")
+                    for n in [1usize, 2, 3, 4, 6] {
+                        let lbl = match n {
+                            1 => "1 video (Fokus 100% ISP)".to_string(),
+                            6 => "6 video (Fiber 200+ Mbps)".to_string(),
+                            _ => format!("{n} video sekaligus"),
                         };
                         ui.selectable_value(&mut state.playlist_concurrency, n, lbl);
                     }
