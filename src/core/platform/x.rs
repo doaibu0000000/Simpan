@@ -424,11 +424,14 @@ mod tests {
             label: "480p MP4".to_string(),
             extension: "mp4".to_string(),
             resolution: Some("480p".to_string()),
+            width: Some(480),
+            height: Some(480),
             fps: Some(25),
             filesize_bytes: Some(420_000),
             has_video: true,
             has_audio: false,
             is_audio_only: false,
+            ..Default::default()
         }];
         assert!(is_likely_x_animated_gif(&silent_gif_formats, Some(4), None));
 
@@ -437,11 +440,14 @@ mod tests {
             label: "720p MP4".to_string(),
             extension: "mp4".to_string(),
             resolution: Some("720p".to_string()),
+            width: Some(1280),
+            height: Some(720),
             fps: Some(30),
             filesize_bytes: Some(5_000_000),
             has_video: true,
             has_audio: true,
             is_audio_only: false,
+            ..Default::default()
         }];
         assert!(!is_likely_x_animated_gif(
             &regular_video_formats,

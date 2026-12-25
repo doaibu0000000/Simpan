@@ -56,7 +56,7 @@ pub struct QualityPresetOption {
 
 /// Mengonversi metadata mentah `yt-dlp` bersama hasil deteksi URL menjadi domain model `MediaInfo`.
 pub fn normalize_media_info(raw: &RawYtDlpMetadata, parsed_url: &ParsedPlatformUrl) -> MediaInfo {
-    let formats = normalize_formats(&raw.formats);
+    let mut formats = normalize_formats(&raw.formats);
     let subtitles = normalize_subtitles(&raw.subtitles, &raw.automatic_captions);
 
     let id = non_empty_trimmed(Some(raw.id.as_str()))
@@ -86,6 +86,18 @@ pub fn normalize_media_info(raw: &RawYtDlpMetadata, parsed_url: &ParsedPlatformU
         });
 
     let duration_seconds = normalize_duration(raw.duration);
+
+    // Lengkapi estimasi ukuran berkas dari bitrate × durasi bila yt-dlp tidak menyertakan filesize
+    if let Some(dur) = duration_seconds.filter(|&d| d > 0) {
+        for fmt in &mut formats {
+            if fmt.filesize_bytes.is_none() {
+                if let Some(kbps) = fmt.bitrate_kbps.filter(|&b| b > 0) {
+                    fmt.filesize_bytes =
+                        Some(u64::from(kbps).saturating_mul(125).saturating_mul(dur));
+                }
+            }
+        }
+    }
 
     let title = match parsed_url.platform {
         Platform::TikTok => {
@@ -145,8 +157,8 @@ pub fn normalize_media_info(raw: &RawYtDlpMetadata, parsed_url: &ParsedPlatformU
 /// Format non-media (seperti storyboard `mhtml`) disingkirkan, lalu hasil diurutkan mulai dari
 /// resolusi video tertinggi hingga format audio-only dengan bitrate tertinggi.
 pub fn normalize_formats(raw_formats: &[RawYtDlpFormat]) -> Vec<FormatOption> {
-    let mut video_candidates: HashMap<(u32, String, bool), RankedFormat> = HashMap::new();
-    let mut audio_candidates: HashMap<(String, u32), RankedFormat> = HashMap::new();
+    let mut video_candidates: HashMap<(u32, String, String, bool), RankedFormat> = HashMap::new();
+    let mut audio_candidates: HashMap<(String, String, u32), RankedFormat> = HashMap::new();
 
     for raw in raw_formats {
         let Some(candidate) = parse_single_format(raw) else {
@@ -154,7 +166,12 @@ pub fn normalize_formats(raw_formats: &[RawYtDlpFormat]) -> Vec<FormatOption> {
         };
 
         if candidate.option.is_audio_only {
-            let key = (candidate.option.extension.clone(), candidate.bitrate_kbps);
+            let acodec_family = codec_family(candidate.option.acodec.as_deref());
+            let key = (
+                candidate.option.extension.clone(),
+                acodec_family,
+                candidate.bitrate_kbps,
+            );
             match audio_candidates.get(&key) {
                 Some(existing) if !candidate.is_better_than(existing) => {}
                 _ => {
@@ -163,9 +180,11 @@ pub fn normalize_formats(raw_formats: &[RawYtDlpFormat]) -> Vec<FormatOption> {
             }
         } else {
             let is_high_fps = candidate.option.fps.unwrap_or(0) >= 50;
+            let vcodec_family = codec_family(candidate.option.vcodec.as_deref());
             let key = (
                 candidate.height.unwrap_or(0),
                 candidate.option.extension.clone(),
+                vcodec_family,
                 is_high_fps,
             );
             match video_candidates.get(&key) {
@@ -454,11 +473,13 @@ impl RankedFormat {
     fn is_better_than(&self, other: &Self) -> bool {
         (
             self.option.has_audio,
+            self.option.filesize_bytes.is_some(),
             self.option.fps.unwrap_or(0),
             self.bitrate_kbps,
             self.option.filesize_bytes.unwrap_or(0),
         ) > (
             other.option.has_audio,
+            other.option.filesize_bytes.is_some(),
             other.option.fps.unwrap_or(0),
             other.bitrate_kbps,
             other.option.filesize_bytes.unwrap_or(0),
@@ -576,12 +597,36 @@ fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
         bitrate_kbps,
     );
 
+    let vcodec = raw
+        .vcodec
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| codec_is_present(c))
+        .map(ToString::to_string);
+    let acodec = raw
+        .acodec
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !is_gif_ext && codec_is_present(c))
+        .map(ToString::to_string);
+
+    let (raw_width, raw_height) = if is_audio_only {
+        (None, None)
+    } else {
+        (raw.width.filter(|&w| w > 0), raw.height.filter(|&h| h > 0))
+    };
+
     Some(RankedFormat {
         option: FormatOption {
             format_id: format_id.to_string(),
             label,
             extension,
             resolution,
+            width: raw_width,
+            height: raw_height,
+            vcodec,
+            acodec,
+            bitrate_kbps: (bitrate_kbps > 0).then_some(bitrate_kbps),
             fps,
             filesize_bytes,
             has_video,
@@ -591,6 +636,13 @@ fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
         height,
         bitrate_kbps,
     })
+}
+
+fn codec_family(codec: Option<&str>) -> String {
+    codec
+        .and_then(|c| c.split('.').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 fn build_format_label(
@@ -975,6 +1027,9 @@ mod tests {
         assert_eq!(normalized[0].format_id, "299");
         assert_eq!(normalized[0].label, "1080p MP4 (60fps)");
         assert_eq!(normalized[0].resolution.as_deref(), Some("1080p"));
+        assert_eq!(normalized[0].width, Some(1920));
+        assert_eq!(normalized[0].height, Some(1080));
+        assert_eq!(normalized[0].vcodec.as_deref(), Some("avc1"));
         assert_eq!(normalized[0].fps, Some(60));
         assert!(
             normalized[0].has_video && !normalized[0].has_audio && !normalized[0].is_audio_only

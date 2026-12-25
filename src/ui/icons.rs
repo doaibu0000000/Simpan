@@ -34,6 +34,8 @@ pub enum IconKind {
     Copy,
     Search,
     Subtitles,
+    Clock,
+    WatchScreen,
 }
 
 /// Menggambar ikon vektor di dalam kotak `rect` memakai warna `color`.
@@ -211,6 +213,20 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             painter.line_segment([p(0.60, 0.46), p(0.76, 0.46)], stroke);
             painter.line_segment([p(0.24, 0.62), p(0.38, 0.62)], stroke);
             painter.line_segment([p(0.48, 0.62), p(0.76, 0.62)], stroke);
+        }
+        IconKind::Clock => {
+            let center = rect.center();
+            let r = s * 0.38;
+            painter.circle_stroke(center, r, stroke);
+            painter.line_segment([center, p(0.50, 0.28)], stroke);
+            painter.line_segment([center, p(0.68, 0.56)], stroke);
+        }
+        IconKind::WatchScreen => {
+            let screen = Rect::from_min_max(p(0.12, 0.20), p(0.88, 0.74));
+            painter.rect_stroke(screen, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            let tri = vec![p(0.42, 0.34), p(0.64, 0.47), p(0.42, 0.60)];
+            painter.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+            painter.line_segment([p(0.34, 0.84), p(0.66, 0.84)], stroke);
         }
     }
 }
@@ -445,4 +461,61 @@ pub fn accent_link_button(ui: &mut Ui, palette: &SimpanPalette, label: &str) -> 
         .sense(Sense::click()),
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Tombol tutup bundar melayang (seperti tombol `×` sudut kanan atas pada dialog pilihan kualitas).
+pub fn close_circle_button(
+    ui: &mut Ui,
+    palette: &SimpanPalette,
+    size: f32,
+    tooltip: &str,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let base = Color32::from_rgb(0xC8, 0x1E, 0x26);
+        let fill = if response.is_pointer_button_down_on() {
+            Color32::from_rgb(0x9E, 0x14, 0x1B)
+        } else if response.hovered() {
+            Color32::from_rgb(0xDC, 0x26, 0x26)
+        } else {
+            base
+        };
+        let r = size * 0.5;
+        ui.painter().circle_filled(rect.center(), r, fill);
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(size * 0.46, size * 0.46));
+        paint_icon(ui.painter(), icon_rect, IconKind::Close, Color32::WHITE);
+        let _ = palette;
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+}
+
+/// Tombol aksi solid padat untuk kolom kanan tabel kualitas (`SIMPAN`).
+pub fn compact_save_button(
+    ui: &mut Ui,
+    palette: &SimpanPalette,
+    label: &str,
+    width: f32,
+    height: f32,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if response.is_pointer_button_down_on() {
+            palette.accent_active
+        } else if response.hovered() {
+            palette.accent_hover
+        } else {
+            palette.accent
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.5),
+            palette.accent_fg,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

@@ -1248,6 +1248,16 @@ impl eframe::App for SimpanApp {
         ) {
             DownloadOptionsAction::None => {}
             DownloadOptionsAction::Close => self.download_options.close(),
+            DownloadOptionsAction::WatchInBrowser(url) => {
+                if let Err(err) = opener::open_browser(&url) {
+                    self.toasts.push(
+                        ToastTone::Error,
+                        "Gagal membuka browser",
+                        Some(err.to_string()),
+                        None,
+                    );
+                }
+            }
             DownloadOptionsAction::LoadFullPlaylist => self.load_playlist_from_modal(),
             DownloadOptionsAction::SelectSingle(choice) => self.enqueue_single_choice(choice),
             DownloadOptionsAction::SelectCarousel { items, preset } => {

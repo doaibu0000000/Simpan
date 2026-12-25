@@ -100,7 +100,10 @@ pub fn format_preset_label(preset: &DownloadQualityPreset) -> String {
         DownloadQualityPreset::P480 => "480p SD".to_string(),
         DownloadQualityPreset::AudioMp3 => "Audio MP3".to_string(),
         DownloadQualityPreset::AudioM4a => "Audio M4A".to_string(),
-        DownloadQualityPreset::Custom(id) => format!("Format #{id}"),
+        DownloadQualityPreset::Custom(id) => {
+            let base = id.split('+').next().unwrap_or(id);
+            format!("Format #{base}")
+        }
     }
 }
 

@@ -46,13 +46,23 @@ pub enum MediaKind {
     Carousel,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormatOption {
     pub format_id: String,
     pub label: String,
     pub extension: String,
     pub resolution: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub vcodec: Option<String>,
+    #[serde(default)]
+    pub acodec: Option<String>,
+    #[serde(default)]
+    pub bitrate_kbps: Option<u32>,
     pub fps: Option<u32>,
     pub filesize_bytes: Option<u64>,
     pub has_video: bool,
