@@ -1,0 +1,10 @@
+# Normalisasi akhir baris konsisten lintas Windows, macOS, dan Linux
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Penandaan GitHub Linguist agar statistik bahasa hanya menghitung kode sumber Rust
+*.rs linguist-detectable=true
+docs/** linguist-documentation
+assets/** linguist-vendored
+*.md linguist-documentation
