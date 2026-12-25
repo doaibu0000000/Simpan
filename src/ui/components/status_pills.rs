@@ -35,6 +35,7 @@ pub enum PrefetchBadgeState {
 pub struct StatusPillsProps<'a> {
     pub live_detected: Option<&'a ParsedPlatformUrl>,
     pub prefetch_state: PrefetchBadgeState,
+    pub playlist_preview_count: Option<usize>,
     pub rate_limit: Option<&'a str>,
     pub missing_deps: &'a [String],
     pub yt_dlp_status: Option<&'a YtDlpUpdateStatus>,
@@ -88,29 +89,43 @@ pub fn show_status_pills(
                         .strong()
                         .color(palette.text_primary),
                 );
+                let is_playlist = parsed.kind_hint == MediaKind::Playlist;
                 match props.prefetch_state {
                     PrefetchBadgeState::Ready => {
+                        let ready_text = if is_playlist {
+                            match props.playlist_preview_count {
+                                Some(n) => format!("· Playlist ({n} video) · Siap instan"),
+                                None => "· Playlist · Siap instan".to_string(),
+                            }
+                        } else {
+                            "· Siap instan".to_string()
+                        };
                         ui.label(
-                            RichText::new("· Siap instan")
+                            RichText::new(ready_text)
                                 .size(12.0)
                                 .strong()
                                 .color(palette.accent),
                         );
                     }
                     PrefetchBadgeState::Loading => {
+                        let loading_text = if is_playlist {
+                            "· Playlist · Menyiapkan daftar..."
+                        } else {
+                            "· Menyiapkan cepat..."
+                        };
                         ui.label(
-                            RichText::new("· Menyiapkan cepat...")
+                            RichText::new(loading_text)
                                 .size(12.0)
                                 .color(palette.text_secondary),
                         );
                     }
                     PrefetchBadgeState::Idle => {
-                        let kind_label = if parsed.kind_hint == MediaKind::Playlist {
-                            "Playlist"
+                        let kind_label = if is_playlist {
+                            "Playlist (semua video)"
                         } else if parsed.kind_hint == MediaKind::Carousel {
                             "Carousel"
                         } else if parsed.is_short_link {
-                            "Tautan pendek"
+                            "Video tunggal"
                         } else {
                             "Video publik"
                         };

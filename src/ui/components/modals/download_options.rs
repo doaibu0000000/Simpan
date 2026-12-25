@@ -204,6 +204,9 @@ impl DownloadOptionsState {
             .filter(|e| e.is_available)
             .map(|e| e.id.clone())
             .collect();
+        self.media = None;
+        self.presets.clear();
+        self.carousel_items.clear();
         self.playlist = Some(playlist);
         self.parsed_url = parsed_url;
         self.is_loading_playlist = false;

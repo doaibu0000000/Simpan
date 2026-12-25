@@ -84,6 +84,10 @@ enum AppEvent {
         normalized_url: String,
         formats: Vec<FormatOption>,
     },
+    PlaylistPrefetched {
+        normalized_url: String,
+        response: FetchPlaylistInfoResponse,
+    },
     PlaylistInspected {
         response: FetchPlaylistInfoResponse,
         from_modal: bool,
@@ -178,7 +182,11 @@ pub struct SimpanApp {
     prefetch_cache: HashMap<String, (Instant, FetchMediaInfoResponse)>,
     prefetch_in_flight: HashSet<String>,
     pending_inspect_url: Option<String>,
-    prefetch_debounce_candidate: Option<(String, Instant)>,
+    prefetch_debounce_candidate: Option<(String, bool, Instant)>,
+    // Speculative prefetch & cache daftar playlist YouTube (mis. /playlist?list= & /show/VL...)
+    playlist_prefetch_cache: HashMap<String, (Instant, FetchPlaylistInfoResponse)>,
+    playlist_prefetch_in_flight: HashSet<String>,
+    pending_playlist_url: Option<String>,
     // Saluran hidrasi latar belakang URL stream (cadangan otomatis bila jalur cepat tanpa URL)
     hydration_channels: HashMap<String, tokio::sync::watch::Receiver<HydrationState>>,
 
@@ -250,6 +258,9 @@ impl SimpanApp {
             prefetch_in_flight: HashSet::new(),
             pending_inspect_url: None,
             prefetch_debounce_candidate: None,
+            playlist_prefetch_cache: HashMap::new(),
+            playlist_prefetch_in_flight: HashSet::new(),
+            pending_playlist_url: None,
             hydration_channels: HashMap::new(),
             download_options: DownloadOptionsState::default(),
             history_modal: HistoryModalState::default(),
@@ -340,6 +351,55 @@ impl SimpanApp {
         }
         self.prefetch_cache
             .insert(normalized_url, (Instant::now(), resp));
+    }
+
+    fn get_cached_playlist(&mut self, normalized_url: &str) -> Option<FetchPlaylistInfoResponse> {
+        if let Some((stored_at, resp)) = self.playlist_prefetch_cache.get(normalized_url) {
+            if stored_at.elapsed() < PREFETCH_CACHE_TTL {
+                return Some(resp.clone());
+            }
+        }
+        self.playlist_prefetch_cache.remove(normalized_url);
+        None
+    }
+
+    fn insert_cached_playlist(&mut self, normalized_url: String, resp: FetchPlaylistInfoResponse) {
+        if self.playlist_prefetch_cache.len() >= PREFETCH_CACHE_MAX_ENTRIES {
+            if let Some(oldest_key) = self
+                .playlist_prefetch_cache
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.playlist_prefetch_cache.remove(&oldest_key);
+            }
+        }
+        self.playlist_prefetch_cache
+            .insert(normalized_url, (Instant::now(), resp));
+    }
+
+    fn maybe_schedule_playlist_prefetch(&mut self, normalized_url: &str) {
+        if self.get_cached_playlist(normalized_url).is_some()
+            || self.playlist_prefetch_in_flight.contains(normalized_url)
+            || self.playlist_prefetch_in_flight.len() >= 2
+        {
+            return;
+        }
+        let url = normalized_url.to_string();
+        self.playlist_prefetch_in_flight.insert(url.clone());
+
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let settings = self.settings.clone();
+
+        self.runtime.spawn(async move {
+            let response = fetch_playlist_info(&url, &settings).await;
+            let _ = tx.send(AppEvent::PlaylistPrefetched {
+                normalized_url: url,
+                response,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn maybe_schedule_prefetch(&mut self, normalized_url: &str) {
@@ -516,16 +576,44 @@ impl SimpanApp {
         self.url_error = None;
 
         if parsed.platform == Platform::YouTube && parsed.kind_hint == MediaKind::Playlist {
+            let url = parsed.normalized_url.clone();
+            // 1. Cache HIT playlist -> modal Pemilih Playlist terbuka INSTAN dalam 0 ms!
+            if let Some(cached) = self.get_cached_playlist(&url) {
+                self.is_inspecting = false;
+                self.pending_playlist_url = None;
+                if cached.ok {
+                    if let Some(playlist) = cached.playlist {
+                        self.download_options
+                            .open_playlist(playlist, cached.parsed_url);
+                    }
+                } else {
+                    self.url_error = Some(
+                        cached
+                            .error
+                            .map(|e| e.message)
+                            .unwrap_or_else(|| "Gagal memeriksa playlist YouTube.".to_string()),
+                    );
+                }
+                return;
+            }
+
+            // 2. Prefetch playlist sedang berjalan -> tempel langsung tanpa spawn yt-dlp ganda!
             self.is_inspecting = true;
+            self.pending_playlist_url = Some(url.clone());
+            if self.playlist_prefetch_in_flight.contains(&url) {
+                return;
+            }
+
+            // 3. Cache MISS -> ambil daftar playlist sekarang
+            self.playlist_prefetch_in_flight.insert(url.clone());
             let tx = self.tx.clone();
             let ctx = self.ctx.clone();
             let settings = self.settings.clone();
-            let url = parsed.normalized_url.clone();
             self.runtime.spawn(async move {
                 let response = fetch_playlist_info(&url, &settings).await;
-                let _ = tx.send(AppEvent::PlaylistInspected {
+                let _ = tx.send(AppEvent::PlaylistPrefetched {
+                    normalized_url: url,
                     response,
-                    from_modal: false,
                 });
                 ctx.request_repaint();
             });
@@ -810,11 +898,33 @@ impl SimpanApp {
             }
         };
 
+        let norm_playlist_url = self
+            .download_options
+            .parsed_url
+            .as_ref()
+            .map(|p| p.normalized_url.clone());
+
         self.download_options.close();
         self.url_text.clear();
         self.url_error = None;
         self.prefetch_debounce_candidate = None;
+        if let Some(u) = norm_playlist_url {
+            self.clipboard_dismissed_url = Some(u);
+        }
         self.clipboard_suggestion = None;
+
+        let (preset_ext, preset_fmt) = match &preset {
+            DownloadQualityPreset::AudioMp3 => (Some("mp3".to_string()), Some("MP3".to_string())),
+            DownloadQualityPreset::AudioM4a => (Some("m4a".to_string()), Some("M4A".to_string())),
+            DownloadQualityPreset::P1080 => (Some("mp4".to_string()), Some("1080p".to_string())),
+            DownloadQualityPreset::P720 => (Some("mp4".to_string()), Some("720p".to_string())),
+            DownloadQualityPreset::P480 => (Some("mp4".to_string()), Some("480p".to_string())),
+            DownloadQualityPreset::Best => (Some("mp4".to_string()), Some("Terbaik".to_string())),
+            DownloadQualityPreset::SubtitleOnly => {
+                (Some("srt".to_string()), Some("Subtitle".to_string()))
+            }
+            DownloadQualityPreset::Custom(_) => (None, None),
+        };
 
         let sink = self.make_queue_sink();
         let _enter = self.runtime.enter();
@@ -830,8 +940,8 @@ impl SimpanApp {
                 title: Some(entry.title),
                 thumbnail_url: entry.thumbnail_url,
                 duration_seconds: entry.duration_seconds,
-                file_ext: None,
-                format_display: None,
+                file_ext: preset_ext.clone(),
+                format_display: preset_fmt.clone(),
                 audio_quality: Some(self.settings.default_audio_quality),
                 custom_filename_stem: None,
                 embed_subtitles: false,
@@ -1147,6 +1257,43 @@ impl SimpanApp {
                     self.download_options
                         .hydrate_formats(&normalized_url, &formats);
                 }
+                AppEvent::PlaylistPrefetched {
+                    normalized_url,
+                    response,
+                } => {
+                    self.playlist_prefetch_in_flight.remove(&normalized_url);
+                    if response.ok {
+                        if let Some(pl) = response.playlist.as_ref() {
+                            if let Some(thumb) =
+                                pl.entries.iter().find_map(|e| e.thumbnail_url.as_deref())
+                            {
+                                let _ = self.thumbnails.get_or_request(
+                                    thumb,
+                                    self.settings.proxy_url.as_deref(),
+                                    self.runtime.handle(),
+                                    &self.ctx,
+                                );
+                            }
+                        }
+                        self.insert_cached_playlist(normalized_url.clone(), response.clone());
+                    }
+
+                    if self.pending_playlist_url.as_deref() == Some(normalized_url.as_str()) {
+                        self.pending_playlist_url = None;
+                        self.is_inspecting = false;
+                        if response.ok {
+                            if let Some(playlist) = response.playlist {
+                                self.download_options
+                                    .open_playlist(playlist, response.parsed_url);
+                            }
+                        } else {
+                            self.url_error =
+                                Some(response.error.map(|e| e.message).unwrap_or_else(|| {
+                                    "Gagal memeriksa playlist YouTube.".to_string()
+                                }));
+                        }
+                    }
+                }
                 AppEvent::PlaylistInspected {
                     response,
                     from_modal,
@@ -1357,10 +1504,15 @@ impl eframe::App for SimpanApp {
         self.thumbnails.poll(ctx);
         self.poll_clipboard_if_enabled();
 
-        if let Some((candidate_url, since)) = self.prefetch_debounce_candidate.clone() {
+        if let Some((candidate_url, is_playlist, since)) = self.prefetch_debounce_candidate.clone()
+        {
             if since.elapsed() >= PREFETCH_DEBOUNCE {
                 self.prefetch_debounce_candidate = None;
-                self.maybe_schedule_prefetch(&candidate_url);
+                if is_playlist {
+                    self.maybe_schedule_playlist_prefetch(&candidate_url);
+                } else {
+                    self.maybe_schedule_prefetch(&candidate_url);
+                }
             } else {
                 ctx.request_repaint_after(PREFETCH_DEBOUNCE.saturating_sub(since.elapsed()));
             }
@@ -1431,18 +1583,27 @@ impl eframe::App for SimpanApp {
                     }
                 };
 
-                // Picu speculative background prefetch otomatis begitu tautan valid ditempel/diketik!
+                // Picu speculative background prefetch otomatis begitu tautan valid ditempel/diketik
+                // (mendukung video tunggal maupun playlist /show/VL... & /playlist?list=...)!
                 if self.url_text != prev_url {
                     if let Some(ref parsed) = live_detected {
-                        if parsed.kind_hint != MediaKind::Playlist {
-                            if self.url_text.len().saturating_sub(prev_url.len()) >= 12 {
-                                self.prefetch_debounce_candidate = None;
+                        let is_yt_playlist = parsed.platform == Platform::YouTube
+                            && parsed.kind_hint == MediaKind::Playlist;
+                        let is_paste = self.url_text.len().saturating_sub(prev_url.len()) >= 12;
+                        if is_paste {
+                            self.prefetch_debounce_candidate = None;
+                            if is_yt_playlist {
+                                self.maybe_schedule_playlist_prefetch(&parsed.normalized_url);
+                            } else if parsed.kind_hint != MediaKind::Playlist {
                                 self.maybe_schedule_prefetch(&parsed.normalized_url);
-                            } else {
-                                self.prefetch_debounce_candidate =
-                                    Some((parsed.normalized_url.clone(), Instant::now()));
-                                ctx.request_repaint_after(PREFETCH_DEBOUNCE);
                             }
+                        } else if is_yt_playlist || parsed.kind_hint != MediaKind::Playlist {
+                            self.prefetch_debounce_candidate = Some((
+                                parsed.normalized_url.clone(),
+                                is_yt_playlist,
+                                Instant::now(),
+                            ));
+                            ctx.request_repaint_after(PREFETCH_DEBOUNCE);
                         } else {
                             self.prefetch_debounce_candidate = None;
                         }
@@ -1451,21 +1612,44 @@ impl eframe::App for SimpanApp {
                     }
                 }
 
-                let prefetch_state = if let Some(ref parsed) = live_detected {
-                    if self
-                        .prefetch_cache
-                        .get(&parsed.normalized_url)
-                        .is_some_and(|(ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL)
-                    {
-                        PrefetchBadgeState::Ready
-                    } else if self.prefetch_in_flight.contains(&parsed.normalized_url) {
-                        PrefetchBadgeState::Loading
+                let (prefetch_state, playlist_preview_count) =
+                    if let Some(ref parsed) = live_detected {
+                        if parsed.platform == Platform::YouTube
+                            && parsed.kind_hint == MediaKind::Playlist
+                        {
+                            if let Some((ts, resp)) =
+                                self.playlist_prefetch_cache.get(&parsed.normalized_url)
+                            {
+                                if ts.elapsed() < PREFETCH_CACHE_TTL && resp.ok {
+                                    (
+                                        PrefetchBadgeState::Ready,
+                                        resp.playlist.as_ref().map(|p| p.available_count),
+                                    )
+                                } else {
+                                    (PrefetchBadgeState::Idle, None)
+                                }
+                            } else if self
+                                .playlist_prefetch_in_flight
+                                .contains(&parsed.normalized_url)
+                            {
+                                (PrefetchBadgeState::Loading, None)
+                            } else {
+                                (PrefetchBadgeState::Idle, None)
+                            }
+                        } else if self
+                            .prefetch_cache
+                            .get(&parsed.normalized_url)
+                            .is_some_and(|(ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL)
+                        {
+                            (PrefetchBadgeState::Ready, None)
+                        } else if self.prefetch_in_flight.contains(&parsed.normalized_url) {
+                            (PrefetchBadgeState::Loading, None)
+                        } else {
+                            (PrefetchBadgeState::Idle, None)
+                        }
                     } else {
-                        PrefetchBadgeState::Idle
-                    }
-                } else {
-                    PrefetchBadgeState::Idle
-                };
+                        (PrefetchBadgeState::Idle, None)
+                    };
 
                 pill_action = show_status_pills(
                     ui,
@@ -1473,6 +1657,7 @@ impl eframe::App for SimpanApp {
                     StatusPillsProps {
                         live_detected: live_detected.as_ref(),
                         prefetch_state,
+                        playlist_preview_count,
                         rate_limit: self.settings.download_rate_limit.as_deref(),
                         missing_deps: &missing_deps,
                         yt_dlp_status: self.yt_dlp_status.as_ref(),

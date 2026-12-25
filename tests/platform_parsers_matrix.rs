@@ -42,6 +42,20 @@ fn parses_all_seven_platforms_canonical_short_and_tracking_stripped_urls() {
             MediaKind::Playlist,
             false,
         ),
+        (
+            "https://www.youtube.com/show/VLPLva4ce7I-goQ6jgMigDCjCrYIOyPn6SKQ?sbp=KgtrT3NFbEZrWnkxd0AB",
+            Platform::YouTube,
+            "https://www.youtube.com/playlist?list=PLva4ce7I-goQ6jgMigDCjCrYIOyPn6SKQ",
+            MediaKind::Playlist,
+            false,
+        ),
+        (
+            "https://youtu.be/kOsElFkZy1w",
+            Platform::YouTube,
+            "https://www.youtube.com/watch?v=kOsElFkZy1w",
+            MediaKind::Video,
+            true,
+        ),
         // 2. TikTok
         (
             "https://www.tiktok.com/@kreator.id/video/7345678901234567890?is_from_webapp=1&sender_device=pc",

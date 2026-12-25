@@ -399,7 +399,9 @@ pub async fn fetch_playlist_info_with_binary_full_options(
 
 /// Inspeksi playlist YouTube memakai binary `yt-dlp` di sistem dan pengaturan aktif.
 pub async fn fetch_playlist_info(url: &str, settings: &AppSettings) -> FetchPlaylistInfoResponse {
-    let binary = find_binary_in_path(YT_DLP_BINARY).unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+    let binary = cached_binary_in_path(YT_DLP_BINARY)
+        .or_else(|| find_binary_in_path(YT_DLP_BINARY))
+        .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
     fetch_playlist_info_with_binary_full_options(
         &binary,
         url,
