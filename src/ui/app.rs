@@ -621,6 +621,9 @@ impl SimpanApp {
         self.download_options.close();
         self.url_text.clear();
         self.url_error = None;
+        self.prefetch_debounce_candidate = None;
+        self.clipboard_dismissed_url = Some(norm_url.clone());
+        self.clipboard_suggestion = None;
 
         let mut direct_plan = choice.direct_plan;
         let mut pending_hydration = None;
@@ -742,6 +745,9 @@ impl SimpanApp {
         self.download_options.close();
         self.url_text.clear();
         self.url_error = None;
+        self.prefetch_debounce_candidate = None;
+        self.clipboard_dismissed_url = Some(media.url.clone());
+        self.clipboard_suggestion = None;
 
         let payload = StartDownloadPayload {
             url: media.url,
@@ -803,6 +809,8 @@ impl SimpanApp {
         self.download_options.close();
         self.url_text.clear();
         self.url_error = None;
+        self.prefetch_debounce_candidate = None;
+        self.clipboard_suggestion = None;
 
         let sink = self.make_queue_sink();
         let _enter = self.runtime.enter();
@@ -1191,6 +1199,23 @@ impl SimpanApp {
                                     p.speed_bytes_per_sec = None;
                                     p.eta_seconds = Some(0);
                                 }
+                                // Kembalikan kotak input tautan ke kondisi awal yang bersih setelah selesai mengunduh
+                                let completed_url = task.request.url.clone();
+                                let completed_norm = detect_platform_url(&completed_url)
+                                    .map(|p| p.normalized_url)
+                                    .unwrap_or_else(|_| completed_url.clone());
+                                let input_norm = detect_platform_url(self.url_text.trim())
+                                    .map(|p| p.normalized_url)
+                                    .ok();
+                                if self.url_text.trim() == completed_url
+                                    || input_norm.as_deref() == Some(completed_norm.as_str())
+                                {
+                                    self.url_text.clear();
+                                    self.url_error = None;
+                                    self.prefetch_debounce_candidate = None;
+                                }
+                                self.clipboard_dismissed_url = Some(completed_norm);
+                                self.clipboard_suggestion = None;
                             }
                             DownloadStatus::Cancelled => {
                                 task.error_message = None;
@@ -1585,7 +1610,6 @@ impl eframe::App for SimpanApp {
                 }
             }
             DownloadRowAction::ExtractAgain(url) => {
-                self.url_text = url.clone();
                 self.inspect_url_and_open_options(url);
             }
             DownloadRowAction::Remove(task_id) => {

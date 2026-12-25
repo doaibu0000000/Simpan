@@ -181,39 +181,48 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             )));
         }
         IconKind::FolderSolid => {
-            // Mengikuti bentuk presisi FontAwesome 6 Regular FolderOpen (U+F07C):
-            // bingkai folder belakang berongga (outline) + tutup depan miring penuh (solid).
-            let back_stroke = Stroke::new((s * 0.088).clamp(1.2, 1.9), color);
+            // Kontur matematis presisi dari font FontAwesome 6 Regular FolderOpen (U+F07C)
+            // yang dibedah via REA (rasio aspek asli 112,51 : 87,50 -> 1,286 : 1).
+            let fy = |ny: f32| 0.11 + ny * 0.78;
+            let fp = |nx: f32, ny: f32| p(nx, fy(ny));
+            let back_stroke = Stroke::new((s * 0.088).clamp(1.25, 1.9), color);
+
+            // Bingkai belakang berongga mengikuti centerline kontur TrueType U+F07C
             let back_pts = vec![
-                p(0.07, 0.74),
-                p(0.07, 0.24),
-                p(0.10, 0.17),
-                p(0.16, 0.14),
-                p(0.34, 0.14),
-                p(0.39, 0.16),
-                p(0.47, 0.24),
-                p(0.70, 0.24),
-                p(0.76, 0.27),
-                p(0.78, 0.33),
-                p(0.78, 0.39),
+                fp(0.042, 0.857),
+                fp(0.042, 0.143),
+                fp(0.056, 0.084),
+                fp(0.111, 0.054),
+                fp(0.316, 0.054),
+                fp(0.365, 0.080),
+                fp(0.462, 0.196),
+                fp(0.722, 0.196),
+                fp(0.776, 0.228),
+                fp(0.792, 0.286),
+                fp(0.792, 0.365),
             ];
             painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
                 back_pts,
                 back_stroke,
             )));
 
-            // Tutup depan miring solid berbentuk poligon cembung mulus
+            // Tutup depan miring solid mengikuti titik sudut eksak TrueType U+F07C
             let flap_pts = vec![
-                p(0.22, 0.45),
-                p(0.27, 0.43),
-                p(0.92, 0.43),
-                p(0.96, 0.46),
-                p(0.96, 0.51),
-                p(0.82, 0.81),
-                p(0.77, 0.85),
-                p(0.14, 0.85),
-                p(0.08, 0.82),
-                p(0.06, 0.76),
+                fp(0.207, 0.469),
+                fp(0.227, 0.440),
+                fp(0.257, 0.429),
+                fp(0.944, 0.429),
+                fp(0.991, 0.462),
+                fp(1.000, 0.495),
+                fp(0.995, 0.531),
+                fp(0.828, 0.960),
+                fp(0.807, 0.989),
+                fp(0.776, 1.000),
+                fp(0.111, 1.000),
+                fp(0.068, 0.988),
+                fp(0.033, 0.958),
+                fp(0.009, 0.912),
+                fp(0.000, 0.857),
             ];
             painter.add(egui::Shape::convex_polygon(flap_pts, color, Stroke::NONE));
         }
@@ -254,26 +263,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             paint_refresh_icon(painter, rect, color, 0.0);
         }
         IconKind::ReloadArrow => {
-            // Mengikuti bentuk presisi Segoe MDL2 Refresh (U+E72C):
-            // busur lingkaran tipis ~305° searah jarum jam dengan celah di kiri-atas & panah tajam.
-            let r_stroke = Stroke::new((s * 0.078).clamp(1.15, 1.55), color);
+            // Kontur matematis presisi dari font Windows Segoe MDL2 Assets Refresh (U+E72C):
+            // busur lingkaran radius 0,46875 mulai jam 12:30 (-1,300 rad) memutar searah jarum jam
+            // hingga kiri-atas (+4,265 rad) + kepala panah siku-siku `┐` eksak di (0,125..0,344, 0,031..0,250).
+            let r_stroke = Stroke::new((s * 0.072).clamp(1.15, 1.55), color);
             let center = rect.center();
-            let r = s * 0.41;
-            let start = -1.35_f32;
-            let end = start + TAU * 0.84;
+            let r = s * 0.468_75;
+            let start = -1.300_f32;
+            let end = start + 5.565_f32;
             paint_arc(painter, center, r, start, end, r_stroke);
 
-            // Kepala panah L/V presisi di titik akhir busur (kiri-atas)
-            let tip = pos2(center.x + end.cos() * r, center.y + end.sin() * r);
-            let head = s * 0.22;
-            painter.line_segment(
-                [tip, pos2(tip.x - head * 0.18, tip.y - head * 0.92)],
-                r_stroke,
-            );
-            painter.line_segment(
-                [tip, pos2(tip.x + head * 0.92, tip.y - head * 0.14)],
-                r_stroke,
-            );
+            // Kepala panah siku-siku `┐` eksak sesuai kontur segmdl2.ttf U+E72C
+            let arrow = vec![p(0.125, 0.031), p(0.344, 0.031), p(0.344, 0.250)];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                arrow, r_stroke,
+            )));
         }
         IconKind::Play => {
             let tri = vec![p(0.30, 0.20), p(0.80, 0.50), p(0.30, 0.80)];
