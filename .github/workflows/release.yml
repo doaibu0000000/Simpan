@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag rilis opsional (mis. v2.0.0)"
+        description: "Tag rilis opsional (mis. v2.1.0)"
         required: false
-        default: "v2.0.0"
+        default: "v2.1.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -36,7 +36,7 @@ jobs:
       - run: cargo test
 
   bangun-rilis:
-    name: Bangun Biner (${{ matrix.label }})
+    name: Bangun Installer (${{ matrix.label }})
     needs: verifikasi
     strategy:
       fail-fast: false
@@ -46,17 +46,14 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_suffix: windows-x64
-            ext: .exe
           - label: Linux x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact_suffix: linux-x64
-            ext: ""
           - label: macOS Apple Silicon
             os: macos-15
             target: aarch64-apple-darwin
             artifact_suffix: macos-arm64
-            ext: ""
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -77,33 +74,169 @@ jobs:
       - name: Kompilasi biner rilis optimal
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Kemas arsip rilis (Windows ZIP)
+      - name: Kemas Windows Setup.exe (Inno Setup) & Portable .exe
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\simpan.exe" "dist-release\simpan.exe"
-          Copy-Item "README.md", "LICENSE" "dist-release\"
-          Compress-Archive -Path "dist-release\*" -DestinationPath "Simpan-$env:TAG_NAME-${{ matrix.artifact_suffix }}.zip" -CompressionLevel Optimal -Force
+          $tag = $env:TAG_NAME
+          $ver = $tag.TrimStart('v')
+          $exeSrc = (Resolve-Path "target\${{ matrix.target }}\release\simpan.exe").Path
+          $icoSrc = (Resolve-Path "assets\icon.ico").Path
+          $licSrc = (Resolve-Path "LICENSE").Path
 
-      - name: Kemas arsip rilis (Linux / macOS TAR.GZ)
-        if: runner.os != 'Windows'
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          $outDir = (Resolve-Path "release-out").Path
+
+          # 1. Biner portabel langsung (.exe) tanpa perlu ekstrak ZIP
+          Copy-Item $exeSrc "$outDir\Simpan-$tag-windows-x64.exe" -Force
+
+          # 2. Installer Windows native (.exe Setup) via Inno Setup 6
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command iscc -ErrorAction Stop).Source
+          }
+
+          $issContent = @"
+          [Setup]
+          AppId={{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}}
+          AppName=Simpan
+          AppVersion=$ver
+          AppVerName=Simpan $tag
+          AppPublisher=Doa Ibu & Dev Vis
+          AppPublisherURL=https://github.com/doaibu0000000/simpan
+          AppSupportURL=https://github.com/doaibu0000000/simpan/issues
+          DefaultDirName={localappdata}\Simpan
+          DefaultGroupName=Simpan
+          DisableProgramGroupPage=yes
+          PrivilegesRequired=lowest
+          LicenseFile=$licSrc
+          SetupIconFile=$icoSrc
+          UninstallDisplayIcon={app}\simpan.exe
+          UninstallDisplayName=Simpan $tag
+          OutputDir=$outDir
+          OutputBaseFilename=Simpan-$tag-windows-x64-Setup
+          Compression=lzma2/ultra64
+          SolidCompression=yes
+          WizardStyle=modern
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          CloseApplications=force
+          CloseApplicationsFilter=simpan.exe
+
+          [Languages]
+          Name: "default"; MessagesFile: "compiler:Default.isl"
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Buat pintasan Simpan di Desktop"; GroupDescription: "Pintasan Tambahan:"
+
+          [Files]
+          Source: "$exeSrc"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "$licSrc"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Icons]
+          Name: "{autoprograms}\Simpan"; Filename: "{app}\simpan.exe"; IconFilename: "{app}\simpan.exe"
+          Name: "{autodesktop}\Simpan"; Filename: "{app}\simpan.exe"; IconFilename: "{app}\simpan.exe"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\simpan.exe"; Description: "Jalankan Simpan sekarang"; Flags: nowait postinstall skipifsilent
+          "@
+
+          $issPath = Join-Path $env:RUNNER_TEMP "simpan-installer.iss"
+          Set-Content -Path $issPath -Value $issContent -Encoding UTF8
+          & $iscc $issPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem release-out | Format-Table Name, Length -AutoSize
+
+      - name: Kemas macOS .dmg (Simpan.app)
+        if: runner.os == 'macOS'
         env:
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
-          mkdir -p dist-release
-          cp "target/${{ matrix.target }}/release/simpan" "dist-release/simpan"
-          chmod +x "dist-release/simpan"
-          cp README.md LICENSE dist-release/
-          tar -czf "Simpan-${TAG_NAME}-${{ matrix.artifact_suffix }}.tar.gz" -C dist-release .
+          VER="${TAG_NAME#v}"
+          mkdir -p release-out dmg-stage/Simpan.app/Contents/MacOS dmg-stage/Simpan.app/Contents/Resources
+          cp "target/${{ matrix.target }}/release/simpan" "dmg-stage/Simpan.app/Contents/MacOS/Simpan"
+          chmod +x "dmg-stage/Simpan.app/Contents/MacOS/Simpan"
+
+          mkdir -p Simpan.iconset
+          sips -z 16 16   assets/icon.png --out Simpan.iconset/icon_16x16.png
+          sips -z 32 32   assets/icon.png --out Simpan.iconset/icon_16x16@2x.png
+          sips -z 32 32   assets/icon.png --out Simpan.iconset/icon_32x32.png
+          sips -z 64 64   assets/icon.png --out Simpan.iconset/icon_32x32@2x.png
+          sips -z 128 128 assets/icon.png --out Simpan.iconset/icon_128x128.png
+          sips -z 256 256 assets/icon.png --out Simpan.iconset/icon_128x128@2x.png
+          sips -z 256 256 assets/icon.png --out Simpan.iconset/icon_256x256.png
+          iconutil -c icns Simpan.iconset -o dmg-stage/Simpan.app/Contents/Resources/Simpan.icns
+
+          cat > dmg-stage/Simpan.app/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Simpan</string>
+            <key>CFBundleDisplayName</key><string>Simpan</string>
+            <key>CFBundleIdentifier</key><string>id.doaibu.simpan</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>Simpan</string>
+            <key>CFBundleIconFile</key><string>Simpan</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "Simpan ${TAG_NAME}" -srcfolder dmg-stage -ov -format UDZO "release-out/Simpan-${TAG_NAME}-macos-arm64.dmg"
+          ls -lh release-out/
+
+      - name: Kemas Linux .deb Installer
+        if: runner.os == 'Linux'
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
+        run: |
+          VER="${TAG_NAME#v}"
+          mkdir -p release-out deb-pkg/DEBIAN deb-pkg/usr/bin deb-pkg/usr/share/applications deb-pkg/usr/share/icons/hicolor/256x256/apps
+          cp "target/${{ matrix.target }}/release/simpan" deb-pkg/usr/bin/simpan
+          chmod 0755 deb-pkg/usr/bin/simpan
+          cp assets/icon.png deb-pkg/usr/share/icons/hicolor/256x256/apps/simpan.png
+
+          cat > deb-pkg/DEBIAN/control <<EOF
+          Package: simpan
+          Version: ${VER}
+          Section: video
+          Priority: optional
+          Architecture: amd64
+          Recommends: ffmpeg
+          Maintainer: Doa Ibu & Dev Vis <doaibu@simpan.local>
+          Description: Pengunduh video & audio publik multi-platform Full Rust + egui
+           Aplikasi desktop native super cepat, ringan, dan 100% lokal untuk mengunduh
+           video dan audio publik lintas 7 platform media sosial.
+          EOF
+
+          cat > deb-pkg/usr/share/applications/simpan.desktop <<EOF
+          [Desktop Entry]
+          Name=Simpan
+          Comment=Pengunduh video dan audio publik multi-platform (Full Rust + egui)
+          Exec=/usr/bin/simpan
+          Icon=simpan
+          Terminal=false
+          Type=Application
+          Categories=AudioVideo;Network;
+          EOF
+
+          dpkg-deb --build deb-pkg "release-out/Simpan-${TAG_NAME}-linux-x64.deb"
+          ls -lh release-out/
 
       - name: Unggah artefak rilis
         uses: actions/upload-artifact@v4
         with:
           name: simpan-${{ matrix.artifact_suffix }}
-          path: Simpan-*
+          path: release-out/Simpan-*
 
   publikasi-rilis:
     name: Publikasikan Rilis GitHub
@@ -120,7 +253,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
+          cat > release-notes.md <<EOF
+          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan, tanpa WebView, dan 100% lokal.
+
+          ### Cara Pasang Langsung (Tanpa Ekstrak ZIP)
+          - **Windows (Disarankan — Installer):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Next** → **Install** (langsung pasang shortcut Desktop & Start Menu, tanpa perlu hak Admin).
+          - **Windows (Portabel):** Unduh & langsung jalankan **\`Simpan-${TAG_NAME}-windows-x64.exe\`** tanpa instalasi.
+          - **macOS (Apple Silicon):** Buka **\`Simpan-${TAG_NAME}-macos-arm64.dmg\`** lalu tarik **Simpan** ke folder **Applications**.
+          - **Linux (Ubuntu / Debian x64):** Klik dua kali **\`Simpan-${TAG_NAME}-linux-x64.deb\`** (atau \`sudo apt install ./Simpan-${TAG_NAME}-linux-x64.deb\`).
+
+          Lihat [CHANGELOG.md](CHANGELOG.md) untuk daftar lengkap peningkatan versi ini.
+          EOF
+
           gh release create "$TAG_NAME" all-artifacts/* \
             --title "Simpan $TAG_NAME (Full Rust + egui)" \
-            --notes "Rilis **Simpan $TAG_NAME** berbasis **100% Full Rust + egui** dan \`yt-dlp\` — super cepat, sangat ringan, tanpa WebView, dan 100% lokal. Lihat [CHANGELOG.md](CHANGELOG.md) untuk daftar perubahan lengkap." \
+            --notes-file release-notes.md \
             || gh release upload "$TAG_NAME" all-artifacts/* --clobber

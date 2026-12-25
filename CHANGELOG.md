@@ -5,6 +5,28 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan pe
 
 ---
 
+## [2.1.0] - 2026-12-25
+
+**Installer Langsung (`.exe` Setup & Portabel, `.dmg`, `.deb`), Akselerasi Ekstrem 7 Platform & Playlist, serta Penyempurnaan UI Presisi!**
+
+### Ditambahkan
+- **Paket Installer Langsung Siap Pasang (Tanpa Ekstrak `.zip`):**
+  - **Windows:** Installer native `Simpan-v2.1.0-windows-x64-Setup.exe` (Inno Setup tanpa butuh Admin/UAC, shortcut Desktop & Start Menu, Uninstall rapi di Pengaturan Windows) + biner portabel langsung `Simpan-v2.1.0-windows-x64.exe`.
+  - **macOS (Apple Silicon):** Paket aplikasi `Simpan-v2.1.0-macos-arm64.dmg` berisi `Simpan.app` siap tarik ke `Applications`.
+  - **Linux (Ubuntu/Debian):** Paket installer `Simpan-v2.1.0-linux-x64.deb` lengkap dengan ikon dan entri menu desktop.
+- **Mesin Unduhan & Ekstraksi Kilat Murni Rust di Semua 7 Platform:**
+  - Ekstraktor kilat murni Rust untuk YouTube (`VISIONOS 1.02` ~130 ms) serta TikTok, Instagram (termasuk `/share/` & Carousel), X/Twitter, Facebook, Pinterest, dan Threads (2–10× lebih cepat dari `yt-dlp`) dengan pemanasan koneksi & prefetch latar belakang instan.
+  - Unduhan paralel 16-worker HTTP Range dengan jalur native `&range=` YouTube, NTFS *sparse*, remux simultan Video+Audio, budget worker adaptif anti-kongesti TCP, dan resolusi JIT untuk seluruh video Playlist & Unduh Massal.
+- **Dukungan Penuh Tautan Serial/Show YouTube (`/show/VL...` & `/browse/VL...`):** Otomatis dibedakan dari video tunggal (`youtu.be/...`), dilengkapi prefetch playlist latar belakang dan pemilih paralel langsung (`1 / 2 / 3 / 4 / 6` video) di modal Playlist.
+- **Penomoran Otomatis File Duplikat `(1)`, `(2)`, dst.:** Berlaku menyeluruh di mesin cepat Rust maupun jalur `yt-dlp` via folder staging terisolasi + kunci finalisasi atomik sehingga file lama tidak pernah tertimpa atau dilewati.
+
+### Diperbaiki
+- **Penutupan Jendela Bersih & Instan (`×`):** Pembatalan antrean aktif & pohon proses `yt-dlp`/`ffmpeg` seketika + `shutdown_timeout` Tokio sehingga tombol tutup selalu keluar bersih (`ExitCode 0`) tanpa hang/crash.
+- **Thumbnail Tajam HD & Proporsional:** Resolusi cache dinaikkan ke batas sisi `720 px` (`Lanczos3` + GPU trilinear mipmap) dan crop proporsional `UniformToFill` di seluruh kartu & modal.
+- **Logo & Presisi UI:** Logo aplikasi baru folder pelangi berukuran penuh standar Windows 11 (`24×22 px`), ukuran kotak toolbar (`54 px`) & pil status (`30 px`) presisi, flyout Riwayat tertambat rapi, dan ikon vektor presisi TrueType.
+
+---
+
 ## [2.0.0] - 2026-12-25
 
 **Migrasi Total ke 100% Full Rust + `egui`!**

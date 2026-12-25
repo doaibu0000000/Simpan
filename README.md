@@ -88,15 +88,16 @@ Simpan mendeteksi, memvalidasi, dan menormalisasi tautan publik secara otomatis 
 
 ## Cara Pasang
 
-### 1. Unduh Aplikasi Simpan
+### 1. Unduh & Pasang Aplikasi Simpan
 
-Unduh berkas siap pakai terbaru untuk sistem operasi Anda melalui halaman [**Rilis GitHub**](https://github.com/doaibu0000000/Simpan/releases/latest):
+Unduh berkas siap pasang terbaru melalui halaman [**Rilis GitHub**](https://github.com/doaibu0000000/simpan/releases/latest) — **tidak perlu ekstrak `.zip` lagi**:
 
-| Sistem Operasi | Format Berkas | Keterangan |
+| Sistem Operasi | Berkas Rilis | Cara Pakai |
 | --- | --- | --- |
-| **Windows (x64)** | `Simpan-*-windows-x64.zip` (`simpan.exe`) | Langsung jalankan, tanpa perlu pasang WebView2 |
-| **Linux (x64)** | `Simpan-*-linux-x64.tar.gz` | Biner native OpenGL ringan |
-| **macOS** | `Simpan-*-macos-*.tar.gz` | Mendukung Apple Silicon (`aarch64`) & Intel (`x86_64`) |
+| **Windows (x64) — Disarankan** | **`Simpan-*-windows-x64-Setup.exe`** | Klik dua kali → **Install** (otomatis buat shortcut Desktop & Start Menu, tanpa perlu hak Admin/WebView2) |
+| **Windows (x64) — Portabel** | `Simpan-*-windows-x64.exe` | Langsung klik dua kali untuk menjalankan tanpa instalasi |
+| **macOS (Apple Silicon)** | `Simpan-*-macos-arm64.dmg` | Buka `.dmg` → tarik **Simpan** ke folder **Applications** |
+| **Linux (Ubuntu / Debian x64)** | `Simpan-*-linux-x64.deb` | Klik dua kali atau jalankan `sudo apt install ./Simpan-*-linux-x64.deb` |
 
 ### 2. Pasang `yt-dlp` (Wajib) & `FFmpeg` (Disarankan)
 
