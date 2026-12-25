@@ -13,6 +13,7 @@ use egui::{
 };
 
 use crate::core::engine::carousel::CarouselMediaItem;
+use crate::core::engine::fast_download::FastDownloadPlan;
 use crate::core::engine::formats::{
     build_structured_quality_catalog, QualityPresetOption, StructuredQualityCatalog,
 };
@@ -34,6 +35,7 @@ pub struct SingleFormatChoice {
     pub subtitle_lang: Option<String>,
     pub include_auto_subtitles: bool,
     pub custom_filename_stem: Option<String>,
+    pub direct_plan: Option<FastDownloadPlan>,
 }
 
 /// Aksi hasil interaksi di dalam modal pemilihan kualitas.
@@ -42,7 +44,7 @@ pub enum DownloadOptionsAction {
     Close,
     WatchInBrowser(String),
     LoadFullPlaylist,
-    SelectSingle(SingleFormatChoice),
+    SelectSingle(Box<SingleFormatChoice>),
     SelectCarousel {
         items: Vec<CarouselMediaItem>,
         preset: DownloadQualityPreset,
@@ -253,6 +255,11 @@ impl DownloadOptionsState {
                         .then(|| self.subtitle_lang.clone()),
                     include_auto_subtitles: is_auto_sub,
                     custom_filename_stem: None,
+                    direct_plan: if self.subtitle_mode == SubtitleDownloadMode::None {
+                        opt.direct_plan.clone()
+                    } else {
+                        None
+                    },
                 })
             }
             SelectedOptionKey::Audio(idx) => {
@@ -263,6 +270,7 @@ impl DownloadOptionsState {
                     subtitle_lang: None,
                     include_auto_subtitles: false,
                     custom_filename_stem: None,
+                    direct_plan: opt.direct_plan.clone(),
                 })
             }
             SelectedOptionKey::PrimarySubtitle(idx) => {
@@ -273,6 +281,7 @@ impl DownloadOptionsState {
                     subtitle_lang: Some(sub.lang.clone()),
                     include_auto_subtitles: sub.is_auto_generated,
                     custom_filename_stem: None,
+                    direct_plan: None,
                 })
             }
             SelectedOptionKey::ExtraSubtitle(idx) => {
@@ -283,6 +292,7 @@ impl DownloadOptionsState {
                     subtitle_lang: Some(sub.lang.clone()),
                     include_auto_subtitles: sub.is_auto_generated,
                     custom_filename_stem: None,
+                    direct_plan: None,
                 })
             }
         }
@@ -737,7 +747,7 @@ fn show_single_media_structured_view(
                 state.selected = Some(keys[prev_idx]);
             } else if ui.input(|i| i.key_pressed(Key::Enter)) {
                 if let Some(choice) = state.selected.and_then(|k| state.build_choice_for_key(k)) {
-                    *action = DownloadOptionsAction::SelectSingle(choice);
+                    *action = DownloadOptionsAction::SelectSingle(Box::new(choice));
                     return;
                 }
             }
@@ -829,7 +839,7 @@ fn show_single_media_structured_view(
                 {
                     if let Some(choice) = state.selected.and_then(|k| state.build_choice_for_key(k))
                     {
-                        *action = DownloadOptionsAction::SelectSingle(choice);
+                        *action = DownloadOptionsAction::SelectSingle(Box::new(choice));
                     }
                 }
             });
@@ -1102,7 +1112,7 @@ fn show_single_media_structured_view(
 
                             if let Some(key) = trigger_download {
                                 if let Some(choice) = state.build_choice_for_key(key) {
-                                    *action = DownloadOptionsAction::SelectSingle(choice);
+                                    *action = DownloadOptionsAction::SelectSingle(Box::new(choice));
                                 }
                             }
                         });

@@ -64,6 +64,7 @@ fn base_options(url: &str) -> DownloadCommandOptions {
         proxy_url: None,
         cookies_from_browser: None,
         cookies_file: None,
+        direct_plan: None,
     }
 }
 

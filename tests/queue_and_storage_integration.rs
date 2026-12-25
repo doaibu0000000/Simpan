@@ -166,6 +166,7 @@ fn sample_spec(url: &str, platform: Platform, output_dir: &str, title: &str) -> 
         proxy_url: None,
         cookies_from_browser: None,
         cookies_file: None,
+        direct_plan: None,
     };
 
     EnqueueTaskSpec {

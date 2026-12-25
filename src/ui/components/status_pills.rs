@@ -21,9 +21,19 @@ pub enum StatusPillAction {
     DismissClipboard,
 }
 
+/// Status speculative prefetch metadata untuk tautan yang sedang ditempel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrefetchBadgeState {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+}
+
 /// Data tampilan untuk baris pil status.
 pub struct StatusPillsProps<'a> {
     pub live_detected: Option<&'a ParsedPlatformUrl>,
+    pub prefetch_state: PrefetchBadgeState,
     pub rate_limit: Option<&'a str>,
     pub missing_deps: &'a [String],
     pub yt_dlp_status: Option<&'a YtDlpUpdateStatus>,
@@ -60,20 +70,39 @@ pub fn show_status_pills(
                             .strong()
                             .color(palette.text_primary),
                     );
-                    let kind_label = if parsed.kind_hint == MediaKind::Playlist {
-                        "Playlist"
-                    } else if parsed.kind_hint == MediaKind::Carousel {
-                        "Carousel"
-                    } else if parsed.is_short_link {
-                        "Tautan pendek"
-                    } else {
-                        "Video publik"
-                    };
-                    ui.label(
-                        RichText::new(format!("· {kind_label}"))
-                            .size(12.0)
-                            .color(palette.text_secondary),
-                    );
+                    match props.prefetch_state {
+                        PrefetchBadgeState::Ready => {
+                            ui.label(
+                                RichText::new("· Siap instan")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.accent),
+                            );
+                        }
+                        PrefetchBadgeState::Loading => {
+                            ui.label(
+                                RichText::new("· Menyiapkan cepat...")
+                                    .size(12.0)
+                                    .color(palette.text_secondary),
+                            );
+                        }
+                        PrefetchBadgeState::Idle => {
+                            let kind_label = if parsed.kind_hint == MediaKind::Playlist {
+                                "Playlist"
+                            } else if parsed.kind_hint == MediaKind::Carousel {
+                                "Carousel"
+                            } else if parsed.is_short_link {
+                                "Tautan pendek"
+                            } else {
+                                "Video publik"
+                            };
+                            ui.label(
+                                RichText::new(format!("· {kind_label}"))
+                                    .size(12.0)
+                                    .color(palette.text_secondary),
+                            );
+                        }
+                    }
                 });
             });
         } else {

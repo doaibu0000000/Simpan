@@ -15,6 +15,7 @@ use crate::core::engine::carousel::{
     CarouselMediaItem,
 };
 use crate::core::engine::download::DownloadCommandOptions;
+use crate::core::engine::fast_download::FastDownloadPlan;
 use crate::core::engine::formats::{
     build_quality_presets_for_platform, normalize_media_info, QualityPresetOption,
 };
@@ -341,6 +342,8 @@ pub struct StartDownloadPayload {
     pub embed_thumbnail: Option<bool>,
     #[serde(default)]
     pub playlist_items: Option<String>,
+    #[serde(skip)]
+    pub direct_plan: Option<FastDownloadPlan>,
 }
 
 /// Payload untuk memasukkan beberapa tautan sekaligus ke antrean.
@@ -428,6 +431,7 @@ pub fn build_options_from_payload(
         proxy_url: None,
         cookies_from_browser: None,
         cookies_file: None,
+        direct_plan: payload.direct_plan.clone(),
     }
 }
 
@@ -558,6 +562,7 @@ pub fn build_batch_item_payloads(
                 embed_metadata: payload.embed_metadata,
                 embed_thumbnail: payload.embed_thumbnail,
                 playlist_items: None,
+                direct_plan: None,
             };
             (item.line_number, single)
         })
@@ -700,6 +705,7 @@ mod tests {
             embed_metadata: Some(true),
             embed_thumbnail: Some(false),
             playlist_items: None,
+            direct_plan: None,
         };
 
         let settings = AppSettings {

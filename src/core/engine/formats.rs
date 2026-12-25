@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::engine::fast_download::{DirectStreamSource, FastDownloadMode, FastDownloadPlan};
 use crate::core::engine::metadata::{RawYtDlpFormat, RawYtDlpMetadata, RawYtDlpSubtitleTrack};
 use crate::core::models::{
     DownloadQualityPreset, FormatOption, MediaInfo, MediaKind, Platform, SubtitleTrack,
@@ -162,6 +163,7 @@ pub struct StructuredVideoOption {
     pub codec_hint: Option<String>,
     pub estimated_filesize_bytes: Option<u64>,
     pub preset: DownloadQualityPreset,
+    pub direct_plan: Option<FastDownloadPlan>,
 }
 
 /// Satu opsi Audio bersih (tier M4A terdeduplikasi + MP3 VBR) untuk pemilih kualitas terstruktur.
@@ -172,6 +174,7 @@ pub struct StructuredAudioOption {
     pub quality_tag: Option<String>,
     pub estimated_filesize_bytes: Option<u64>,
     pub preset: DownloadQualityPreset,
+    pub direct_plan: Option<FastDownloadPlan>,
 }
 
 /// Satu opsi Subtitle (.SRT) pada pemilih kualitas terstruktur.
@@ -232,6 +235,12 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
         }
     }
 
+    let default_stem = if media.id.is_empty() || media.id == "unknown" {
+        media.title.clone()
+    } else {
+        format!("{} [{}]", media.title, media.id)
+    };
+
     let mut videos = Vec::new();
     for (height, fmt) in best_video_by_height.into_iter().rev() {
         let resolution_label = if height > 0 {
@@ -246,7 +255,7 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
         let container_label = if is_gif {
             "GIF".to_string()
         } else if !fmt.has_audio && has_any_audio {
-            // Video-only DASH akan digabung oleh yt-dlp dengan `--merge-output-format mp4`
+            // Video-only DASH akan digabung oleh yt-dlp / FFmpeg dengan kontainer MP4
             "MP4".to_string()
         } else {
             fmt.extension.to_ascii_uppercase()
@@ -288,6 +297,31 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
             DownloadQualityPreset::Custom(fmt.format_id.clone())
         };
 
+        let direct_plan = if fmt.has_audio || !has_any_audio {
+            to_direct_source(fmt).map(|stream| FastDownloadPlan {
+                mode: FastDownloadMode::SingleStream {
+                    stream,
+                    output_ext: container_label.to_ascii_lowercase(),
+                },
+                filename_stem: default_stem.clone(),
+            })
+        } else {
+            match (
+                to_direct_source(fmt),
+                matched_audio.and_then(to_direct_source),
+            ) {
+                (Some(video), Some(audio)) => Some(FastDownloadPlan {
+                    mode: FastDownloadMode::DualStreamRemux {
+                        video,
+                        audio,
+                        output_ext: container_label.to_ascii_lowercase(),
+                    },
+                    filename_stem: default_stem.clone(),
+                }),
+                _ => None,
+            }
+        };
+
         let quality_tag = build_video_quality_tag(height, fmt.fps, is_gif);
         let dimensions = match (fmt.width, fmt.height) {
             (Some(w), Some(h)) => Some(format!("{w}×{h}")),
@@ -303,6 +337,7 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
             codec_hint,
             estimated_filesize_bytes,
             preset,
+            direct_plan,
         });
     }
 
@@ -315,6 +350,7 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
             codec_hint: None,
             estimated_filesize_bytes: None,
             preset: DownloadQualityPreset::Best,
+            direct_plan: None,
         });
     }
 
@@ -349,21 +385,42 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
                 } else {
                     Some("AAC".to_string())
                 };
+                let direct_plan = to_direct_source(fmt).map(|stream| FastDownloadPlan {
+                    mode: FastDownloadMode::SingleStream {
+                        stream,
+                        output_ext: "m4a".to_string(),
+                    },
+                    filename_stem: default_stem.clone(),
+                });
                 audios.push(StructuredAudioOption {
                     format_label: "M4A".to_string(),
                     bitrate_label,
                     quality_tag,
                     estimated_filesize_bytes: fmt.filesize_bytes,
                     preset: DownloadQualityPreset::Custom(fmt.format_id.clone()),
+                    direct_plan,
                 });
             }
         } else {
+            let direct_plan = best_audio
+                .and_then(to_direct_source)
+                .map(|audio| FastDownloadPlan {
+                    mode: FastDownloadMode::AudioTranscode {
+                        audio,
+                        output_ext: "m4a".to_string(),
+                        quality_arg: "0".to_string(),
+                        title: Some(media.title.clone()),
+                        artist: media.uploader.clone(),
+                    },
+                    filename_stem: default_stem.clone(),
+                });
             audios.push(StructuredAudioOption {
                 format_label: "M4A".to_string(),
                 bitrate_label: "Terbaik".to_string(),
                 quality_tag: Some("AAC".to_string()),
                 estimated_filesize_bytes: best_audio.and_then(|a| a.filesize_bytes),
                 preset: DownloadQualityPreset::AudioM4a,
+                direct_plan,
             });
         }
 
@@ -371,12 +428,25 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
         let mp3_est = best_audio
             .and_then(|a| a.filesize_bytes)
             .map(|b| b.saturating_mul(11) / 10);
+        let mp3_direct_plan = best_audio
+            .and_then(to_direct_source)
+            .map(|audio| FastDownloadPlan {
+                mode: FastDownloadMode::AudioTranscode {
+                    audio,
+                    output_ext: "mp3".to_string(),
+                    quality_arg: "0".to_string(),
+                    title: Some(media.title.clone()),
+                    artist: media.uploader.clone(),
+                },
+                filename_stem: default_stem.clone(),
+            });
         audios.push(StructuredAudioOption {
             format_label: "MP3".to_string(),
             bitrate_label: "VBR".to_string(),
             quality_tag: Some("Universal".to_string()),
             estimated_filesize_bytes: mp3_est,
             preset: DownloadQualityPreset::AudioMp3,
+            direct_plan: mp3_direct_plan,
         });
     }
 
@@ -434,6 +504,27 @@ pub fn build_structured_quality_catalog(media: &MediaInfo) -> StructuredQualityC
         primary_subtitles,
         extra_subtitles,
     }
+}
+
+fn to_direct_source(fmt: &FormatOption) -> Option<DirectStreamSource> {
+    if !fmt.is_direct_http {
+        return None;
+    }
+    let url = fmt.stream_url.as_deref()?.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let http_headers: Vec<(String, String)> = fmt
+        .http_headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    Some(DirectStreamSource {
+        url: url.to_string(),
+        http_headers,
+        filesize_bytes: fmt.filesize_bytes,
+        extension: fmt.extension.clone(),
+    })
 }
 
 fn effective_option_height(option: &FormatOption) -> Option<u32> {
@@ -1043,6 +1134,17 @@ fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
             .map(|n| n.to_ascii_lowercase().contains("drc"))
             .unwrap_or(false);
 
+    let stream_url = raw
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .map(ToString::to_string);
+    let is_direct_http = !is_hls
+        && stream_url
+            .as_deref()
+            .is_some_and(|u| !u.to_ascii_lowercase().contains(".m3u8"));
+
     Some(RankedFormat {
         option: FormatOption {
             format_id: format_id.to_string(),
@@ -1059,6 +1161,9 @@ fn parse_single_format(raw: &RawYtDlpFormat) -> Option<RankedFormat> {
             has_video,
             has_audio,
             is_audio_only,
+            stream_url,
+            http_headers: raw.http_headers.clone(),
+            is_direct_http,
         },
         height,
         bitrate_kbps,

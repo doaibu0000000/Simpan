@@ -1,6 +1,6 @@
 //! State dan loop utama aplikasi desktop Simpan berbasis `eframe` + `egui` + `tokio`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -9,6 +9,7 @@ use egui::{Context, Frame, Key, Margin, Modifiers, Panel};
 
 use crate::core::diagnostics::build_diagnostics_report;
 use crate::core::engine::carousel::CarouselMediaItem;
+use crate::core::engine::fast_download::FastDownloadMode;
 use crate::core::engine::playlist::PlaylistEntry;
 use crate::core::engine::runner::{DownloadEventSink, DownloadStatusEvent};
 use crate::core::engine::updater::{
@@ -45,13 +46,22 @@ use crate::ui::components::modals::settings::{
     show_settings_modal, SettingsAction, SettingsModalState,
 };
 use crate::ui::components::save_bar::{show_save_bar, SaveBarAction};
-use crate::ui::components::status_pills::{show_status_pills, StatusPillAction, StatusPillsProps};
+use crate::ui::components::status_pills::{
+    show_status_pills, PrefetchBadgeState, StatusPillAction, StatusPillsProps,
+};
 use crate::ui::components::toast::{ToastActionKind, ToastManager, ToastTone};
 use crate::ui::components::toolbar::{
     has_multiple_url_lines, show_toolbar, ToolbarAction, ToolbarProps,
 };
 use crate::ui::theme::{apply_simpan_theme, SimpanPalette, ThemeMode};
 use crate::ui::thumbnails::ThumbnailCache;
+
+/// Masa berlaku cache metadata & URL stream langsung hasil speculative prefetch (4 menit).
+const PREFETCH_CACHE_TTL: Duration = Duration::from_secs(240);
+/// Jumlah maksimum tautan yang disimpan di cache RAM.
+const PREFETCH_CACHE_MAX_ENTRIES: usize = 24;
+/// Debounce singkat sebelum memulai speculative prefetch setelah input URL berubah.
+const PREFETCH_DEBOUNCE: Duration = Duration::from_millis(160);
 
 /// Event asinkron dari worker Tokio menuju loop UI `egui`.
 enum AppEvent {
@@ -60,7 +70,10 @@ enum AppEvent {
         ytdlp: YtDlpUpdateStatus,
     },
     YtDlpUpdateFinished(YtDlpUpdateActionResult),
-    MediaInspected(FetchMediaInfoResponse),
+    MediaPrefetched {
+        normalized_url: String,
+        response: FetchMediaInfoResponse,
+    },
     PlaylistInspected {
         response: FetchPlaylistInfoResponse,
         from_modal: bool,
@@ -151,6 +164,12 @@ pub struct SimpanApp {
     clipboard_dismissed_url: Option<String>,
     last_clipboard_poll: Instant,
 
+    // Speculative prefetch & cache metadata untuk pembukaan modal instan (< 1 ms)
+    prefetch_cache: HashMap<String, (Instant, FetchMediaInfoResponse)>,
+    prefetch_in_flight: HashSet<String>,
+    pending_inspect_url: Option<String>,
+    prefetch_debounce_candidate: Option<(String, Instant)>,
+
     // State modal & toast
     download_options: DownloadOptionsState,
     history_modal: HistoryModalState,
@@ -165,7 +184,8 @@ impl SimpanApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
-            .worker_threads(2)
+            .worker_threads(4)
+            .max_blocking_threads(32)
             .thread_name("simpan-worker")
             .build()
             .expect("gagal membuat runtime Tokio untuk Simpan");
@@ -212,6 +232,10 @@ impl SimpanApp {
             clipboard_suggestion: None,
             clipboard_dismissed_url: None,
             last_clipboard_poll: Instant::now() - Duration::from_secs(5),
+            prefetch_cache: HashMap::new(),
+            prefetch_in_flight: HashSet::new(),
+            pending_inspect_url: None,
+            prefetch_debounce_candidate: None,
             download_options: DownloadOptionsState::default(),
             history_modal: HistoryModalState::default(),
             batch_modal: BatchModalState::default(),
@@ -266,6 +290,77 @@ impl SimpanApp {
         });
     }
 
+    fn get_cached_media(&mut self, normalized_url: &str) -> Option<FetchMediaInfoResponse> {
+        if let Some((stored_at, resp)) = self.prefetch_cache.get(normalized_url) {
+            if stored_at.elapsed() < PREFETCH_CACHE_TTL {
+                return Some(resp.clone());
+            }
+        }
+        self.prefetch_cache.remove(normalized_url);
+        None
+    }
+
+    fn insert_cached_media(&mut self, normalized_url: String, resp: FetchMediaInfoResponse) {
+        if self.prefetch_cache.len() >= PREFETCH_CACHE_MAX_ENTRIES {
+            if let Some(oldest_key) = self
+                .prefetch_cache
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.prefetch_cache.remove(&oldest_key);
+            }
+        }
+        self.prefetch_cache
+            .insert(normalized_url, (Instant::now(), resp));
+    }
+
+    fn maybe_schedule_prefetch(&mut self, normalized_url: &str) {
+        if self.get_cached_media(normalized_url).is_some()
+            || self.prefetch_in_flight.contains(normalized_url)
+        {
+            return;
+        }
+        // Jangan jalankan prefetch paralel berlebihan bila sudah ada 2 prefetch aktif
+        if self.prefetch_in_flight.len() >= 2 {
+            return;
+        }
+        let url = normalized_url.to_string();
+        self.prefetch_in_flight.insert(url.clone());
+
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let settings = self.settings.clone();
+
+        self.runtime.spawn(async move {
+            let response = fetch_media_info(&url, &settings).await;
+            let _ = tx.send(AppEvent::MediaPrefetched {
+                normalized_url: url,
+                response,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn open_media_response(&mut self, resp: FetchMediaInfoResponse) {
+        if resp.ok {
+            if let Some(media) = resp.media {
+                self.download_options.open_media(
+                    media,
+                    resp.presets,
+                    resp.carousel_items,
+                    resp.parsed_url,
+                    self.settings.default_subtitle_mode,
+                    &self.settings.default_subtitle_lang,
+                );
+            }
+        } else {
+            self.url_error = Some(resp.error.map(|e| e.message).unwrap_or_else(|| {
+                "Gagal membaca info media. Pastikan tautan bersifat publik dan non-DRM.".to_string()
+            }));
+        }
+    }
+
     fn inspect_url_and_open_options(&mut self, raw_input: String) {
         let trimmed = raw_input.trim().to_string();
         if trimmed.is_empty() {
@@ -288,13 +383,12 @@ impl SimpanApp {
         };
 
         self.url_error = None;
-        self.is_inspecting = true;
-
-        let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
-        let settings = self.settings.clone();
 
         if parsed.platform == Platform::YouTube && parsed.kind_hint == MediaKind::Playlist {
+            self.is_inspecting = true;
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            let settings = self.settings.clone();
             let url = parsed.normalized_url.clone();
             self.runtime.spawn(async move {
                 let response = fetch_playlist_info(&url, &settings).await;
@@ -304,14 +398,40 @@ impl SimpanApp {
                 });
                 ctx.request_repaint();
             });
-        } else {
-            let url = parsed.normalized_url.clone();
-            self.runtime.spawn(async move {
-                let response = fetch_media_info(&url, &settings).await;
-                let _ = tx.send(AppEvent::MediaInspected(response));
-                ctx.request_repaint();
-            });
+            return;
         }
+
+        let url = parsed.normalized_url.clone();
+
+        // 1. Cache HIT -> modal terbuka INSTAN dalam 0 ms!
+        if let Some(cached) = self.get_cached_media(&url) {
+            self.is_inspecting = false;
+            self.pending_inspect_url = None;
+            self.open_media_response(cached);
+            return;
+        }
+
+        // 2. Prefetch sedang berjalan -> tempel langsung tanpa spawn yt-dlp ganda!
+        self.is_inspecting = true;
+        self.pending_inspect_url = Some(url.clone());
+        if self.prefetch_in_flight.contains(&url) {
+            return;
+        }
+
+        // 3. Cache MISS -> jalankan ekstraksi sekarang dan simpan ke cache saat selesai
+        self.prefetch_in_flight.insert(url.clone());
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let settings = self.settings.clone();
+
+        self.runtime.spawn(async move {
+            let response = fetch_media_info(&url, &settings).await;
+            let _ = tx.send(AppEvent::MediaPrefetched {
+                normalized_url: url,
+                response,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn load_playlist_from_modal(&mut self) {
@@ -368,6 +488,17 @@ impl SimpanApp {
         self.url_text.clear();
         self.url_error = None;
 
+        let mut direct_plan = choice.direct_plan;
+        if let Some(plan) = direct_plan.as_mut() {
+            if let FastDownloadMode::AudioTranscode { quality_arg, .. } = &mut plan.mode {
+                *quality_arg = self
+                    .settings
+                    .default_audio_quality
+                    .ytdlp_arg()
+                    .to_ascii_lowercase();
+            }
+        }
+
         let payload = StartDownloadPayload {
             url: media.url,
             output_dir: target_dir,
@@ -385,6 +516,7 @@ impl SimpanApp {
             embed_metadata: Some(self.settings.embed_metadata),
             embed_thumbnail: Some(self.settings.embed_thumbnail),
             playlist_items: None,
+            direct_plan,
         };
 
         let _enter = self.runtime.enter();
@@ -456,6 +588,7 @@ impl SimpanApp {
             embed_metadata: Some(self.settings.embed_metadata),
             embed_thumbnail: Some(self.settings.embed_thumbnail),
             playlist_items: Some(playlist_items),
+            direct_plan: None,
         };
 
         let _enter = self.runtime.enter();
@@ -518,6 +651,7 @@ impl SimpanApp {
                 embed_metadata: Some(self.settings.embed_metadata),
                 embed_thumbnail: Some(self.settings.embed_thumbnail),
                 playlist_items: None,
+                direct_plan: None,
             };
             match prepare_enqueue_spec_with_settings(&payload, Some(&self.settings))
                 .and_then(|spec| self.queue.enqueue(spec, sink.clone()))
@@ -618,6 +752,7 @@ impl SimpanApp {
                     self.clipboard_suggestion = None;
                 }
                 self.settings = saved;
+                self.prefetch_cache.clear();
                 self.settings_modal.close();
                 self.toasts
                     .push(ToastTone::Success, "Pengaturan disimpan", None, None);
@@ -642,6 +777,7 @@ impl SimpanApp {
                     .set_max_concurrency(defaults.max_concurrent_downloads);
                 self.download_dir = default_os_download_dir().to_string_lossy().into_owned();
                 self.settings = defaults.clone();
+                self.prefetch_cache.clear();
                 self.settings_modal.open_with(&defaults, false);
                 self.toasts.push(
                     ToastTone::Info,
@@ -744,6 +880,9 @@ impl SimpanApp {
                 .is_some_and(|d| d == parsed.normalized_url);
 
             if !same_as_input && !same_as_dismissed {
+                if parsed.kind_hint != MediaKind::Playlist {
+                    self.maybe_schedule_prefetch(&parsed.normalized_url);
+                }
                 self.clipboard_suggestion = Some(parsed);
             }
         }
@@ -774,24 +913,32 @@ impl SimpanApp {
                     );
                     self.spawn_dependency_check();
                 }
-                AppEvent::MediaInspected(resp) => {
-                    self.is_inspecting = false;
-                    if resp.ok {
-                        if let Some(media) = resp.media {
-                            self.download_options.open_media(
-                                media,
-                                resp.presets,
-                                resp.carousel_items,
-                                resp.parsed_url,
-                                self.settings.default_subtitle_mode,
-                                &self.settings.default_subtitle_lang,
+                AppEvent::MediaPrefetched {
+                    normalized_url,
+                    response,
+                } => {
+                    self.prefetch_in_flight.remove(&normalized_url);
+                    if response.ok {
+                        // Hangatkan cache thumbnail di GPU sejak dini agar modal langsung tajam!
+                        if let Some(thumb) = response
+                            .media
+                            .as_ref()
+                            .and_then(|m| m.thumbnail_url.as_deref())
+                        {
+                            let _ = self.thumbnails.get_or_request(
+                                thumb,
+                                self.settings.proxy_url.as_deref(),
+                                self.runtime.handle(),
+                                &self.ctx,
                             );
                         }
-                    } else {
-                        self.url_error = Some(resp.error.map(|e| e.message).unwrap_or_else(|| {
-                            "Gagal membaca info media. Pastikan tautan bersifat publik dan non-DRM."
-                                .to_string()
-                        }));
+                        self.insert_cached_media(normalized_url.clone(), response.clone());
+                    }
+
+                    if self.pending_inspect_url.as_deref() == Some(normalized_url.as_str()) {
+                        self.pending_inspect_url = None;
+                        self.is_inspecting = false;
+                        self.open_media_response(response);
                     }
                 }
                 AppEvent::PlaylistInspected {
@@ -986,6 +1133,16 @@ impl eframe::App for SimpanApp {
         self.drain_events();
         self.thumbnails.poll(ctx);
         self.poll_clipboard_if_enabled();
+
+        if let Some((candidate_url, since)) = self.prefetch_debounce_candidate.clone() {
+            if since.elapsed() >= PREFETCH_DEBOUNCE {
+                self.prefetch_debounce_candidate = None;
+                self.maybe_schedule_prefetch(&candidate_url);
+            } else {
+                ctx.request_repaint_after(PREFETCH_DEBOUNCE.saturating_sub(since.elapsed()));
+            }
+        }
+
         self.handle_global_shortcuts();
     }
 
@@ -1042,11 +1199,42 @@ impl eframe::App for SimpanApp {
 
                 let live_detected = {
                     let trimmed = self.url_text.trim();
-                    if trimmed.is_empty() {
+                    if trimmed.is_empty() || has_multiple_url_lines(trimmed) {
                         None
                     } else {
                         detect_platform_url(trimmed).ok()
                     }
+                };
+
+                // Picu speculative background prefetch otomatis begitu tautan valid ditempel/diketik!
+                if self.url_text != prev_url {
+                    if let Some(ref parsed) = live_detected {
+                        if parsed.kind_hint != MediaKind::Playlist {
+                            self.prefetch_debounce_candidate =
+                                Some((parsed.normalized_url.clone(), Instant::now()));
+                            ctx.request_repaint_after(PREFETCH_DEBOUNCE);
+                        } else {
+                            self.prefetch_debounce_candidate = None;
+                        }
+                    } else {
+                        self.prefetch_debounce_candidate = None;
+                    }
+                }
+
+                let prefetch_state = if let Some(ref parsed) = live_detected {
+                    if self
+                        .prefetch_cache
+                        .get(&parsed.normalized_url)
+                        .is_some_and(|(ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL)
+                    {
+                        PrefetchBadgeState::Ready
+                    } else if self.prefetch_in_flight.contains(&parsed.normalized_url) {
+                        PrefetchBadgeState::Loading
+                    } else {
+                        PrefetchBadgeState::Idle
+                    }
+                } else {
+                    PrefetchBadgeState::Idle
                 };
 
                 pill_action = show_status_pills(
@@ -1054,6 +1242,7 @@ impl eframe::App for SimpanApp {
                     &palette,
                     StatusPillsProps {
                         live_detected: live_detected.as_ref(),
+                        prefetch_state,
                         rate_limit: self.settings.download_rate_limit.as_deref(),
                         missing_deps: &missing_deps,
                         yt_dlp_status: self.yt_dlp_status.as_ref(),
@@ -1259,7 +1448,7 @@ impl eframe::App for SimpanApp {
                 }
             }
             DownloadOptionsAction::LoadFullPlaylist => self.load_playlist_from_modal(),
-            DownloadOptionsAction::SelectSingle(choice) => self.enqueue_single_choice(choice),
+            DownloadOptionsAction::SelectSingle(choice) => self.enqueue_single_choice(*choice),
             DownloadOptionsAction::SelectCarousel { items, preset } => {
                 self.enqueue_carousel_items(items, preset);
             }

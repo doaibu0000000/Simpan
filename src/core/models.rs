@@ -68,6 +68,15 @@ pub struct FormatOption {
     pub has_video: bool,
     pub has_audio: bool,
     pub is_audio_only: bool,
+    /// URL stream HTTPS langsung hasil ekstraksi `yt-dlp` untuk akselerasi unduhan paralel Rust.
+    #[serde(default, skip_serializing)]
+    pub stream_url: Option<String>,
+    /// Header HTTP spesifik stream (mis. User-Agent/Referer) yang diperlukan saat mengunduh langsung.
+    #[serde(default, skip_serializing)]
+    pub http_headers: std::collections::HashMap<String, String>,
+    /// True bila stream berupa berkas HTTPS langsung (bukan manifest HLS `.m3u8`).
+    #[serde(default, skip_serializing)]
+    pub is_direct_http: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

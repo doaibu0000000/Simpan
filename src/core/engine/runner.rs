@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use crate::core::engine::download::{
     build_download_args, build_download_args_for_direct_stream, DownloadCommandOptions,
 };
+use crate::core::engine::fast_download::{run_fast_download, FastDownloadError};
 use crate::core::engine::metadata::{
     classify_ytdlp_stderr, fetch_public_threads_metadata_fallback, DEFAULT_METADATA_TIMEOUT,
 };
@@ -202,6 +203,41 @@ pub async fn run_download_with_binary_cancellable(
         error_message: None,
         postprocessor: None,
     });
+
+    // Jalur akselerasi ekstrem murni Rust: gunakan URL stream HTTPS hasil inspeksi
+    // untuk unduhan paralel multi-koneksi langsung tanpa re-boot yt-dlp (~0 ms latency awal).
+    let can_use_fast_engine = options.direct_plan.is_some()
+        && options.effective_subtitle_mode() == crate::core::models::SubtitleDownloadMode::None
+        && options.playlist_items.is_none()
+        && !options.allow_playlist;
+
+    if can_use_fast_engine {
+        if let Some(plan) = options.direct_plan.as_ref() {
+            match run_fast_download(
+                task_id,
+                plan,
+                &options.output_dir,
+                options.ffmpeg_location.as_deref(),
+                options.proxy_url.as_deref(),
+                options.rate_limit.as_deref(),
+                sink,
+                cancel_token.clone(),
+            )
+            .await
+            {
+                Ok(fast_outcome) => return Ok(fast_outcome),
+                Err(FastDownloadError::Cancelled) => {
+                    return Ok(cancelled_outcome(task_id, sink));
+                }
+                Err(FastDownloadError::FallbackToYtDlp(_)) => {
+                    if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+                        return Ok(cancelled_outcome(task_id, sink));
+                    }
+                    // Lanjut mulus ke jalur `yt-dlp` tanpa memunculkan error ke pengguna.
+                }
+            }
+        }
+    }
 
     let mut outcome =
         run_download_args_once(task_id, binary, &args, sink, cancel_token.clone()).await;
@@ -564,6 +600,7 @@ mod tests {
             proxy_url: None,
             cookies_from_browser: None,
             cookies_file: None,
+            direct_plan: None,
         }
     }
 

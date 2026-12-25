@@ -121,10 +121,16 @@ fn show_download_row_card(
     let is_failed = task.status == DownloadStatus::Failed;
     let is_cancelled = task.status == DownloadStatus::Cancelled;
     let is_terminal = is_completed || is_failed || is_cancelled;
-    let is_indeterminate = matches!(
-        task.status,
-        DownloadStatus::Queued | DownloadStatus::Inspecting | DownloadStatus::Muxing
-    );
+    let is_connecting = task.status == DownloadStatus::Downloading
+        && task
+            .progress
+            .as_ref()
+            .is_none_or(|p| p.downloaded_bytes == 0 && p.percent <= 0.0);
+    let is_indeterminate = is_connecting
+        || matches!(
+            task.status,
+            DownloadStatus::Queued | DownloadStatus::Inspecting | DownloadStatus::Muxing
+        );
 
     let percent = if is_completed {
         100.0
@@ -308,22 +314,30 @@ fn show_download_row_card(
                                 ui.label(RichText::new(label).size(12.0).color(palette.accent));
                             }
                             DownloadStatus::Downloading => {
-                                let mut parts = vec![format_percent(Some(percent))];
-                                if let Some(spd) = speed_text {
-                                    parts.push(spd);
+                                if is_connecting {
+                                    ui.label(
+                                        RichText::new("Menghubungkan paralel...")
+                                            .size(12.0)
+                                            .color(palette.accent),
+                                    );
+                                } else {
+                                    let mut parts = vec![format_percent(Some(percent))];
+                                    if let Some(spd) = speed_text {
+                                        parts.push(spd);
+                                    }
+                                    if let Some(eta) = eta_text {
+                                        parts.push(format!("ETA {eta}"));
+                                    }
+                                    if let Some(tot) = total_text {
+                                        let dl = downloaded_text.as_deref().unwrap_or("0 B");
+                                        parts.push(format!("{dl} / {tot}"));
+                                    }
+                                    ui.label(
+                                        RichText::new(parts.join(" · "))
+                                            .size(12.0)
+                                            .color(palette.text_muted),
+                                    );
                                 }
-                                if let Some(eta) = eta_text {
-                                    parts.push(format!("ETA {eta}"));
-                                }
-                                if let Some(tot) = total_text {
-                                    let dl = downloaded_text.as_deref().unwrap_or("0 B");
-                                    parts.push(format!("{dl} / {tot}"));
-                                }
-                                ui.label(
-                                    RichText::new(parts.join(" · "))
-                                        .size(12.0)
-                                        .color(palette.text_muted),
-                                );
                             }
                         }
                     });

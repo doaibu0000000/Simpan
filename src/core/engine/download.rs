@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::core::engine::audio::{
     audio_options_for_preset, build_audio_extraction_args, is_audio_preset, AudioQuality,
 };
+use crate::core::engine::fast_download::FastDownloadPlan;
 use crate::core::engine::metadata::{append_optional_cookie_args, is_allowed_meta_cdn_video_url};
 use crate::core::engine::EngineError;
 use crate::core::models::{DownloadQualityPreset, DownloadRequest, Platform, SubtitleDownloadMode};
@@ -64,6 +65,8 @@ pub struct DownloadCommandOptions {
     pub cookies_from_browser: Option<String>,
     /// Path berkas Netscape `cookies.txt` opsional `yt-dlp --cookies`.
     pub cookies_file: Option<String>,
+    /// Rencana unduhan paralel langsung murni Rust (opsional, dari URL stream hasil inspeksi).
+    pub direct_plan: Option<FastDownloadPlan>,
 }
 
 impl DownloadCommandOptions {
@@ -105,6 +108,7 @@ impl From<&DownloadRequest> for DownloadCommandOptions {
             proxy_url: None,
             cookies_from_browser: None,
             cookies_file: None,
+            direct_plan: None,
         }
     }
 }
@@ -357,6 +361,18 @@ pub fn build_download_args(options: &DownloadCommandOptions) -> Result<Vec<Strin
         "-o".to_string(),
         output_template,
     ];
+
+    // Akselerasi paralel & ukuran chunk optimal saat fallback memakai `yt-dlp`
+    if !is_subtitle_only {
+        args.extend([
+            "--concurrent-fragments".to_string(),
+            "8".to_string(),
+            "--http-chunk-size".to_string(),
+            "10M".to_string(),
+            "--buffer-size".to_string(),
+            "16K".to_string(),
+        ]);
+    }
 
     if let Some(items_spec) = validated_playlist_items {
         args.push("--playlist-items".to_string());
@@ -625,6 +641,7 @@ mod tests {
             proxy_url: None,
             cookies_from_browser: None,
             cookies_file: None,
+            direct_plan: None,
         }
     }
 

@@ -53,6 +53,10 @@ pub struct RawYtDlpFormat {
     pub abr: Option<f64>,
     #[serde(default)]
     pub vbr: Option<f64>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub http_headers: HashMap<String, String>,
 }
 
 /// Representasi mentah satu track subtitle dari `subtitles` / `automatic_captions` `yt-dlp`.
@@ -166,6 +170,13 @@ pub fn build_metadata_args_with_options(
         "--no-warnings".to_string(),
         "--no-color".to_string(),
     ];
+    // Untuk YouTube, lewati manifest HLS tambahan agar ekstraksi metadata lebih cepat & JSON lebih ringan
+    // sambil mempertahankan seluruh format HTTPS DASH (144p–4K), M4A, dan subtitle.
+    let lower_url = url.trim().to_ascii_lowercase();
+    if lower_url.contains("youtube.com") || lower_url.contains("youtu.be") {
+        args.push("--extractor-args".to_string());
+        args.push("youtube:skip=hls".to_string());
+    }
     append_optional_proxy_arg(&mut args, proxy_url)?;
     append_optional_cookie_args(&mut args, cookies_from_browser, cookies_file)?;
     args.push("--".to_string());
