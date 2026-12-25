@@ -26,6 +26,7 @@ pub enum IconKind {
     Pencil,
     Close,
     Refresh,
+    ReloadArrow,
     Play,
     Film,
     Music,
@@ -75,14 +76,40 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             painter.line_segment([center, p(0.66, 0.56)], stroke);
         }
         IconKind::Trash => {
-            painter.line_segment([p(0.18, 0.26), p(0.82, 0.26)], stroke);
-            painter.line_segment([p(0.38, 0.15), p(0.62, 0.15)], stroke);
-            painter.line_segment([p(0.38, 0.15), p(0.36, 0.26)], stroke);
-            painter.line_segment([p(0.62, 0.15), p(0.64, 0.26)], stroke);
-            let body = Rect::from_min_max(p(0.26, 0.26), p(0.74, 0.86));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
-            painter.line_segment([p(0.42, 0.40), p(0.42, 0.72)], stroke);
-            painter.line_segment([p(0.58, 0.40), p(0.58, 0.72)], stroke);
+            // Mengikuti bentuk presisi FontAwesome 6 Regular TrashCan (U+F2ED):
+            // pegangan atas membulat, garis tutup bersih, badan trapesium lembut + 2 garis vertikal.
+            let t_stroke = Stroke::new((s * 0.088).clamp(1.25, 1.65), color);
+            // Pegangan atas
+            let handle = vec![
+                p(0.36, 0.22),
+                p(0.38, 0.12),
+                p(0.43, 0.09),
+                p(0.57, 0.09),
+                p(0.62, 0.12),
+                p(0.64, 0.22),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                handle, t_stroke,
+            )));
+            // Garis tutup horizontal
+            painter.line_segment([p(0.14, 0.22), p(0.86, 0.22)], t_stroke);
+            // Badan tempat sampah dengan sudut bawah membulat
+            let bin = vec![
+                p(0.22, 0.22),
+                p(0.25, 0.83),
+                p(0.28, 0.88),
+                p(0.34, 0.90),
+                p(0.66, 0.90),
+                p(0.72, 0.88),
+                p(0.75, 0.83),
+                p(0.78, 0.22),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                bin, t_stroke,
+            )));
+            // 2 rusuk vertikal bagian dalam
+            painter.line_segment([p(0.41, 0.37), p(0.42, 0.74)], t_stroke);
+            painter.line_segment([p(0.59, 0.37), p(0.58, 0.74)], t_stroke);
         }
         IconKind::BatchList => {
             // Tiga baris daftar + tanda tambah kanan bawah
@@ -226,6 +253,28 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
         IconKind::Refresh => {
             paint_refresh_icon(painter, rect, color, 0.0);
         }
+        IconKind::ReloadArrow => {
+            // Mengikuti bentuk presisi Segoe MDL2 Refresh (U+E72C):
+            // busur lingkaran tipis ~305° searah jarum jam dengan celah di kiri-atas & panah tajam.
+            let r_stroke = Stroke::new((s * 0.078).clamp(1.15, 1.55), color);
+            let center = rect.center();
+            let r = s * 0.41;
+            let start = -1.35_f32;
+            let end = start + TAU * 0.84;
+            paint_arc(painter, center, r, start, end, r_stroke);
+
+            // Kepala panah L/V presisi di titik akhir busur (kiri-atas)
+            let tip = pos2(center.x + end.cos() * r, center.y + end.sin() * r);
+            let head = s * 0.22;
+            painter.line_segment(
+                [tip, pos2(tip.x - head * 0.18, tip.y - head * 0.92)],
+                r_stroke,
+            );
+            painter.line_segment(
+                [tip, pos2(tip.x + head * 0.92, tip.y - head * 0.14)],
+                r_stroke,
+            );
+        }
         IconKind::Play => {
             let tri = vec![p(0.30, 0.20), p(0.80, 0.50), p(0.30, 0.80)];
             painter.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
@@ -255,10 +304,15 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32)
             painter.circle_filled(p(0.50, 0.71), s * 0.055, color);
         }
         IconKind::CheckCircle => {
+            // Mengikuti bentuk presisi Segoe MDL2 Completed (U+E930):
+            // lingkaran tipis bersih dengan tanda centang ramping di tengah.
+            let c_stroke = Stroke::new((s * 0.082).clamp(1.2, 1.6), color);
             let center = rect.center();
-            painter.circle_stroke(center, s * 0.38, stroke);
-            painter.line_segment([p(0.32, 0.52), p(0.46, 0.66)], stroke);
-            painter.line_segment([p(0.46, 0.66), p(0.70, 0.38)], stroke);
+            painter.circle_stroke(center, s * 0.43, c_stroke);
+            let check = vec![p(0.28, 0.51), p(0.43, 0.66), p(0.72, 0.36)];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                check, c_stroke,
+            )));
         }
         IconKind::Copy => {
             let back = Rect::from_min_max(p(0.16, 0.16), p(0.62, 0.66));
@@ -423,6 +477,49 @@ pub fn icon_button(
             ui.painter().circle_filled(dot_pos, 4.5, palette.surface);
             ui.painter().circle_filled(dot_pos, 3.2, palette.accent);
         }
+    }
+
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+
+    response.on_hover_text(tooltip)
+}
+
+/// Tombol ikon presisi dengan warna kustom & ukuran glyph eksplisit (mis. centang hijau,
+/// reload, folder terbuka, dan tong sampah merah pada kartu unduhan).
+#[allow(clippy::too_many_arguments)]
+pub fn colored_icon_button(
+    ui: &mut Ui,
+    icon: IconKind,
+    btn_size: f32,
+    icon_px: f32,
+    color: Color32,
+    hover_bg: Color32,
+    tooltip: &str,
+    enabled: bool,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(btn_size, btn_size), sense);
+
+    if ui.is_rect_visible(rect) {
+        if enabled && response.hovered() && hover_bg != Color32::TRANSPARENT {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(8), hover_bg);
+        }
+        let fg = if enabled {
+            color
+        } else {
+            color.gamma_multiply(0.45)
+        };
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_px, icon_px));
+        paint_icon(ui.painter(), icon_rect, icon, fg);
     }
 
     let response = if enabled {

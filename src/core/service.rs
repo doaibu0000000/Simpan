@@ -425,6 +425,12 @@ pub struct StartDownloadPayload {
     #[serde(default)]
     pub thumbnail_url: Option<String>,
     #[serde(default)]
+    pub duration_seconds: Option<u64>,
+    #[serde(default)]
+    pub file_ext: Option<String>,
+    #[serde(default)]
+    pub format_display: Option<String>,
+    #[serde(default)]
     pub audio_quality: Option<AudioQuality>,
     #[serde(default)]
     pub custom_filename_stem: Option<String>,
@@ -606,6 +612,9 @@ pub fn prepare_enqueue_spec_with_settings(
         options,
         title,
         thumbnail_url: payload.thumbnail_url.clone(),
+        duration_seconds: payload.duration_seconds,
+        file_ext: payload.file_ext.clone(),
+        format_display: payload.format_display.clone(),
     })
 }
 
@@ -656,6 +665,9 @@ pub fn build_batch_item_payloads(
                 platform: Some(item.parsed.platform),
                 title: Some(title),
                 thumbnail_url: None,
+                duration_seconds: None,
+                file_ext: None,
+                format_display: None,
                 audio_quality: payload.audio_quality,
                 custom_filename_stem: None,
                 embed_subtitles: payload.embed_subtitles,
@@ -800,6 +812,9 @@ mod tests {
             platform: Some(Platform::YouTube),
             title: Some("Demo Rust".to_string()),
             thumbnail_url: None,
+            duration_seconds: None,
+            file_ext: None,
+            format_display: None,
             audio_quality: None,
             custom_filename_stem: None,
             embed_subtitles: false,

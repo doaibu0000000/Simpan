@@ -169,6 +169,12 @@ pub struct DownloadTask {
     pub request: DownloadRequest,
     pub title: Option<String>,
     pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub duration_seconds: Option<u64>,
+    #[serde(default)]
+    pub file_ext: Option<String>,
+    #[serde(default)]
+    pub format_display: Option<String>,
     pub status: DownloadStatus,
     pub progress: Option<DownloadProgress>,
     pub output_path: Option<String>,
@@ -224,6 +230,9 @@ mod tests {
             },
             title: Some("Sample Public Video".to_string()),
             thumbnail_url: None,
+            duration_seconds: Some(60),
+            file_ext: Some("mp4".to_string()),
+            format_display: Some("1920x1080".to_string()),
             status: DownloadStatus::Queued,
             progress: None,
             output_path: None,

@@ -730,6 +730,9 @@ mod tests {
             },
             title: Some("Video Uji Simpan".to_string()),
             thumbnail_url: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_string()),
+            duration_seconds: Some(212),
+            file_ext: Some("mp4".to_string()),
+            format_display: Some("1280x720".to_string()),
             status: DownloadStatus::Completed,
             progress: Some(DownloadProgress {
                 task_id: "task-123".to_string(),
@@ -855,6 +858,9 @@ mod tests {
             },
             title: Some("   ".to_string()),
             thumbnail_url: Some("   ".to_string()),
+            duration_seconds: None,
+            file_ext: None,
+            format_display: None,
             status: DownloadStatus::Completed,
             progress: Some(DownloadProgress {
                 task_id: "task-fallback-1".to_string(),

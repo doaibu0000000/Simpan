@@ -673,6 +673,9 @@ impl SimpanApp {
             platform: Some(media.platform),
             title: Some(media.title),
             thumbnail_url: media.thumbnail_url,
+            duration_seconds: media.duration_seconds,
+            file_ext: choice.file_ext,
+            format_display: choice.format_display,
             audio_quality: Some(self.settings.default_audio_quality),
             custom_filename_stem: choice.custom_filename_stem,
             embed_subtitles: choice.subtitle_mode
@@ -747,6 +750,9 @@ impl SimpanApp {
             platform: Some(media.platform),
             title: Some(format!("{} ({} item)", media.title, indexes.len())),
             thumbnail_url: media.thumbnail_url,
+            duration_seconds: media.duration_seconds,
+            file_ext: None,
+            format_display: None,
             audio_quality: Some(self.settings.default_audio_quality),
             custom_filename_stem: None,
             embed_subtitles: false,
@@ -811,6 +817,9 @@ impl SimpanApp {
                 platform: Some(Platform::YouTube),
                 title: Some(entry.title),
                 thumbnail_url: entry.thumbnail_url,
+                duration_seconds: entry.duration_seconds,
+                file_ext: None,
+                format_display: None,
                 audio_quality: Some(self.settings.default_audio_quality),
                 custom_filename_stem: None,
                 embed_subtitles: false,
@@ -1574,6 +1583,10 @@ impl eframe::App for SimpanApp {
                         None,
                     );
                 }
+            }
+            DownloadRowAction::ExtractAgain(url) => {
+                self.url_text = url.clone();
+                self.inspect_url_and_open_options(url);
             }
             DownloadRowAction::Remove(task_id) => {
                 if let Err(err) = self.queue.remove_task(&task_id, self.make_queue_sink()) {

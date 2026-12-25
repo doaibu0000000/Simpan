@@ -175,6 +175,9 @@ fn sample_spec(url: &str, platform: Platform, output_dir: &str, title: &str) -> 
         options,
         title: Some(title.to_string()),
         thumbnail_url: None,
+        duration_seconds: None,
+        file_ext: None,
+        format_display: None,
     }
 }
 

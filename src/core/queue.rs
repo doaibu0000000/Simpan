@@ -109,6 +109,9 @@ pub struct EnqueueTaskSpec {
     pub options: DownloadCommandOptions,
     pub title: Option<String>,
     pub thumbnail_url: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub file_ext: Option<String>,
+    pub format_display: Option<String>,
 }
 
 /// Ringkasan state antrean yang aman diserialisasi ke frontend React.
@@ -489,6 +492,9 @@ impl DownloadQueueManager {
             request: spec.request,
             title: spec.title,
             thumbnail_url: spec.thumbnail_url,
+            duration_seconds: spec.duration_seconds,
+            file_ext: spec.file_ext,
+            format_display: spec.format_display,
             status: DownloadStatus::Queued,
             progress: None,
             output_path: None,
@@ -1192,6 +1198,9 @@ mod tests {
             options,
             title: Some(format!("Video Publik #{index}")),
             thumbnail_url: None,
+            duration_seconds: None,
+            file_ext: None,
+            format_display: None,
         }
     }
 

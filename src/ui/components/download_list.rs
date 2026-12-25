@@ -1,19 +1,25 @@
 //! Area tengah utama: Empty State elegan saat belum ada unduhan,
-//! atau daftar kartu progres unduhan real-time dengan thumbnail dan kontrol aksi.
+//! atau daftar kartu progres unduhan real-time bergaya bersih presisi
+//! (thumbnail 16:9 160×90 + pil durasi, judul 2 baris, URL, pil ekstensi & resolusi,
+//! status bersih, dan 4 ikon aksi kanan: centang hijau, muat ulang, folder, hapus merah).
 
 use std::collections::HashMap;
+use std::path::Path;
 
+use egui::epaint::RectShape;
+use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    pos2, vec2, CornerRadius, Frame, Margin, Rect, RichText, ScrollArea, Stroke, StrokeKind, Ui,
+    pos2, vec2, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, RichText,
+    ScrollArea, Ui,
 };
 
 use crate::core::engine::audio::is_audio_preset;
 use crate::core::formatters::{
-    format_bytes, format_eta, format_percent, format_preset_label, format_speed,
+    format_bytes, format_duration, format_eta, format_percent, format_speed,
 };
-use crate::core::models::{DownloadStatus, DownloadTask};
-use crate::ui::icons::{icon_button, paint_icon, IconKind};
-use crate::ui::theme::{card_frame, SimpanPalette};
+use crate::core::models::{DownloadQualityPreset, DownloadStatus, DownloadTask};
+use crate::ui::icons::{colored_icon_button, paint_icon, paint_refresh_icon, IconKind};
+use crate::ui::theme::{card_frame, SimpanPalette, ThemeMode};
 use crate::ui::thumbnails::ThumbnailCache;
 
 /// Aksi pada satu kartu tugas unduhan.
@@ -22,6 +28,7 @@ pub enum DownloadRowAction {
     None,
     Cancel(String),
     Retry(String),
+    ExtractAgain(String),
     Remove(String),
     OpenFile(String),
     RevealInFolder {
@@ -49,7 +56,7 @@ pub fn show_download_stage(
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.spacing_mut().item_spacing.y = 12.0;
             // Tampilkan tugas terbaru di atas agar progres terbaru langsung terlihat
             for task in tasks.iter().rev() {
                 let row_action = show_download_row_card(
@@ -106,6 +113,89 @@ fn show_empty_state(ui: &mut Ui, palette: &SimpanPalette) {
     });
 }
 
+/// Menghitung koordinat UV center-crop (`UniformToFill`) agar thumbnail potret (9:16) maupun
+/// lanskap (16:9) mengisi kotak 160×90 secara utuh tanpa distorsi gepeng.
+fn cover_uv_rect(tex_size: [usize; 2], target_w: f32, target_h: f32) -> Rect {
+    let tw = tex_size[0].max(1) as f32;
+    let th = tex_size[1].max(1) as f32;
+    let tex_aspect = tw / th;
+    let box_aspect = target_w / target_h;
+    if (tex_aspect - box_aspect).abs() < 0.01 {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    } else if tex_aspect > box_aspect {
+        let visible_u = box_aspect / tex_aspect;
+        let margin = (1.0 - visible_u) * 0.5;
+        Rect::from_min_max(pos2(margin, 0.0), pos2(1.0 - margin, 1.0))
+    } else {
+        let visible_v = tex_aspect / box_aspect;
+        let margin = (1.0 - visible_v) * 0.5;
+        Rect::from_min_max(pos2(0.0, margin), pos2(1.0, 1.0 - margin))
+    }
+}
+
+/// Menurunkan pil ekstensi bersih (`mp4`, `m4a`, `mp3`, `srt`) & pil resolusi/format bersih
+/// (`1080x1920`, `1280x720`, `1080p`, `128 kbps`, dll.) tanpa pernah menampilkan ID mentah `#dash-...`.
+fn derive_ext_and_format_badges(task: &DownloadTask) -> (String, Option<String>) {
+    let ext_from_field = task
+        .file_ext
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let ext_from_output = task
+        .output_path
+        .as_deref()
+        .and_then(|p| Path::new(p).extension())
+        .and_then(|e| e.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let ext_from_preset = match &task.request.preset {
+        DownloadQualityPreset::AudioMp3 => "mp3",
+        DownloadQualityPreset::AudioM4a => "m4a",
+        DownloadQualityPreset::SubtitleOnly => "srt",
+        _ => "mp4",
+    }
+    .to_string();
+
+    let ext = ext_from_field
+        .or(ext_from_output)
+        .unwrap_or(ext_from_preset);
+
+    let format_display = task
+        .format_display
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| match &task.request.preset {
+            DownloadQualityPreset::Best => Some("HD".to_string()),
+            DownloadQualityPreset::P1080 => Some("1920x1080".to_string()),
+            DownloadQualityPreset::P720 => Some("1280x720".to_string()),
+            DownloadQualityPreset::P480 => Some("854x480".to_string()),
+            DownloadQualityPreset::AudioMp3 => Some("VBR".to_string()),
+            DownloadQualityPreset::AudioM4a => Some("AAC".to_string()),
+            DownloadQualityPreset::SubtitleOnly => task
+                .request
+                .subtitle_lang
+                .as_deref()
+                .map(|l| l.trim().to_ascii_uppercase())
+                .filter(|l| !l.is_empty())
+                .or_else(|| Some("SRT".to_string())),
+            DownloadQualityPreset::Custom(_) => {
+                if ext == "m4a" || ext == "mp3" {
+                    Some("Audio".to_string())
+                } else {
+                    Some("HD".to_string())
+                }
+            }
+        });
+
+    (ext, format_display)
+}
+
 fn show_download_row_card(
     ui: &mut Ui,
     palette: &SimpanPalette,
@@ -131,6 +221,7 @@ fn show_download_row_card(
             task.status,
             DownloadStatus::Queued | DownloadStatus::Inspecting | DownloadStatus::Muxing
         );
+    let show_progress_bar = !is_terminal;
 
     let percent = if is_completed {
         100.0
@@ -141,16 +232,48 @@ fn show_download_row_card(
             .unwrap_or(0.0)
     };
 
+    // Palet warna presisi mengacu hasil ekstraksi REA & tangkapan layar Video+Downloader
+    let pill_bg = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0xEE, 0xF0, 0xF3),
+        ThemeMode::Dark => palette.surface_subtle,
+    };
+    let pill_fg = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0x3F, 0x44, 0x4D),
+        ThemeMode::Dark => palette.text_secondary,
+    };
+    let complete_green = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0x1A, 0x7F, 0x37),
+        ThemeMode::Dark => palette.success,
+    };
+    let trash_red = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0xC7, 0x0E, 0x1F),
+        ThemeMode::Dark => Color32::from_rgb(0xF4, 0x3F, 0x5E),
+    };
+    let icon_neutral = match palette.mode {
+        ThemeMode::Light => Color32::from_rgb(0x36, 0x3A, 0x42),
+        ThemeMode::Dark => palette.text_secondary,
+    };
+
+    const THUMB_W: f32 = 160.0;
+    const THUMB_H: f32 = 90.0;
+    const ACTIONS_W: f32 = 148.0;
+
     card_frame(palette)
-        .inner_margin(Margin::symmetric(13, 11))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin {
+            left: 10,
+            right: 14,
+            top: 10,
+            bottom: 10,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.spacing_mut().item_spacing.x = 0.0;
 
-                // 1. Kotak thumbnail 104×60
-                let (thumb_rect, _) =
-                    ui.allocate_exact_size(vec2(104.0, 60.0), egui::Sense::hover());
+                // 1. Kotak Thumbnail 160×90 (16:9, sudut 8px, center-crop UniformToFill + pil durasi)
+                let (thumb_rect, thumb_resp) =
+                    ui.allocate_exact_size(vec2(THUMB_W, THUMB_H), egui::Sense::click());
                 ui.painter()
                     .rect_filled(thumb_rect, CornerRadius::same(8), palette.surface_subtle);
 
@@ -159,262 +282,428 @@ fn show_download_row_card(
                     .as_deref()
                     .and_then(|url| thumbnails.get_or_request(url, proxy_url, runtime, ui.ctx()));
                 if let Some(handle) = tex {
-                    ui.painter().image(
-                        handle.id(),
-                        thumb_rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
+                    let uv = cover_uv_rect(handle.resolution(), THUMB_W, THUMB_H);
+                    ui.painter().add(egui::Shape::Rect(
+                        RectShape::filled(thumb_rect, CornerRadius::same(8), Color32::WHITE)
+                            .with_texture(handle.id(), uv),
+                    ));
                 } else {
-                    let fallback_icon = if task.request.preset
-                        == crate::core::models::DownloadQualityPreset::SubtitleOnly
-                    {
-                        IconKind::Subtitles
-                    } else if is_audio_preset(&task.request.preset) {
-                        IconKind::Music
-                    } else {
-                        IconKind::Film
-                    };
+                    let fallback_icon =
+                        if task.request.preset == DownloadQualityPreset::SubtitleOnly {
+                            IconKind::Subtitles
+                        } else if is_audio_preset(&task.request.preset) {
+                            IconKind::Music
+                        } else {
+                            IconKind::Film
+                        };
                     paint_icon(
                         ui.painter(),
-                        Rect::from_center_size(thumb_rect.center(), vec2(22.0, 22.0)),
+                        Rect::from_center_size(thumb_rect.center(), vec2(26.0, 26.0)),
                         fallback_icon,
                         palette.text_muted,
                     );
                 }
-                ui.painter().rect_stroke(
-                    thumb_rect,
-                    CornerRadius::same(8),
-                    Stroke::new(1.0, palette.border),
-                    StrokeKind::Inside,
+
+                // Pil durasi gelap di pojok kanan-bawah thumbnail (`01:00` / `00:00`)
+                if task.request.preset != DownloadQualityPreset::SubtitleOnly {
+                    let dur_text = format_duration(task.duration_seconds)
+                        .unwrap_or_else(|| "00:00".to_string());
+                    let dur_galley = ui.painter().layout_no_wrap(
+                        dur_text,
+                        FontId::proportional(11.5),
+                        Color32::WHITE,
+                    );
+                    let badge_w = (dur_galley.size().x + 12.0).max(44.0);
+                    let badge_h = 20.0;
+                    let badge_rect = Rect::from_min_size(
+                        pos2(
+                            thumb_rect.right() - badge_w - 6.0,
+                            thumb_rect.bottom() - badge_h - 6.0,
+                        ),
+                        vec2(badge_w, badge_h),
+                    );
+                    ui.painter().rect_filled(
+                        badge_rect,
+                        CornerRadius::same(5),
+                        Color32::from_rgba_unmultiplied(12, 12, 14, 218),
+                    );
+                    ui.painter().galley(
+                        pos2(
+                            badge_rect.center().x - dur_galley.size().x * 0.5,
+                            badge_rect.center().y - dur_galley.size().y * 0.5,
+                        ),
+                        dur_galley,
+                        Color32::WHITE,
+                    );
+                }
+
+                // Klik thumbnail saat selesai -> langsung buka/putar berkas
+                if is_completed {
+                    if let Some(out_path) = task.output_path.as_ref() {
+                        if thumb_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Klik untuk memutar berkas")
+                            .clicked()
+                        {
+                            action = DownloadRowAction::OpenFile(out_path.clone());
+                        }
+                    }
+                }
+
+                // Jarak presisi 15px antara thumbnail dan kolom teks tengah
+                ui.add_space(15.0);
+
+                // 2. Kolom Tengah (vertically centered dalam tinggi 90px)
+                let body_w = (ui.available_width() - ACTIONS_W - 12.0).max(140.0);
+                let title = task
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&task.request.url);
+
+                // Hitung galley judul maks 2 baris + elipsis `…` agar centering vertikal akurat
+                let mut title_job = LayoutJob::default();
+                title_job.wrap.max_width = body_w;
+                title_job.wrap.max_rows = 2;
+                title_job.wrap.break_anywhere = false;
+                title_job.wrap.overflow_character = Some('…');
+                title_job.append(
+                    title,
+                    0.0,
+                    TextFormat {
+                        font_id: FontId::proportional(14.5),
+                        color: palette.text_primary,
+                        ..Default::default()
+                    },
                 );
+                let title_galley = ui.painter().layout_job(title_job);
+                let title_h = title_galley.size().y;
 
-                // 2. Konten tengah (judul, meta, progress bar)
-                let actions_w = if is_completed {
-                    108.0
-                } else if is_terminal {
-                    72.0
-                } else {
-                    38.0
-                };
-                let body_w = (ui.available_width() - actions_w - 12.0).max(120.0);
+                // Estimasi tinggi isi tengah untuk centering vertikal rapi di dalam kotak 90px
+                let url_h = 18.0;
+                let pills_h = 22.0;
+                let prog_h = if show_progress_bar { 10.0 } else { 0.0 };
+                let gaps_h = if show_progress_bar { 14.0 } else { 12.0 };
+                let content_h = title_h + url_h + pills_h + prog_h + gaps_h;
+                let top_pad = ((THUMB_H - content_h) * 0.5).max(0.0);
 
-                ui.vertical(|ui| {
-                    ui.set_width(body_w);
-                    ui.spacing_mut().item_spacing.y = 5.0;
+                ui.allocate_ui_with_layout(
+                    vec2(body_w, THUMB_H),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        if top_pad > 0.5 {
+                            ui.add_space(top_pad);
+                        }
 
-                    // Baris judul + titik warna platform
-                    let title = task
-                        .title
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&task.request.url);
-
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        let (dot_rect, _) =
-                            ui.allocate_exact_size(vec2(8.0, 14.0), egui::Sense::hover());
-                        ui.painter().circle_filled(
-                            dot_rect.center(),
-                            4.0,
-                            palette.platform_color(task.request.platform),
+                        // Baris 1: Judul tebal (1–2 baris dengan elipsis)
+                        let (title_rect, title_resp) =
+                            ui.allocate_exact_size(vec2(body_w, title_h), egui::Sense::hover());
+                        // Simulasikan SemiBold crisp di egui dengan offset sub-piksel ringan
+                        ui.painter().galley(
+                            title_rect.min,
+                            title_galley.clone(),
+                            palette.text_primary,
                         );
+                        ui.painter().galley(
+                            pos2(title_rect.min.x + 0.35, title_rect.min.y),
+                            title_galley,
+                            palette.text_primary,
+                        );
+                        title_resp.on_hover_text(title);
+
+                        // Baris 2: URL sumber (abu-abu lembut, 1 baris terpotong elipsis)
                         ui.add(
                             egui::Label::new(
-                                RichText::new(title)
-                                    .size(13.5)
-                                    .strong()
-                                    .color(palette.text_primary),
+                                RichText::new(&task.request.url)
+                                    .size(12.5)
+                                    .color(palette.text_muted),
                             )
                             .truncate(),
                         )
-                        .on_hover_text(title);
-                    });
+                        .on_hover_text(&task.request.url);
 
-                    // Baris tag format + detail status
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
-                        let preset_label = format_preset_label(&task.request.preset);
-                        Frame::NONE
-                            .fill(palette.surface_hover)
-                            .corner_radius(CornerRadius::same(5))
-                            .inner_margin(Margin::symmetric(6, 1))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(preset_label)
-                                        .size(11.0)
-                                        .strong()
-                                        .color(palette.text_secondary),
-                                );
-                            });
+                        // Baris 3: Pil ekstensi (`mp4`) + Pil resolusi (`1080x1920`) + Status
+                        let (ext_label, format_badge) = derive_ext_and_format_badges(task);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
 
-                        let downloaded_text =
-                            format_bytes(task.progress.as_ref().map(|p| p.downloaded_bytes));
-                        let total_text =
-                            format_bytes(task.progress.as_ref().and_then(|p| p.total_bytes));
-                        let speed_text = format_speed(
-                            task.progress.as_ref().and_then(|p| p.speed_bytes_per_sec),
-                        );
-                        let eta_text =
-                            format_eta(task.progress.as_ref().and_then(|p| p.eta_seconds));
-
-                        match task.status {
-                            DownloadStatus::Completed => {
-                                ui.label(
-                                    RichText::new("Selesai diunduh")
-                                        .size(12.0)
-                                        .strong()
-                                        .color(palette.success),
-                                );
-                                if let Some(size) = total_text.or(downloaded_text) {
+                            // Pil 1: Ekstensi (mp4 / m4a / mp3 / srt)
+                            Frame::NONE
+                                .fill(pill_bg)
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(format!("· {size}"))
-                                            .size(12.0)
-                                            .color(palette.text_muted),
+                                        RichText::new(&ext_label)
+                                            .size(11.5)
+                                            .strong()
+                                            .color(pill_fg),
                                     );
-                                }
-                            }
-                            DownloadStatus::Failed => {
-                                let err = task.error_message.as_deref().unwrap_or("Unduhan gagal");
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(err).size(12.0).color(palette.danger),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(err);
-                            }
-                            DownloadStatus::Cancelled => {
-                                ui.label(
-                                    RichText::new("Dibatalkan")
-                                        .size(12.0)
-                                        .color(palette.text_muted),
-                                );
-                            }
-                            DownloadStatus::Queued => {
-                                ui.label(
-                                    RichText::new("Dalam antrean...")
-                                        .size(12.0)
-                                        .color(palette.text_muted),
-                                );
-                            }
-                            DownloadStatus::Inspecting => {
-                                ui.label(
-                                    RichText::new("Menyiapkan...")
-                                        .size(12.0)
-                                        .color(palette.text_muted),
-                                );
-                            }
-                            DownloadStatus::Muxing => {
-                                let label = match postprocessor {
-                                    Some(pp) => format!("Memproses FFmpeg ({pp})..."),
-                                    None => "Memproses FFmpeg...".to_string(),
-                                };
-                                ui.label(RichText::new(label).size(12.0).color(palette.accent));
-                            }
-                            DownloadStatus::Downloading => {
-                                if is_connecting {
-                                    ui.label(
-                                        RichText::new("Menghubungkan paralel...")
-                                            .size(12.0)
-                                            .color(palette.accent),
-                                    );
-                                } else {
-                                    let mut parts = vec![format_percent(Some(percent))];
-                                    if let Some(spd) = speed_text {
-                                        parts.push(spd);
-                                    }
-                                    if let Some(eta) = eta_text {
-                                        parts.push(format!("ETA {eta}"));
-                                    }
-                                    if let Some(tot) = total_text {
-                                        let dl = downloaded_text.as_deref().unwrap_or("0 B");
-                                        parts.push(format!("{dl} / {tot}"));
-                                    }
-                                    ui.label(
-                                        RichText::new(parts.join(" · "))
-                                            .size(12.0)
-                                            .color(palette.text_muted),
-                                    );
-                                }
-                            }
-                        }
-                    });
+                                });
 
-                    // Progress bar ramping 4px
-                    let (track_rect, _) =
-                        ui.allocate_exact_size(vec2(body_w, 5.0), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        track_rect,
-                        CornerRadius::same(3),
-                        palette.surface_hover,
-                    );
+                            // Pil 2: Resolusi / Dimensi / Bitrate (1080x1920 / 1280x720 / 128 kbps)
+                            if let Some(ref fmt_text) = format_badge {
+                                Frame::NONE
+                                    .fill(pill_bg)
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(fmt_text)
+                                                .size(11.5)
+                                                .strong()
+                                                .color(pill_fg),
+                                        );
+                                    });
+                            }
 
-                    let bar_color = if is_completed {
-                        palette.success
-                    } else if is_failed {
-                        palette.danger
-                    } else {
-                        palette.accent
-                    };
+                            ui.add_space(2.0);
 
-                    if is_indeterminate {
-                        let t = (ui.ctx().input(|i| i.time) % 1.35) as f32 / 1.35;
-                        let seg_w = track_rect.width() * 0.34;
-                        let x0 = (track_rect.left() - seg_w) + t * (track_rect.width() + seg_w);
-                        let fill_rect = Rect::from_min_max(
-                            pos2(x0.max(track_rect.left()), track_rect.top()),
-                            pos2((x0 + seg_w).min(track_rect.right()), track_rect.bottom()),
-                        );
-                        if fill_rect.width() > 0.5 {
-                            ui.painter()
-                                .rect_filled(fill_rect, CornerRadius::same(3), bar_color);
-                        }
-                        ui.ctx().request_repaint();
-                    } else {
-                        let ratio = (percent as f32 / 100.0).clamp(0.0, 1.0);
-                        let fill_w = track_rect.width() * ratio;
-                        if fill_w > 0.5 {
-                            let fill_rect = Rect::from_min_size(
-                                track_rect.min,
-                                vec2(fill_w, track_rect.height()),
+                            // Status teks tepat di samping pil
+                            let downloaded_text =
+                                format_bytes(task.progress.as_ref().map(|p| p.downloaded_bytes));
+                            let total_text =
+                                format_bytes(task.progress.as_ref().and_then(|p| p.total_bytes));
+                            let speed_text = format_speed(
+                                task.progress.as_ref().and_then(|p| p.speed_bytes_per_sec),
                             );
-                            ui.painter()
-                                .rect_filled(fill_rect, CornerRadius::same(3), bar_color);
-                        }
-                    }
-                });
+                            let eta_text =
+                                format_eta(task.progress.as_ref().and_then(|p| p.eta_seconds));
 
-                // 3. Tombol aksi sisi kanan
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if is_completed {
-                        if icon_button(
+                            match task.status {
+                                DownloadStatus::Completed => {
+                                    ui.label(
+                                        RichText::new("Selesai")
+                                            .size(12.5)
+                                            .strong()
+                                            .color(complete_green),
+                                    );
+                                }
+                                DownloadStatus::Failed => {
+                                    let err =
+                                        task.error_message.as_deref().unwrap_or("Unduhan gagal");
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(err).size(12.0).strong().color(trash_red),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(err);
+                                }
+                                DownloadStatus::Cancelled => {
+                                    ui.label(
+                                        RichText::new("Dibatalkan")
+                                            .size(12.5)
+                                            .color(palette.text_muted),
+                                    );
+                                }
+                                DownloadStatus::Queued => {
+                                    ui.label(
+                                        RichText::new("Menunggu...")
+                                            .size(12.0)
+                                            .color(palette.text_muted),
+                                    );
+                                }
+                                DownloadStatus::Inspecting => {
+                                    ui.label(
+                                        RichText::new("Menyiapkan...")
+                                            .size(12.0)
+                                            .color(palette.text_muted),
+                                    );
+                                }
+                                DownloadStatus::Muxing => {
+                                    let label = match postprocessor {
+                                        Some(pp) => format!("Menggabungkan ({pp})..."),
+                                        None => "Menggabungkan FFmpeg...".to_string(),
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(label)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(palette.accent),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                                DownloadStatus::Downloading => {
+                                    if is_connecting {
+                                        ui.label(
+                                            RichText::new("Menghubungkan...")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(palette.accent),
+                                        );
+                                    } else {
+                                        let mut parts = vec![format_percent(Some(percent))];
+                                        if let Some(spd) = speed_text {
+                                            parts.push(spd);
+                                        }
+                                        if let Some(eta) = eta_text {
+                                            parts.push(format!("ETA {eta}"));
+                                        }
+                                        if let Some(tot) = total_text {
+                                            let dl = downloaded_text.as_deref().unwrap_or("0 B");
+                                            parts.push(format!("{dl} / {tot}"));
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(parts.join(" · "))
+                                                    .size(12.0)
+                                                    .color(palette.text_muted),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                }
+                            }
+                        });
+
+                        // Progress bar ramping 4px HANYA tampil saat sedang mengunduh/menunggu/muxing
+                        if show_progress_bar {
+                            let (track_rect, _) =
+                                ui.allocate_exact_size(vec2(body_w, 4.0), egui::Sense::hover());
+                            ui.painter().rect_filled(
+                                track_rect,
+                                CornerRadius::same(2),
+                                palette.surface_hover,
+                            );
+
+                            if is_indeterminate {
+                                let t = (ui.ctx().input(|i| i.time) % 1.35) as f32 / 1.35;
+                                let seg_w = track_rect.width() * 0.34;
+                                let x0 =
+                                    (track_rect.left() - seg_w) + t * (track_rect.width() + seg_w);
+                                let fill_rect = Rect::from_min_max(
+                                    pos2(x0.max(track_rect.left()), track_rect.top()),
+                                    pos2((x0 + seg_w).min(track_rect.right()), track_rect.bottom()),
+                                );
+                                if fill_rect.width() > 0.5 {
+                                    ui.painter().rect_filled(
+                                        fill_rect,
+                                        CornerRadius::same(2),
+                                        palette.accent,
+                                    );
+                                }
+                                ui.ctx().request_repaint();
+                            } else {
+                                let ratio = (percent as f32 / 100.0).clamp(0.0, 1.0);
+                                let fill_w = track_rect.width() * ratio;
+                                if fill_w > 0.5 {
+                                    let fill_rect = Rect::from_min_size(
+                                        track_rect.min,
+                                        vec2(fill_w, track_rect.height()),
+                                    );
+                                    ui.painter().rect_filled(
+                                        fill_rect,
+                                        CornerRadius::same(2),
+                                        palette.accent,
+                                    );
+                                }
+                            }
+                        }
+                    },
+                );
+
+                ui.add_space(12.0);
+
+                // 3. Bilah 4 Ikon Aksi Sisi Kanan (persis urutan & glyph Video+Downloader):
+                //    [1. Centang Hijau / Play / Spinner] [2. Muat Ulang] [3. Folder Terbuka] [4. Hapus Merah]
+                ui.allocate_ui_with_layout(
+                    vec2(ACTIONS_W, THUMB_H),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+
+                        // Ikon 1: Centang lingkaran hijau (Completed) / Play (Failed/Cancelled) / Spinner (Aktif)
+                        if is_completed {
+                            let can_open = task.output_path.is_some();
+                            let tip = if can_open {
+                                "Selesai diunduh · Klik untuk memutar"
+                            } else {
+                                "Selesai diunduh"
+                            };
+                            let resp = colored_icon_button(
+                                ui,
+                                IconKind::CheckCircle,
+                                34.0,
+                                19.0,
+                                complete_green,
+                                palette.success_soft,
+                                tip,
+                                can_open,
+                            );
+                            if resp.clicked() {
+                                if let Some(out_path) = task.output_path.as_ref() {
+                                    action = DownloadRowAction::OpenFile(out_path.clone());
+                                }
+                            }
+                        } else if is_failed || is_cancelled {
+                            if colored_icon_button(
+                                ui,
+                                IconKind::Play,
+                                34.0,
+                                15.0,
+                                icon_neutral,
+                                palette.surface_hover,
+                                "Lanjutkan / coba unduh ulang",
+                                true,
+                            )
+                            .clicked()
+                            {
+                                action = DownloadRowAction::Retry(task.id.clone());
+                            }
+                        } else {
+                            let (spin_rect, spin_resp) =
+                                ui.allocate_exact_size(vec2(34.0, 34.0), egui::Sense::hover());
+                            let angle = (ui.ctx().input(|i| i.time) * 4.5) as f32;
+                            paint_refresh_icon(
+                                ui.painter(),
+                                Rect::from_center_size(spin_rect.center(), vec2(17.0, 17.0)),
+                                palette.accent,
+                                angle,
+                            );
+                            ui.ctx().request_repaint();
+                            spin_resp.on_hover_text("Sedang memproses unduhan...");
+                        }
+
+                        // Ikon 2: Panah muat ulang melingkar (Extract again -> buka ulang pemilih kualitas / retry)
+                        let reload_tip = if is_completed {
+                            "Ekstrak / pilih kualitas lagi"
+                        } else {
+                            "Coba unduh ulang"
+                        };
+                        if colored_icon_button(
                             ui,
-                            palette,
-                            IconKind::Close,
-                            32.0,
-                            "Hapus dari daftar",
-                            false,
+                            IconKind::ReloadArrow,
+                            34.0,
+                            16.5,
+                            icon_neutral,
+                            palette.surface_hover,
+                            reload_tip,
                             true,
-                            true,
-                            false,
                         )
                         .clicked()
                         {
-                            action = DownloadRowAction::Remove(task.id.clone());
+                            if is_failed || is_cancelled {
+                                action = DownloadRowAction::Retry(task.id.clone());
+                            } else {
+                                action = DownloadRowAction::ExtractAgain(task.request.url.clone());
+                            }
                         }
-                        if icon_button(
+
+                        // Ikon 3: Folder terbuka (FontAwesome6 Regular_FolderOpen) -> Tampilkan di folder
+                        if colored_icon_button(
                             ui,
-                            palette,
                             IconKind::FolderSolid,
-                            32.0,
+                            34.0,
+                            18.0,
+                            icon_neutral,
+                            palette.surface_hover,
                             "Tampilkan di folder",
-                            false,
-                            false,
                             true,
-                            false,
                         )
                         .clicked()
                         {
@@ -423,72 +712,103 @@ fn show_download_row_card(
                                 fallback_dir: task.request.output_dir.clone(),
                             };
                         }
-                        if let Some(out_path) = task.output_path.as_ref() {
-                            if icon_button(
-                                ui,
-                                palette,
-                                IconKind::Play,
-                                32.0,
-                                "Buka berkas",
-                                false,
-                                false,
-                                true,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                action = DownloadRowAction::OpenFile(out_path.clone());
+
+                        // Ikon 4: Tong sampah merah (FontAwesome6 Regular_TrashCan) -> Batalkan / hapus
+                        let trash_tip = if is_terminal {
+                            "Hapus dari daftar"
+                        } else {
+                            "Batalkan unduhan"
+                        };
+                        if colored_icon_button(
+                            ui,
+                            IconKind::Trash,
+                            34.0,
+                            16.5,
+                            trash_red,
+                            palette.danger_soft,
+                            trash_tip,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            if is_terminal {
+                                action = DownloadRowAction::Remove(task.id.clone());
+                            } else {
+                                action = DownloadRowAction::Cancel(task.id.clone());
                             }
                         }
-                    } else if is_terminal {
-                        if icon_button(
-                            ui,
-                            palette,
-                            IconKind::Close,
-                            32.0,
-                            "Hapus dari daftar",
-                            false,
-                            true,
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            action = DownloadRowAction::Remove(task.id.clone());
-                        }
-                        if icon_button(
-                            ui,
-                            palette,
-                            IconKind::Refresh,
-                            32.0,
-                            "Coba unduh ulang",
-                            false,
-                            false,
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            action = DownloadRowAction::Retry(task.id.clone());
-                        }
-                    } else if icon_button(
-                        ui,
-                        palette,
-                        IconKind::Close,
-                        32.0,
-                        "Batalkan unduhan",
-                        false,
-                        true,
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        action = DownloadRowAction::Cancel(task.id.clone());
-                    }
-                });
+                    },
+                );
             });
         });
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::{DownloadRequest, Platform};
+
+    fn sample_task(
+        preset: DownloadQualityPreset,
+        file_ext: Option<&str>,
+        format_display: Option<&str>,
+    ) -> DownloadTask {
+        DownloadTask {
+            id: "t-1".to_string(),
+            request: DownloadRequest {
+                url: "https://www.instagram.com/share/Jyy2lUjh1".to_string(),
+                platform: Platform::Instagram,
+                output_dir: "C:/Downloads".to_string(),
+                preset,
+                embed_subtitles: false,
+                subtitle_lang: None,
+            },
+            title: Some("Video by kecap_salafie".to_string()),
+            thumbnail_url: None,
+            duration_seconds: Some(60),
+            file_ext: file_ext.map(ToString::to_string),
+            format_display: format_display.map(ToString::to_string),
+            status: DownloadStatus::Completed,
+            progress: None,
+            output_path: Some("C:/Downloads/video.mp4".to_string()),
+            error_message: None,
+            created_at_epoch_ms: 0,
+            updated_at_epoch_ms: 0,
+        }
+    }
+
+    #[test]
+    fn badges_display_clean_ext_and_dimensions_never_raw_dash_ids() {
+        let with_meta = sample_task(
+            DownloadQualityPreset::Custom("dash-1550706013781557v+dash-999a".to_string()),
+            Some("MP4"),
+            Some("1080x1920"),
+        );
+        assert_eq!(
+            derive_ext_and_format_badges(&with_meta),
+            ("mp4".to_string(), Some("1080x1920".to_string()))
+        );
+
+        let fallback = sample_task(
+            DownloadQualityPreset::Custom("dash-1550706013781557v".to_string()),
+            None,
+            None,
+        );
+        let (ext, fmt) = derive_ext_and_format_badges(&fallback);
+        assert_eq!(ext, "mp4");
+        assert_eq!(fmt.as_deref(), Some("HD"));
+    }
+
+    #[test]
+    fn cover_uv_rect_center_crops_portrait_and_preserves_16_9() {
+        let same = cover_uv_rect([1280, 720], 160.0, 90.0);
+        assert_eq!(same, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+
+        let portrait = cover_uv_rect([1080, 1920], 160.0, 90.0);
+        assert_eq!(portrait.left(), 0.0);
+        assert_eq!(portrait.right(), 1.0);
+        assert!(portrait.top() > 0.3 && portrait.bottom() < 0.7);
+    }
 }

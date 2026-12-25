@@ -35,6 +35,8 @@ pub struct SingleFormatChoice {
     pub subtitle_lang: Option<String>,
     pub include_auto_subtitles: bool,
     pub custom_filename_stem: Option<String>,
+    pub file_ext: Option<String>,
+    pub format_display: Option<String>,
     pub direct_plan: Option<FastDownloadPlan>,
 }
 
@@ -300,6 +302,11 @@ impl DownloadOptionsState {
                         .then(|| self.subtitle_lang.clone()),
                     include_auto_subtitles: is_auto_sub,
                     custom_filename_stem: None,
+                    file_ext: Some(opt.container_label.to_ascii_lowercase()),
+                    format_display: opt
+                        .dimensions
+                        .clone()
+                        .or_else(|| Some(opt.resolution_label.clone())),
                     direct_plan: if self.subtitle_mode == SubtitleDownloadMode::None {
                         opt.direct_plan.clone()
                     } else {
@@ -315,6 +322,8 @@ impl DownloadOptionsState {
                     subtitle_lang: None,
                     include_auto_subtitles: false,
                     custom_filename_stem: None,
+                    file_ext: Some(opt.format_label.to_ascii_lowercase()),
+                    format_display: Some(opt.bitrate_label.clone()),
                     direct_plan: opt.direct_plan.clone(),
                 })
             }
@@ -326,6 +335,8 @@ impl DownloadOptionsState {
                     subtitle_lang: Some(sub.lang.clone()),
                     include_auto_subtitles: sub.is_auto_generated,
                     custom_filename_stem: None,
+                    file_ext: Some("srt".to_string()),
+                    format_display: Some(sub.lang.to_ascii_uppercase()),
                     direct_plan: None,
                 })
             }
@@ -337,6 +348,8 @@ impl DownloadOptionsState {
                     subtitle_lang: Some(sub.lang.clone()),
                     include_auto_subtitles: sub.is_auto_generated,
                     custom_filename_stem: None,
+                    file_ext: Some("srt".to_string()),
+                    format_display: Some(sub.lang.to_ascii_uppercase()),
                     direct_plan: None,
                 })
             }
