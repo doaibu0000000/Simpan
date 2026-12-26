@@ -10,12 +10,12 @@ use std::collections::HashSet;
 use egui::epaint::RectShape;
 use egui::{
     pos2, vec2, Align, Align2, Context, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    RichText, Sense, Stroke, StrokeKind, TextEdit, Ui,
 };
 #[cfg(target_os = "android")]
 use egui::{Area, Color32, Order};
 #[cfg(not(target_os = "android"))]
-use egui::{ComboBox, Modal};
+use egui::{ComboBox, Modal, ScrollArea};
 
 use crate::core::engine::carousel::CarouselMediaItem;
 use crate::core::engine::fast_download::FastDownloadPlan;
@@ -29,7 +29,9 @@ use crate::core::formatters::{format_bytes, format_duration};
 use crate::core::models::{DownloadQualityPreset, MediaInfo, Platform, SubtitleDownloadMode};
 use crate::core::platform::ParsedPlatformUrl;
 #[cfg(target_os = "android")]
-use crate::ui::android_ui::android_safe_bottom;
+use crate::ui::android_ui::{
+    android_safe_bottom, android_smooth_scroll_horizontal, android_smooth_scroll_vertical,
+};
 #[cfg(not(target_os = "android"))]
 use crate::ui::icons::{close_circle_button, primary_action_button, secondary_button};
 use crate::ui::icons::{paint_icon, IconKind};
@@ -757,11 +759,13 @@ pub fn show_download_options_modal(
                     // Isi utama terkelompok (gulir vertikal aman di atas navigasi sistem)
                     let max_scroll_h = (screen.height() - safe_bottom - 260.0).clamp(190.0, 440.0);
 
-                    ScrollArea::vertical()
-                        .id_salt("simpan_android_dl_options_scroll")
-                        .max_height(max_scroll_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                    android_smooth_scroll_vertical(
+                        ui,
+                        "simpan_android_dl_options_scroll",
+                        Some(max_scroll_h),
+                        [false, true],
+                        Some(sheet_bg),
+                        |ui| {
                             ui.set_width(inner_w);
                             ui.spacing_mut().item_spacing.y = 10.0;
 
@@ -808,7 +812,8 @@ pub fn show_download_options_modal(
                                     state,
                                 );
                             }
-                        });
+                        },
+                    );
 
                     ui.add_space(14.0);
 
@@ -1157,33 +1162,28 @@ fn show_android_single_sheet_body(
                         ui.painter()
                             .rect_filled(drect, CornerRadius::ZERO, divider_col);
 
-                        ScrollArea::horizontal()
-                            .id_salt("simpan_android_sub_langs")
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                            )
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    for (lang, badge) in &sub_list {
-                                        let active = state.subtitle_lang == *lang;
-                                        if android_dl_choice_chip(
-                                            ui,
-                                            badge,
-                                            active,
-                                            tonal_bg,
-                                            chip_active_bg,
-                                            chip_active_border,
-                                            text_primary,
-                                            text_secondary,
-                                        )
-                                        .clicked()
-                                        {
-                                            state.subtitle_lang = lang.clone();
-                                        }
+                        android_smooth_scroll_horizontal(ui, "simpan_android_sub_langs", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for (lang, badge) in &sub_list {
+                                    let active = state.subtitle_lang == *lang;
+                                    if android_dl_choice_chip(
+                                        ui,
+                                        badge,
+                                        active,
+                                        tonal_bg,
+                                        chip_active_bg,
+                                        chip_active_border,
+                                        text_primary,
+                                        text_secondary,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.subtitle_lang = lang.clone();
                                     }
-                                });
+                                }
                             });
+                        });
                     }
                 });
         }

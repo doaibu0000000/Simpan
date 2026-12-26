@@ -283,7 +283,7 @@ struct AndroidSoftwareHost {
     insets_dirty: bool,
     last_insets_refresh: Option<Instant>,
     last_geometry: (i32, i32),
-    last_scene_hash: Option<u64>,
+    last_prim_digests: Vec<(u64, [i32; 4])>,
     last_bg_rgb: [u8; 3],
     force_full_present: bool,
 }
@@ -322,7 +322,7 @@ impl AndroidSoftwareHost {
             insets_dirty: true,
             last_insets_refresh: None,
             last_geometry: (0, 0),
-            last_scene_hash: None,
+            last_prim_digests: Vec::new(),
             last_bg_rgb: [0, 0, 0],
             force_full_present: true,
         }
@@ -587,7 +587,7 @@ impl AndroidSoftwareHost {
             self.last_geometry = (buf_w, buf_h);
             self.insets_dirty = true;
             self.force_full_present = true;
-            self.last_scene_hash = None;
+            self.last_prim_digests.clear();
         }
 
         let inset_animating = self.sync_safe_area_and_os_ime(
@@ -667,55 +667,53 @@ impl AndroidSoftwareHost {
         if resized_fb {
             self.renderer.resize(w_usize, h_usize);
             self.force_full_present = true;
-            self.last_scene_hash = None;
+            self.last_prim_digests.clear();
         }
 
-        let scene_hash = hash_clipped_primitives(&clipped_primitives, raster_ppp);
-        let unchanged_scene = !self.force_full_present
-            && self.last_scene_hash == Some(scene_hash)
-            && self.last_bg_rgb == bg_rgb;
+        let cur_digests = collect_primitive_digests(&clipped_primitives, raster_ppp, buf_w, buf_h);
+        let dirty_region = if self.force_full_present
+            || self.last_prim_digests.is_empty()
+            || self.last_bg_rgb != bg_rgb
+        {
+            DirtyRegion::Full
+        } else {
+            compute_dirty_region_px(
+                &self.last_prim_digests,
+                &cur_digests,
+                &clipped_primitives,
+                &full_output.textures_delta.set,
+                raster_ppp,
+                buf_w,
+                buf_h,
+            )
+        };
 
-        // Jika tidak ada piksel maupun tekstur yang berubah (misal poll ringan status IME saat
-        // orbit diam/tertutup sheet), lewati seluruh rasterisasi dan SurfaceFlinger lock.
-        if !(unchanged_scene && full_output.textures_delta.set.is_empty()) {
-            let single_updated_tex = if full_output.textures_delta.set.len() == 1
-                && full_output.textures_delta.free.is_empty()
-            {
-                Some(full_output.textures_delta.set[0].0)
-            } else {
-                None
-            };
-
-            let partial_region = if unchanged_scene {
-                single_updated_tex.and_then(|tex_id| {
-                    texture_dirty_bounds_px(&clipped_primitives, tex_id, raster_ppp, buf_w, buf_h)
-                        .filter(|r| {
-                            let rw = (r[2] - r[0]).max(0) as i64;
-                            let rh = (r[3] - r[1]).max(0) as i64;
-                            rw > 0 && rh > 0 && (rw * rh) * 2 < (buf_w as i64 * buf_h as i64)
-                        })
-                })
-            } else {
-                None
-            };
-
-            let mut dirty_bounds = if let Some(reg) = partial_region {
-                self.renderer
-                    .paint_primitives_region(&clipped_primitives, raster_ppp, bg_rgb, reg);
-                ARect {
-                    left: reg[0],
-                    top: reg[1],
-                    right: reg[2],
-                    bottom: reg[3],
+        // Jika tidak ada primitif maupun tekstur yang berubah, lewati seluruh rasterisasi & lock.
+        if !matches!(dirty_region, DirtyRegion::Clean) {
+            let mut dirty_bounds = match dirty_region {
+                DirtyRegion::Partial(reg) => {
+                    self.renderer.paint_primitives_region(
+                        &clipped_primitives,
+                        raster_ppp,
+                        bg_rgb,
+                        reg,
+                    );
+                    ARect {
+                        left: reg[0],
+                        top: reg[1],
+                        right: reg[2],
+                        bottom: reg[3],
+                    }
                 }
-            } else {
-                self.renderer
-                    .paint_primitives(&clipped_primitives, raster_ppp, bg_rgb);
-                ARect {
-                    left: 0,
-                    top: 0,
-                    right: buf_w,
-                    bottom: buf_h,
+                DirtyRegion::Full | DirtyRegion::Clean => {
+                    self.renderer
+                        .paint_primitives(&clipped_primitives, raster_ppp, bg_rgb);
+                    ARect {
+                        left: 0,
+                        top: 0,
+                        right: buf_w,
+                        bottom: buf_h,
+                    }
                 }
             };
 
@@ -749,7 +747,7 @@ impl AndroidSoftwareHost {
                     let dst_ptr = buffer.bits.cast::<[u8; 4]>();
                     let src_ptr = self.renderer.framebuffer.as_ptr();
                     // Salin linear hanya baris `dirty_bounds` (dari cache L2 CPU ke buffer DMA-BUF
-                    // Gralloc, meniru persis `See` untuk 60+ FPS stabil tanpa pembacaan uncached).
+                    // Gralloc untuk 60 FPS stabil di orbit, scroll, maupun animasi dock).
                     for y in top..bottom {
                         unsafe {
                             std::ptr::copy_nonoverlapping(
@@ -764,10 +762,11 @@ impl AndroidSoftwareHost {
                     let _ = ANativeWindow_unlockAndPost(nw_ptr);
                 }
                 self.force_full_present = false;
-                self.last_scene_hash = Some(scene_hash);
+                self.last_prim_digests = cur_digests;
                 self.last_bg_rgb = bg_rgb;
             } else {
                 self.force_full_present = true;
+                self.last_prim_digests.clear();
             }
         }
 
@@ -864,7 +863,7 @@ impl ApplicationHandler<UserEvent> for AndroidSoftwareHost {
         self.displayed_bottom_dp = None;
         self.touch_ended_this_frame = false;
         self.force_full_present = true;
-        self.last_scene_hash = None;
+        self.last_prim_digests.clear();
         self.renderer.release_framebuffer();
         if let Some(app) = self.app.as_mut() {
             let _ = app.compact_idle_caches();
@@ -908,9 +907,16 @@ impl ApplicationHandler<UserEvent> for AndroidSoftwareHost {
             }
         }
 
+        let mut touch_moved_coalesce = false;
         if let WindowEvent::Touch(touch) = &event {
-            if touch.phase == TouchPhase::Ended {
-                self.touch_ended_this_frame = true;
+            match touch.phase {
+                TouchPhase::Ended => {
+                    self.touch_ended_this_frame = true;
+                }
+                TouchPhase::Moved if self.vsync.is_driving() => {
+                    touch_moved_coalesce = true;
+                }
+                _ => {}
             }
         }
 
@@ -943,7 +949,11 @@ impl ApplicationHandler<UserEvent> for AndroidSoftwareHost {
             }
         }
 
-        if needs_redraw {
+        if touch_moved_coalesce {
+            // Selaraskan seluruh sampel sentuh 120-180 Hz ke detak VSync AChoreographer 60 FPS
+            // agar guliran jari mulus tanpa jitter atau antrean redraw di luar VSync.
+            self.vsync.set_animating(true);
+        } else if needs_redraw {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -1016,9 +1026,22 @@ fn step_smooth_inset(current: Option<f32>, target: f32, dt_secs: f32) -> (f32, b
     }
 }
 
-/// Hash FNV-1a 64-bit cepat atas seluruh geometri & tekstur primitif frame untuk mendeteksi
-/// secara eksak kapan hanya 1 tekstur lokal (orbit) yang berubah tanpa menyentuh bagian layar lain.
-fn hash_clipped_primitives(primitives: &[egui::ClippedPrimitive], ppp: f32) -> u64 {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirtyRegion {
+    Clean,
+    Partial([i32; 4]),
+    Full,
+}
+
+/// Menghitung hash FNV-1a 64-bit dan kotak piksel terklip untuk setiap primitif frame.
+/// Memungkinkan deteksi kotak kotor eksak saat scroll, animasi orbit, ketik teks, atau geser dock
+/// sehingga bagian layar yang statis (wallpaper, scrim, header/footer sheet) tidak digambar ulang.
+fn collect_primitive_digests(
+    primitives: &[egui::ClippedPrimitive],
+    ppp: f32,
+    buf_w: i32,
+    buf_h: i32,
+) -> Vec<(u64, [i32; 4])> {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0100_0000_01b3;
     #[inline(always)]
@@ -1027,17 +1050,21 @@ fn hash_clipped_primitives(primitives: &[egui::ClippedPrimitive], ppp: f32) -> u
         *h = h.wrapping_mul(FNV_PRIME);
     }
 
-    let mut h = FNV_OFFSET;
-    mix(&mut h, ppp.to_bits() as u64);
-    mix(&mut h, primitives.len() as u64);
-
+    let mut out = Vec::with_capacity(primitives.len());
     for cp in primitives {
+        let mut h = FNV_OFFSET;
+        mix(&mut h, ppp.to_bits() as u64);
         mix(&mut h, cp.clip_rect.min.x.to_bits() as u64);
         mix(&mut h, cp.clip_rect.min.y.to_bits() as u64);
         mix(&mut h, cp.clip_rect.max.x.to_bits() as u64);
         mix(&mut h, cp.clip_rect.max.y.to_bits() as u64);
 
-        match &cp.primitive {
+        let clip_x0 = (cp.clip_rect.min.x * ppp).floor() as i32;
+        let clip_y0 = (cp.clip_rect.min.y * ppp).floor() as i32;
+        let clip_x1 = (cp.clip_rect.max.x * ppp).ceil() as i32;
+        let clip_y1 = (cp.clip_rect.max.y * ppp).ceil() as i32;
+
+        let bounds = match &cp.primitive {
             egui::epaint::Primitive::Mesh(mesh) => {
                 match mesh.texture_id {
                     egui::TextureId::Managed(id) => {
@@ -1054,6 +1081,10 @@ fn hash_clipped_primitives(primitives: &[egui::ClippedPrimitive], ppp: f32) -> u
                 for &idx in &mesh.indices {
                     mix(&mut h, idx as u64);
                 }
+                let mut min_x = f32::INFINITY;
+                let mut min_y = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
                 for v in &mesh.vertices {
                     let p = ((v.pos.x.to_bits() as u64) << 32) | (v.pos.y.to_bits() as u64);
                     let uv = ((v.uv.x.to_bits() as u64) << 32) | (v.uv.y.to_bits() as u64);
@@ -1061,14 +1092,103 @@ fn hash_clipped_primitives(primitives: &[egui::ClippedPrimitive], ppp: f32) -> u
                     mix(&mut h, p);
                     mix(&mut h, uv);
                     mix(&mut h, col);
+                    let px = v.pos.x * ppp;
+                    let py = v.pos.y * ppp;
+                    min_x = min_x.min(px);
+                    min_y = min_y.min(py);
+                    max_x = max_x.max(px);
+                    max_y = max_y.max(py);
+                }
+                if min_x.is_finite() && min_y.is_finite() && max_x > min_x && max_y > min_y {
+                    [
+                        ((min_x.floor() as i32) - 2).max(clip_x0).clamp(0, buf_w),
+                        ((min_y.floor() as i32) - 2).max(clip_y0).clamp(0, buf_h),
+                        ((max_x.ceil() as i32) + 2).min(clip_x1).clamp(0, buf_w),
+                        ((max_y.ceil() as i32) + 2).min(clip_y1).clamp(0, buf_h),
+                    ]
+                } else {
+                    [0, 0, 0, 0]
                 }
             }
             egui::epaint::Primitive::Callback(_) => {
                 mix(&mut h, 0xFFFF_FFFF);
+                [
+                    clip_x0.clamp(0, buf_w),
+                    clip_y0.clamp(0, buf_h),
+                    clip_x1.clamp(0, buf_w),
+                    clip_y1.clamp(0, buf_h),
+                ]
             }
+        };
+        out.push((h, bounds));
+    }
+    out
+}
+
+fn union_rect(acc: Option<[i32; 4]>, r: [i32; 4]) -> Option<[i32; 4]> {
+    if r[0] >= r[2] || r[1] >= r[3] {
+        return acc;
+    }
+    Some(match acc {
+        Some(a) => [
+            a[0].min(r[0]),
+            a[1].min(r[1]),
+            a[2].max(r[2]),
+            a[3].max(r[3]),
+        ],
+        None => r,
+    })
+}
+
+fn compute_dirty_region_px(
+    prev: &[(u64, [i32; 4])],
+    cur: &[(u64, [i32; 4])],
+    primitives: &[egui::ClippedPrimitive],
+    updated_textures: &[(egui::TextureId, egui::epaint::ImageDelta)],
+    ppp: f32,
+    buf_w: i32,
+    buf_h: i32,
+) -> DirtyRegion {
+    let mut dirty: Option<[i32; 4]> = None;
+
+    let mut prefix = 0usize;
+    let min_len = prev.len().min(cur.len());
+    while prefix < min_len && prev[prefix] == cur[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (min_len - prefix)
+        && prev[prev.len() - 1 - suffix] == cur[cur.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    for &(_, b) in &prev[prefix..prev.len() - suffix] {
+        dirty = union_rect(dirty, b);
+    }
+    for &(_, b) in &cur[prefix..cur.len() - suffix] {
+        dirty = union_rect(dirty, b);
+    }
+
+    for &(tex_id, _) in updated_textures {
+        if let Some(tb) = texture_dirty_bounds_px(primitives, tex_id, ppp, buf_w, buf_h) {
+            dirty = union_rect(dirty, tb);
         }
     }
-    h
+
+    let Some(reg) = dirty else {
+        return DirtyRegion::Clean;
+    };
+
+    let rw = (reg[2] - reg[0]).max(0) as i64;
+    let rh = (reg[3] - reg[1]).max(0) as i64;
+    let total = (buf_w as i64) * (buf_h as i64);
+    if rw <= 0 || rh <= 0 {
+        DirtyRegion::Clean
+    } else if rw * rh * 4 >= total * 3 {
+        DirtyRegion::Full
+    } else {
+        DirtyRegion::Partial(reg)
+    }
 }
 
 /// Menghitung kotak piksel gabungan (`[left, top, right, bottom]`) dari semua mesh yang

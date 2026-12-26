@@ -14,11 +14,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui::epaint::RectShape;
-use egui::scroll_area::ScrollBarVisibility;
+use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     pos2, vec2, Align, Align2, Area, Color32, ColorImage, Context, CornerRadius, FontId, Frame, Id,
-    Key, LayerId, Layout, Margin, Order, Painter, Rect, RichText, ScrollArea, Sense, Stroke,
+    Key, LayerId, Layout, Margin, Order, Painter, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Ui,
 };
 use flate2::read::ZlibDecoder;
@@ -555,6 +555,330 @@ pub fn take_android_reopen_ime_request(ctx: &Context) -> bool {
     })
 }
 
+/// Status internal mesin scroll kinetik eksponensial 60 FPS khusus sentuhan Android.
+#[derive(Clone, Copy)]
+struct SmoothScrollState {
+    offset: f32,
+    vel: f32,
+    max_offset: f32,
+    viewport_rect: Rect,
+    tracking_press: bool,
+    dragging: bool,
+    start_pos: Pos2,
+    last_pos: Pos2,
+    last_move_time: f64,
+    last_frame_time: f64,
+    indicator_alpha: f32,
+    indicator_hold_until: f64,
+}
+
+impl Default for SmoothScrollState {
+    fn default() -> Self {
+        Self {
+            offset: 0.0,
+            vel: 0.0,
+            max_offset: 0.0,
+            viewport_rect: Rect::NOTHING,
+            tracking_press: false,
+            dragging: false,
+            start_pos: Pos2::ZERO,
+            last_pos: Pos2::ZERO,
+            last_move_time: 0.0,
+            last_frame_time: 0.0,
+            indicator_alpha: 0.0,
+            indicator_hold_until: 0.0,
+        }
+    }
+}
+
+/// Melangkahkan fisika luncuran eksponensial halus (mirip Android OverScroller / iOS)
+/// satu frame `dt` tanpa rem mendadak linear.
+pub fn step_kinetic_scroll(offset: f32, vel: f32, max_offset: f32, dt_secs: f32) -> (f32, f32) {
+    if vel.abs() < 12.0 || max_offset <= 0.0 {
+        return (offset.clamp(0.0, max_offset.max(0.0)), 0.0);
+    }
+    const DECEL_RATE: f32 = 3.4;
+    let dt = dt_secs.clamp(0.001, 0.05);
+    let decay = (-dt * DECEL_RATE).exp();
+    let delta = vel * (1.0 - decay) / DECEL_RATE;
+    let next = (offset + delta).clamp(0.0, max_offset);
+    if (next <= 0.0 && vel < 0.0) || (next >= max_offset && vel > 0.0) {
+        (next, 0.0)
+    } else {
+        let next_vel = vel * decay;
+        if next_vel.abs() < 12.0 {
+            (next, 0.0)
+        } else {
+            (next, next_vel)
+        }
+    }
+}
+
+fn update_smooth_scroll_physics(
+    ctx: &Context,
+    layer_id: LayerId,
+    state: &mut SmoothScrollState,
+    is_vertical: bool,
+) {
+    let (now, dt, pressed, down, press_origin, cur_pos) = ctx.input(|i| {
+        let p = &i.pointer;
+        (
+            i.time,
+            i.stable_dt.clamp(0.001, 0.05),
+            p.any_pressed(),
+            p.primary_down(),
+            p.press_origin().or_else(|| p.latest_pos()),
+            p.latest_pos().or_else(|| p.interact_pos()),
+        )
+    });
+
+    // Jika kontainer sempat tidak aktif > 0,35 detik, bersihkan status drag & inersia lama
+    if state.last_frame_time > 0.0 && (now - state.last_frame_time) > 0.35 {
+        state.tracking_press = false;
+        state.dragging = false;
+        state.vel = 0.0;
+        state.indicator_alpha = 0.0;
+    }
+    state.last_frame_time = now;
+
+    if pressed {
+        if let Some(origin) = press_origin {
+            let on_top_layer = ctx.layer_id_at(origin).is_none_or(|top| top == layer_id);
+            if on_top_layer && state.viewport_rect.contains(origin) {
+                // Tangkap luncuran inersia seketika saat jari menyentuh layar
+                state.vel = 0.0;
+                state.tracking_press = true;
+                state.dragging = false;
+                state.start_pos = origin;
+                state.last_pos = origin;
+                state.last_move_time = now;
+            }
+        }
+    }
+
+    if state.tracking_press && down {
+        if let Some(pos) = cur_pos {
+            let total = pos - state.start_pos;
+            let step_vec = pos - state.last_pos;
+            let (primary_total, cross_total, step) = if is_vertical {
+                (total.y, total.x, step_vec.y)
+            } else {
+                (total.x, total.y, step_vec.x)
+            };
+
+            if !state.dragging {
+                if primary_total.abs() >= 6.5 && primary_total.abs() >= cross_total.abs() * 0.95 {
+                    state.dragging = true;
+                } else if cross_total.abs() >= 8.0 && cross_total.abs() > primary_total.abs() * 1.25
+                {
+                    // Lepas pelacakan agar scroll sumbu silang (nested horizontal/vertikal) mulus
+                    state.tracking_press = false;
+                }
+            }
+
+            if state.dragging {
+                state.offset = (state.offset - step).clamp(0.0, state.max_offset);
+                if step.abs() > 0.05 {
+                    let inst_vel = (-step / dt).clamp(-3800.0, 3800.0);
+                    state.vel = state.vel * 0.45 + inst_vel * 0.55;
+                    state.last_move_time = now;
+                } else if now - state.last_move_time > 0.055 {
+                    state.vel *= 0.35;
+                }
+                state.indicator_hold_until = now + 0.45;
+                ctx.request_repaint();
+            }
+
+            state.last_pos = pos;
+        }
+    } else if state.tracking_press && !down {
+        state.tracking_press = false;
+        if state.dragging {
+            state.dragging = false;
+            if (now - state.last_move_time) > 0.085 || state.vel.abs() < 65.0 {
+                state.vel = 0.0;
+            } else {
+                state.indicator_hold_until = now + 0.55;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    if !state.dragging && state.vel.abs() > 0.0 {
+        let (next_offset, next_vel) =
+            step_kinetic_scroll(state.offset, state.vel, state.max_offset, dt);
+        state.offset = next_offset;
+        state.vel = next_vel;
+        if state.vel.abs() > 0.0 {
+            state.indicator_hold_until = now + 0.45;
+            ctx.request_repaint();
+        }
+    }
+
+    let want_indicator = is_vertical
+        && state.max_offset > 1.0
+        && (state.dragging || state.vel.abs() > 0.0 || now < state.indicator_hold_until);
+    let target_alpha = if want_indicator { 1.0 } else { 0.0 };
+    let alpha_diff = target_alpha - state.indicator_alpha;
+    if alpha_diff.abs() <= 0.01 {
+        state.indicator_alpha = target_alpha;
+    } else {
+        let rate = if want_indicator { 16.0 } else { 9.0 };
+        state.indicator_alpha =
+            (state.indicator_alpha + alpha_diff * (1.0 - (-dt * rate).exp())).clamp(0.0, 1.0);
+        ctx.request_repaint();
+    }
+}
+
+/// Kontainer gulir vertikal modern khusus Android: 1:1 mengikuti jari di atas tombol/kartu,
+/// momentum kinetik eksponensial 60 FPS tanpa rem kaku, dan indikator pil tipis 3 dp yang
+/// memudar otomatis tanpa rel scrollbar desktop jadul.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn android_smooth_scroll_vertical<R>(
+    ui: &mut Ui,
+    id_salt: &str,
+    max_height: Option<f32>,
+    auto_shrink: [bool; 2],
+    opaque_bg: Option<Color32>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let state_id = ui.make_persistent_id(format!("{id_salt}_smooth_v"));
+    let mut state = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<SmoothScrollState>(state_id))
+        .unwrap_or_default();
+
+    update_smooth_scroll_physics(ui.ctx(), ui.layer_id(), &mut state, true);
+
+    let mut area = ScrollArea::vertical()
+        .id_salt(id_salt)
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+        .scroll_source(ScrollSource {
+            scroll_bar: false,
+            drag: false,
+            mouse_wheel: true,
+        })
+        .auto_shrink(auto_shrink)
+        .vertical_scroll_offset(state.offset);
+    if let Some(mh) = max_height {
+        area = area.max_height(mh);
+    }
+
+    let out = area.show(ui, |ui| {
+        if let Some(bg) = opaque_bg {
+            // Kunci clip rect tepat ke lebar konten dan emit quad 4-vertex/6-indeks tanpa
+            // feathering (+4 dp di luar clip) agar `last_opaque_quad_covering_region` selalu
+            // cocok 100% meski kotak kotor diberi bantalan +-2 px, melewati wallpaper/scrim/sheet.
+            let clip = ui.clip_rect();
+            let max_r = ui.max_rect();
+            let inner_clip = Rect::from_min_max(
+                pos2(max_r.min.x.max(clip.min.x), clip.min.y),
+                pos2(max_r.max.x.min(clip.max.x), clip.max.y),
+            );
+            ui.set_clip_rect(inner_clip);
+            let r = inner_clip.expand(4.0);
+            let m = egui::epaint::Mesh {
+                vertices: vec![
+                    egui::epaint::Vertex {
+                        pos: r.left_top(),
+                        uv: pos2(0.0, 0.0),
+                        color: bg,
+                    },
+                    egui::epaint::Vertex {
+                        pos: r.right_top(),
+                        uv: pos2(0.0, 0.0),
+                        color: bg,
+                    },
+                    egui::epaint::Vertex {
+                        pos: r.left_bottom(),
+                        uv: pos2(0.0, 0.0),
+                        color: bg,
+                    },
+                    egui::epaint::Vertex {
+                        pos: r.right_bottom(),
+                        uv: pos2(0.0, 0.0),
+                        color: bg,
+                    },
+                ],
+                indices: vec![0, 1, 2, 1, 3, 2],
+                ..Default::default()
+            };
+            ui.painter().add(egui::Shape::mesh(m));
+        }
+        add_contents(ui)
+    });
+    let viewport_h = out.inner_rect.height().max(1.0);
+    let content_h = out.content_size.y.max(viewport_h);
+    state.viewport_rect = out.inner_rect;
+    state.max_offset = (content_h - viewport_h).max(0.0);
+    state.offset = out.state.offset.y.clamp(0.0, state.max_offset);
+
+    // Gambar indikator gulir pil tipis modern 3 dp di clip rect terisolasi agar pergerakan pil
+    // tidak pernah menodai primitif bingkai Bottom Sheet induk.
+    if state.max_offset > 1.0 && state.indicator_alpha > 0.02 {
+        let track_pad = 6.0_f32;
+        let track_top = out.inner_rect.top() + track_pad;
+        let track_h = (viewport_h - track_pad * 2.0).max(24.0);
+        let thumb_h = ((viewport_h / content_h) * track_h).clamp(28.0, track_h);
+        let frac = (state.offset / state.max_offset).clamp(0.0, 1.0);
+        let thumb_y = track_top + (track_h - thumb_h) * frac;
+        let pill_rect = Rect::from_min_size(
+            pos2(out.inner_rect.right() - 5.5, thumb_y),
+            vec2(3.0, thumb_h),
+        );
+        let pill_clip = Rect::from_min_max(
+            pos2(out.inner_rect.right() - 8.0, out.inner_rect.top()),
+            pos2(out.inner_rect.right(), out.inner_rect.bottom()),
+        );
+        let alpha = (118.0 * state.indicator_alpha).round() as u8;
+        ui.painter().with_clip_rect(pill_clip).rect_filled(
+            pill_rect,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(0xC8, 0xD1, 0xE0, alpha),
+        );
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
+    out.inner
+}
+
+/// Kontainer gulir horizontal modern khusus Android (chip platform, kecepatan, bahasa subtitle):
+/// mengunci sumbu horizontal dengan momentum kinetik eksponensial 60 FPS tanpa bentrok scroll vertikal.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn android_smooth_scroll_horizontal<R>(
+    ui: &mut Ui,
+    id_salt: &str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let state_id = ui.make_persistent_id(format!("{id_salt}_smooth_h"));
+    let mut state = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<SmoothScrollState>(state_id))
+        .unwrap_or_default();
+
+    update_smooth_scroll_physics(ui.ctx(), ui.layer_id(), &mut state, false);
+
+    let out = ScrollArea::horizontal()
+        .id_salt(id_salt)
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+        .scroll_source(ScrollSource {
+            scroll_bar: false,
+            drag: false,
+            mouse_wheel: true,
+        })
+        .horizontal_scroll_offset(state.offset)
+        .show(ui, add_contents);
+
+    let viewport_w = out.inner_rect.width().max(1.0);
+    let content_w = out.content_size.x.max(viewport_w);
+    state.viewport_rect = out.inner_rect;
+    state.max_offset = (content_w - viewport_w).max(0.0);
+    state.offset = out.state.offset.x.clamp(0.0, state.max_offset);
+
+    ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
+    out.inner
+}
+
 /// Membaca tinggi inset bawah Android terakhir (navigasi sistem atau keyboard IME)
 /// agar seluruh Bottom Sheet modal selalu terangkat rapi tepat di atas navigasi/Gboard.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -693,7 +1017,7 @@ pub fn show_android_stage(
         });
 
     // 4. Bilah geser tepi kanan bergaya `See` (pegangan tipis saat tertutup, meluncur keluar
-    //    menampilkan kapsul vertikal Riwayat, Unduh massal, Folder, Pengaturan, serta tombol
+    //    menampilkan kapsul vertikal Riwayat, Unduh massal, dan Pengaturan, serta tombol
     //    Bersihkan terpisah di atasnya saat ada unduhan selesai).
     if !props.modal_blocking_orbit {
         show_android_right_edge_dock(
@@ -707,7 +1031,6 @@ pub fn show_android_stage(
             props.history_open,
             props.finished_count,
             &mut toolbar_action,
-            &mut save_bar_action,
         );
     }
 
@@ -721,8 +1044,9 @@ pub fn show_android_stage(
 /// Bilah geser tepi kanan bergaya `See`:
 /// - Tertutup: pegangan pil vertikal tipis transparan di tepi kanan di atas chip platform.
 /// - Digeser ke kiri (atau diketuk): kapsul mengambang gelap meluncur halus 60 FPS berisi
-///   `Riwayat`, `Unduh massal`, `Buka folder`, pemisah tipis, dan `Pengaturan` di bawah,
-///   ditambah tombol bulat `Bersihkan` terpisah di atas kapsul bila ada unduhan selesai.
+///   `Riwayat`, `Unduh massal`, pemisah tipis, dan `Pengaturan` di bawah (tanpa duplikasi
+///   `Folder` yang sudah ada di Pengaturan), ditambah tombol bulat `Bersihkan` terpisah di
+///   atas kapsul bila ada unduhan selesai.
 #[allow(clippy::too_many_arguments)]
 fn show_android_right_edge_dock(
     ctx: &Context,
@@ -735,7 +1059,6 @@ fn show_android_right_edge_dock(
     history_open: bool,
     finished_count: usize,
     toolbar_action: &mut ToolbarAction,
-    save_bar_action: &mut SaveBarAction,
 ) {
     let now = Instant::now();
     let dt = now
@@ -875,7 +1198,7 @@ fn show_android_right_edge_dock(
     if progress > 0.01 {
         let dock_w = 54.0_f32;
         let has_clear = finished_count > 0;
-        let capsule_h = 224.0_f32;
+        let capsule_h = 174.0_f32;
         let top_btn_extra = if has_clear { 60.0 } else { 0.0 };
         let total_h = capsule_h + top_btn_extra;
 
@@ -883,6 +1206,31 @@ fn show_android_right_edge_dock(
         let x_hidden = screen.right() + 6.0;
         let dock_x = x_hidden + (x_shown - x_hidden) * progress;
         let dock_y = (dock_bottom_y - total_h).max(safe_top + 14.0);
+        let dock_rect = Rect::from_min_size(pos2(dock_x, dock_y), vec2(dock_w, total_h));
+
+        // Pelacakan geser kanan pasif pada seluruh kotak kapsul (mencakup sela antar tombol & pinggir)
+        let (ptr_pressed, ptr_down, ptr_origin, ptr_delta_x) = ctx.input(|i| {
+            (
+                i.pointer.any_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.press_origin().or_else(|| i.pointer.latest_pos()),
+                i.pointer.delta().x,
+            )
+        });
+        let press_in_dock = ptr_origin.is_some_and(|o| dock_rect.expand(6.0).contains(o));
+        if ptr_pressed && press_in_dock {
+            visual.edge_dock_dragging = false;
+        }
+        if ptr_down && press_in_dock && ptr_delta_x > 0.5 {
+            visual.edge_dock_dragging = true;
+            visual.edge_dock_progress =
+                (visual.edge_dock_progress - ptr_delta_x / 64.0).clamp(0.0, 1.0);
+            ctx.request_repaint();
+        } else if !ptr_down && visual.edge_dock_dragging && press_in_dock {
+            visual.edge_dock_dragging = false;
+            visual.edge_dock_open = visual.edge_dock_progress >= 0.72;
+            ctx.request_repaint();
+        }
 
         Area::new(Id::new("simpan_android_edge_dock_panel"))
             .order(Order::Foreground)
@@ -978,26 +1326,14 @@ fn show_android_right_edge_dock(
                             *toolbar_action = ToolbarAction::OpenBatch;
                         }
 
-                        let r = android_dock_circle_btn(
-                            ui,
-                            colors,
-                            IconKind::FolderSolid,
-                            "Buka folder Download/Simpan",
-                            false,
-                        );
-                        dock_drag_started |= r.drag_started();
-                        if r.dragged() {
-                            dock_drag_dx += r.drag_delta().x;
-                        }
-                        dock_drag_stopped |= r.drag_stopped();
-                        if r.clicked() {
-                            visual.edge_dock_open = false;
-                            *save_bar_action = SaveBarAction::OpenFolder;
-                        }
-
                         // Garis pemisah tipis persis kapsul `See` sebelum tombol Pengaturan
-                        let (div_rect, _) =
-                            ui.allocate_exact_size(vec2(dock_w - 10.0, 4.0), Sense::hover());
+                        let (div_rect, div_resp) =
+                            ui.allocate_exact_size(vec2(dock_w - 10.0, 4.0), Sense::drag());
+                        dock_drag_started |= div_resp.drag_started();
+                        if div_resp.dragged() {
+                            dock_drag_dx += div_resp.drag_delta().x;
+                        }
+                        dock_drag_stopped |= div_resp.drag_stopped();
                         ui.painter().line_segment(
                             [
                                 pos2(div_rect.left() + 8.0, div_rect.center().y),
@@ -1265,103 +1601,94 @@ fn show_platform_chip_strip(
         .map(|d| Some(d.platform))
         .unwrap_or(*selected_platform);
 
-    ScrollArea::horizontal()
-        .id_salt("simpan_android_platform_chips")
-        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for (platform_opt, label) in PLATFORM_CHIPS {
-                    let is_active = active_display == platform_opt;
-                    let font = FontId::proportional(13.0);
-                    let fg = if is_active {
-                        colors.chip_active_fg
+    android_smooth_scroll_horizontal(ui, "simpan_android_platform_chips", |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (platform_opt, label) in PLATFORM_CHIPS {
+                let is_active = active_display == platform_opt;
+                let font = FontId::proportional(13.0);
+                let fg = if is_active {
+                    colors.chip_active_fg
+                } else {
+                    colors.chip_fg
+                };
+                let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+                let icon_dim = if platform_opt.is_some() { 16.0 } else { 14.0 };
+                let pill_w = 11.0 + icon_dim + 6.0 + galley.size().x + 12.0;
+
+                // Target sentuh 44 dp penuh secara vertikal, pil visual ramping 36 dp di tengah
+                let (hit_rect, resp) = ui.allocate_exact_size(vec2(pill_w, 44.0), Sense::click());
+                if ui.is_rect_visible(hit_rect) {
+                    let pill_rect = Rect::from_center_size(hit_rect.center(), vec2(pill_w, 36.0));
+                    let fill = if is_active {
+                        colors.chip_active_bg
+                    } else if resp.is_pointer_button_down_on() {
+                        colors.circle_pressed
                     } else {
-                        colors.chip_fg
+                        colors.chip_bg
                     };
-                    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-                    let icon_dim = if platform_opt.is_some() { 16.0 } else { 14.0 };
-                    let pill_w = 11.0 + icon_dim + 6.0 + galley.size().x + 12.0;
+                    let border = if is_active {
+                        Stroke::new(1.3_f32, colors.chip_active_border)
+                    } else {
+                        Stroke::new(1.0_f32, colors.chip_border)
+                    };
+                    ui.painter().rect(
+                        pill_rect,
+                        CornerRadius::same(11),
+                        fill,
+                        border,
+                        StrokeKind::Inside,
+                    );
 
-                    // Target sentuh 44 dp penuh secara vertikal, pil visual ramping 36 dp di tengah
-                    let (hit_rect, resp) =
-                        ui.allocate_exact_size(vec2(pill_w, 44.0), Sense::click());
-                    if ui.is_rect_visible(hit_rect) {
-                        let pill_rect =
-                            Rect::from_center_size(hit_rect.center(), vec2(pill_w, 36.0));
-                        let fill = if is_active {
-                            colors.chip_active_bg
-                        } else if resp.is_pointer_button_down_on() {
-                            colors.circle_pressed
-                        } else {
-                            colors.chip_bg
-                        };
-                        let border = if is_active {
-                            Stroke::new(1.3_f32, colors.chip_active_border)
-                        } else {
-                            Stroke::new(1.0_f32, colors.chip_border)
-                        };
-                        ui.painter().rect(
-                            pill_rect,
-                            CornerRadius::same(11),
-                            fill,
-                            border,
-                            StrokeKind::Inside,
-                        );
-
-                        let icon_rect = Rect::from_center_size(
-                            pos2(
-                                pill_rect.left() + 11.0 + icon_dim * 0.5,
-                                pill_rect.center().y,
-                            ),
-                            vec2(icon_dim, icon_dim),
-                        );
-                        match platform_opt {
-                            None => paint_auto_bolt_icon(ui.painter(), icon_rect, fg),
-                            Some(platform) => {
-                                let slot = platform_logo_slot(platform) as f32;
-                                let step = 1.0 / PLATFORM_LOGO_SLOTS as f32;
-                                let pad_u = 0.0015;
-                                let uv = Rect::from_min_max(
-                                    pos2(slot * step + pad_u, 0.0),
-                                    pos2((slot + 1.0) * step - pad_u, 1.0),
-                                );
-                                ui.painter().add(egui::Shape::Rect(
-                                    RectShape::filled(
-                                        icon_rect,
-                                        CornerRadius::ZERO,
-                                        Color32::WHITE,
-                                    )
+                    let icon_rect = Rect::from_center_size(
+                        pos2(
+                            pill_rect.left() + 11.0 + icon_dim * 0.5,
+                            pill_rect.center().y,
+                        ),
+                        vec2(icon_dim, icon_dim),
+                    );
+                    match platform_opt {
+                        None => paint_auto_bolt_icon(ui.painter(), icon_rect, fg),
+                        Some(platform) => {
+                            let slot = platform_logo_slot(platform) as f32;
+                            let step = 1.0 / PLATFORM_LOGO_SLOTS as f32;
+                            let pad_u = 0.0015;
+                            let uv = Rect::from_min_max(
+                                pos2(slot * step + pad_u, 0.0),
+                                pos2((slot + 1.0) * step - pad_u, 1.0),
+                            );
+                            ui.painter().add(egui::Shape::Rect(
+                                RectShape::filled(icon_rect, CornerRadius::ZERO, Color32::WHITE)
                                     .with_texture(logos_tex_id, uv),
-                                ));
-                            }
-                        }
-
-                        let text_pos = pos2(
-                            icon_rect.right() + 6.0,
-                            pill_rect.center().y - galley.size().y * 0.5,
-                        );
-                        ui.painter().galley(text_pos, galley.clone(), fg);
-                        if is_active {
-                            // Tebalkan tipis untuk penanda pilihan aktif non-warna
-                            ui.painter()
-                                .galley(pos2(text_pos.x + 0.35, text_pos.y), galley, fg);
+                            ));
                         }
                     }
 
-                    if resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(match platform_opt {
-                            None => "Deteksi otomatis semua platform",
-                            Some(p) => p.display_name(),
-                        })
-                        .clicked()
-                    {
-                        *selected_platform = platform_opt;
+                    let text_pos = pos2(
+                        icon_rect.right() + 6.0,
+                        pill_rect.center().y - galley.size().y * 0.5,
+                    );
+                    ui.painter().galley(text_pos, galley.clone(), fg);
+                    if is_active {
+                        // Tebalkan tipis untuk penanda pilihan aktif non-warna
+                        ui.painter()
+                            .galley(pos2(text_pos.x + 0.35, text_pos.y), galley, fg);
                     }
                 }
-            });
+
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(match platform_opt {
+                        None => "Deteksi otomatis semua platform",
+                        Some(p) => p.display_name(),
+                    })
+                    .clicked()
+                {
+                    *selected_platform = platform_opt;
+                }
+            }
         });
+    });
 }
 
 /// Bilah input bawah permanen dengan dua blok terpisah:
@@ -1878,9 +2205,13 @@ fn show_android_downloads_stage(
         return;
     }
 
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    android_smooth_scroll_vertical(
+        ui,
+        "simpan_android_downloads_scroll",
+        None,
+        [false, false],
+        None,
+        |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             for task in filtered_tasks {
                 let act = show_android_download_card(
@@ -1899,7 +2230,8 @@ fn show_android_downloads_stage(
             }
             // Ruang napas bawah agar kartu terakhir tidak pernah tertutup bilah input
             ui.add_space(12.0);
-        });
+        },
+    );
 }
 
 /// Menurunkan label ekstensi & resolusi bersih untuk kartu Android.
@@ -2560,5 +2892,28 @@ mod tests {
                 "slot logo brand #{slot} harus berisi piksel logo yang jelas"
             );
         }
+    }
+
+    #[test]
+    fn kinetic_scroll_glides_exponentially_and_clamps_to_bounds() {
+        let mut offset = 0.0_f32;
+        let mut vel = 900.0_f32;
+        for _ in 0..90 {
+            let (next_o, next_v) = step_kinetic_scroll(offset, vel, 1000.0, 1.0 / 60.0);
+            assert!(next_o >= offset);
+            assert!(next_v <= vel);
+            offset = next_o;
+            vel = next_v;
+        }
+        assert!(offset > 200.0 && offset < 300.0, "offset={offset}");
+        assert!(
+            vel < 12.0,
+            "harus melambat halus hingga berhenti: vel={vel}"
+        );
+
+        // Pastikan tepi atas/bawah tertahan rapat tanpa overshoot keluar batas
+        let (clamped, v_end) = step_kinetic_scroll(995.0, 800.0, 1000.0, 1.0 / 60.0);
+        assert_eq!(clamped, 1000.0);
+        assert_eq!(v_end, 0.0);
     }
 }

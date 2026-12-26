@@ -6,17 +6,17 @@
 use egui::epaint::RectShape;
 #[cfg(target_os = "android")]
 use egui::Align2;
-#[cfg(not(target_os = "android"))]
-use egui::Shadow;
 use egui::{
     pos2, vec2, Align, Area, Color32, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order,
-    Rect, RichText, ScrollArea, Sense, Stroke, Ui,
+    Rect, RichText, Sense, Stroke, Ui,
 };
+#[cfg(not(target_os = "android"))]
+use egui::{ScrollArea, Shadow};
 
 use crate::core::engine::audio::is_audio_preset;
 use crate::core::storage::history::{HistoryEntry, HistoryQueryResult};
 #[cfg(target_os = "android")]
-use crate::ui::android_ui::android_safe_bottom;
+use crate::ui::android_ui::{android_safe_bottom, android_smooth_scroll_vertical};
 use crate::ui::icons::{colored_icon_button, paint_icon, IconKind};
 use crate::ui::theme::SimpanPalette;
 #[cfg(not(target_os = "android"))]
@@ -237,10 +237,13 @@ pub fn show_history_modal(
                             .inner_margin(Margin::ZERO)
                             .show(ui, |ui| {
                                 ui.set_width(inner_w);
-                                ScrollArea::vertical()
-                                    .max_height(max_list_h)
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| {
+                                android_smooth_scroll_vertical(
+                                    ui,
+                                    "simpan_android_history_scroll",
+                                    Some(max_list_h),
+                                    [false, true],
+                                    None,
+                                    |ui| {
                                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                                         let total = data.entries.len();
                                         for (idx, entry) in data.entries.iter().enumerate() {
@@ -266,7 +269,8 @@ pub fn show_history_modal(
                                                 );
                                             }
                                         }
-                                    });
+                                    },
+                                );
                             });
                     }
 

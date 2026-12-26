@@ -404,8 +404,31 @@ pub fn apply_simpan_theme(ctx: &Context, mode: ThemeMode) -> SimpanPalette {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.interact_size = egui::vec2(32.0, 32.0);
-    style.spacing.scroll.bar_width = 6.0;
-    style.spacing.scroll.floating = true;
+    #[cfg(target_os = "android")]
+    {
+        style.spacing.scroll = egui::style::ScrollStyle {
+            floating: true,
+            bar_width: 3.0,
+            floating_width: 2.5,
+            floating_allocated_width: 0.0,
+            handle_min_length: 28.0,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            dormant_handle_opacity: 0.0,
+            active_handle_opacity: 0.42,
+            interact_handle_opacity: 0.58,
+            ..egui::style::ScrollStyle::floating()
+        };
+        ctx.options_mut(|o| {
+            o.input_options.max_click_dist = 8.0;
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        style.spacing.scroll.bar_width = 6.0;
+        style.spacing.scroll.floating = true;
+    }
 
     let egui_theme = match mode {
         ThemeMode::Dark => egui::Theme::Dark,

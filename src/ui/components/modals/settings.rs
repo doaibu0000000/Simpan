@@ -8,8 +8,8 @@ use egui::{
     Order, Rect, Sense, Stroke, StrokeKind,
 };
 #[cfg(not(target_os = "android"))]
-use egui::{ComboBox, Margin, Modal};
-use egui::{Context, Id, RichText, ScrollArea, TextEdit};
+use egui::{ComboBox, Margin, Modal, ScrollArea};
+use egui::{Context, Id, RichText, TextEdit};
 
 #[cfg(not(target_os = "android"))]
 use crate::core::dependencies::{FFMPEG_BINARY, YT_DLP_BINARY};
@@ -23,7 +23,9 @@ use crate::core::service::DependencyHealthReport;
 use crate::core::storage::settings::{validate_cookies_file, validate_filename_template};
 use crate::core::storage::settings::{validate_proxy_url, validate_rate_limit, AppSettings};
 #[cfg(target_os = "android")]
-use crate::ui::android_ui::android_safe_bottom;
+use crate::ui::android_ui::{
+    android_safe_bottom, android_smooth_scroll_horizontal, android_smooth_scroll_vertical,
+};
 #[cfg(not(target_os = "android"))]
 use crate::ui::icons::{icon_button, primary_action_button, secondary_button, IconKind};
 #[cfg(target_os = "android")]
@@ -266,11 +268,13 @@ pub fn show_settings_modal(
                     ui.add_space(12.0);
 
                     let max_scroll_h = (screen.height() - safe_bottom - 185.0).clamp(180.0, 560.0);
-                    ScrollArea::vertical()
-                        .id_salt("simpan_android_settings_scroll")
-                        .max_height(max_scroll_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                    android_smooth_scroll_vertical(
+                        ui,
+                        "simpan_android_settings_scroll",
+                        Some(max_scroll_h),
+                        [false, true],
+                        Some(sheet_bg),
+                        |ui| {
                             ui.set_width(inner_w);
                             ui.spacing_mut().item_spacing.y = 12.0;
 
@@ -291,12 +295,10 @@ pub fn show_settings_modal(
                                         .map(|(_, v)| *v)
                                         .unwrap_or("__custom__")
                                 };
-                                ScrollArea::horizontal()
-                                    .id_salt("settings_speed_chips_scroll")
-                                    .scroll_bar_visibility(
-                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                                    )
-                                    .show(ui, |ui| {
+                                android_smooth_scroll_horizontal(
+                                    ui,
+                                    "settings_speed_chips_scroll",
+                                    |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             for (lbl, val) in ANDROID_SPEED_CHIPS {
@@ -320,7 +322,8 @@ pub fn show_settings_modal(
                                                 }
                                             }
                                         });
-                                    });
+                                    },
+                                );
                                 if state.custom_speed_mode {
                                     ui.add_space(8.0);
                                     android_recessed_input(
@@ -494,7 +497,8 @@ pub fn show_settings_modal(
                                     ui.add_space(4.0);
                                 }
                             });
-                        });
+                        },
+                    );
 
                     ui.add_space(14.0);
 

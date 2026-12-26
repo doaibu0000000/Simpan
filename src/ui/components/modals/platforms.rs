@@ -1,16 +1,16 @@
 //! Modal panduan 7 platform media sosial publik yang didukung Simpan beserta contoh tautan.
 
-#[cfg(not(target_os = "android"))]
-use egui::Modal;
-use egui::{vec2, Context, Id, Margin, RichText, ScrollArea};
+use egui::{vec2, Context, Id, Margin, RichText};
 #[cfg(target_os = "android")]
 use egui::{
     Align, Align2, Area, Color32, CornerRadius, Frame, Key, Layout, Order, Rect, Sense, Stroke,
 };
+#[cfg(not(target_os = "android"))]
+use egui::{Modal, ScrollArea};
 
 use crate::core::models::Platform;
 #[cfg(target_os = "android")]
-use crate::ui::android_ui::android_safe_bottom;
+use crate::ui::android_ui::{android_safe_bottom, android_smooth_scroll_vertical};
 #[cfg(not(target_os = "android"))]
 use crate::ui::icons::{icon_button, secondary_button, IconKind};
 #[cfg(target_os = "android")]
@@ -192,10 +192,13 @@ pub fn show_platforms_modal(ctx: &Context, palette: &SimpanPalette, open: bool) 
                     ui.add_space(10.0);
 
                     let max_scroll_h = (screen.height() - safe_bottom - 180.0).clamp(220.0, 460.0);
-                    ScrollArea::vertical()
-                        .max_height(max_scroll_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                    android_smooth_scroll_vertical(
+                        ui,
+                        "simpan_android_platforms_scroll",
+                        Some(max_scroll_h),
+                        [false, true],
+                        Some(sheet_bg),
+                        |ui| {
                             Frame::NONE
                                 .fill(group_bg)
                                 .corner_radius(CornerRadius::same(16))
@@ -278,7 +281,8 @@ pub fn show_platforms_modal(ctx: &Context, palette: &SimpanPalette, open: bool) 
                                         }
                                     }
                                 });
-                        });
+                        },
+                    );
 
                     ui.add_space((safe_bottom + 14.0).max(20.0));
                 });

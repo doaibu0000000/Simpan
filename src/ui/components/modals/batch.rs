@@ -7,13 +7,15 @@ use egui::{
     Order, Rect, Sense, Stroke, StrokeKind,
 };
 #[cfg(not(target_os = "android"))]
-use egui::{ComboBox, Modal};
-use egui::{Context, Id, RichText, ScrollArea, TextEdit};
+use egui::{ComboBox, Modal, ScrollArea};
+use egui::{Context, Id, RichText, TextEdit};
 
 use crate::core::models::DownloadQualityPreset;
 use crate::core::platform::parse_batch_urls;
 #[cfg(target_os = "android")]
-use crate::ui::android_ui::android_safe_bottom;
+use crate::ui::android_ui::{
+    android_safe_bottom, android_smooth_scroll_horizontal, android_smooth_scroll_vertical,
+};
 use crate::ui::components::modals::download_options::MultiPresetKey;
 #[cfg(not(target_os = "android"))]
 use crate::ui::icons::{icon_button, primary_action_button, secondary_button, IconKind};
@@ -197,9 +199,13 @@ pub fn show_batch_modal(
                         .inner_margin(Margin::symmetric(14, 12))
                         .show(ui, |ui| {
                             ui.set_width((inner_w - 28.0).max(200.0));
-                            ScrollArea::vertical()
-                                .max_height(input_max_h)
-                                .show(ui, |ui| {
+                            android_smooth_scroll_vertical(
+                                ui,
+                                "simpan_android_batch_input_scroll",
+                                Some(input_max_h),
+                                [false, false],
+                                Some(card_bg),
+                                |ui| {
                                     ui.add(
                                         TextEdit::multiline(&mut state.raw_text)
                                             .font(FontId::proportional(14.5))
@@ -213,7 +219,8 @@ pub fn show_batch_modal(
                                                     .color(text_secondary),
                                             ),
                                     );
-                                });
+                                },
+                            );
                         });
 
                     ui.add_space(8.0);
@@ -237,66 +244,62 @@ pub fn show_batch_modal(
                     ui.label(RichText::new("Kualitas").size(13.5).color(text_secondary));
                     ui.add_space(8.0);
 
-                    ScrollArea::horizontal()
-                        .id_salt("batch_preset_chips_scroll")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                for &(preset_key, lbl) in &ANDROID_BATCH_PRESET_CHIPS {
-                                    let active = state.preset == preset_key;
-                                    let galley = ui.painter().layout_no_wrap(
-                                        lbl.to_string(),
-                                        FontId::proportional(13.5),
-                                        text_primary,
+                    android_smooth_scroll_horizontal(ui, "batch_preset_chips_scroll", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for &(preset_key, lbl) in &ANDROID_BATCH_PRESET_CHIPS {
+                                let active = state.preset == preset_key;
+                                let galley = ui.painter().layout_no_wrap(
+                                    lbl.to_string(),
+                                    FontId::proportional(13.5),
+                                    text_primary,
+                                );
+                                let w = (galley.size().x + 26.0).max(58.0);
+                                let (hit, resp) =
+                                    ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+                                if ui.is_rect_visible(hit) {
+                                    let pill = Rect::from_center_size(hit.center(), vec2(w, 36.0));
+                                    let fill = if active {
+                                        chip_active_bg
+                                    } else if resp.is_pointer_button_down_on() {
+                                        tonal_pressed
+                                    } else {
+                                        card_bg
+                                    };
+                                    let stroke = if active {
+                                        Stroke::new(1.3_f32, chip_active_border)
+                                    } else {
+                                        Stroke::NONE
+                                    };
+                                    ui.painter().rect(
+                                        pill,
+                                        CornerRadius::same(12),
+                                        fill,
+                                        stroke,
+                                        StrokeKind::Inside,
                                     );
-                                    let w = (galley.size().x + 26.0).max(58.0);
-                                    let (hit, resp) =
-                                        ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
-                                    if ui.is_rect_visible(hit) {
-                                        let pill =
-                                            Rect::from_center_size(hit.center(), vec2(w, 36.0));
-                                        let fill = if active {
-                                            chip_active_bg
-                                        } else if resp.is_pointer_button_down_on() {
-                                            tonal_pressed
-                                        } else {
-                                            card_bg
-                                        };
-                                        let stroke = if active {
-                                            Stroke::new(1.3_f32, chip_active_border)
-                                        } else {
-                                            Stroke::NONE
-                                        };
-                                        ui.painter().rect(
-                                            pill,
-                                            CornerRadius::same(12),
-                                            fill,
-                                            stroke,
-                                            StrokeKind::Inside,
+                                    let tp = pos2(
+                                        pill.center().x - galley.size().x * 0.5,
+                                        pill.center().y - galley.size().y * 0.5,
+                                    );
+                                    ui.painter().galley(tp, galley.clone(), text_primary);
+                                    if active {
+                                        ui.painter().galley(
+                                            pos2(tp.x + 0.35, tp.y),
+                                            galley,
+                                            text_primary,
                                         );
-                                        let tp = pos2(
-                                            pill.center().x - galley.size().x * 0.5,
-                                            pill.center().y - galley.size().y * 0.5,
-                                        );
-                                        ui.painter().galley(tp, galley.clone(), text_primary);
-                                        if active {
-                                            ui.painter().galley(
-                                                pos2(tp.x + 0.35, tp.y),
-                                                galley,
-                                                text_primary,
-                                            );
-                                        }
-                                    }
-                                    if resp
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        state.preset = preset_key;
                                     }
                                 }
-                            });
+                                if resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    state.preset = preset_key;
+                                }
+                            }
                         });
+                    });
 
                     ui.add_space(16.0);
 
