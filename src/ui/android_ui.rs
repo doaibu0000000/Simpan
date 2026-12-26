@@ -51,8 +51,6 @@ static WALLPAPER_ZBIN: &[u8] = include_bytes!("../../assets/chat_wallpaper.zbin"
 /// Ukuran buffer animasi orbit 7 kelopak (`186x186` px = 1.5x dari ukuran tampil `124x124` dp).
 const ORBIT_TEX_DIM: usize = 186;
 const ORBIT_DISPLAY_DP: f32 = 124.0;
-/// Interval frame animasi ~30 FPS agar halus sekaligus super hemat baterai & CPU.
-const ORBIT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 /// Token warna terverifikasi WCAG AA (teks >= 4.5:1, batas kontrol >= 3.0:1) untuk Android.
 #[derive(Debug, Clone, Copy)]
@@ -175,8 +173,7 @@ pub struct AndroidVisualState {
     orbit_pixels: Vec<Color32>,
     orbit_started_at: Instant,
     orbit_paused: bool,
-    orbit_paused_secs: f32,
-    last_orbit_render_at: Option<Instant>,
+    orbit_paused_secs: f64,
     url_input_id: Option<Id>,
     selected_platform: Option<Platform>,
 }
@@ -191,7 +188,6 @@ impl Default for AndroidVisualState {
             orbit_started_at: Instant::now(),
             orbit_paused: false,
             orbit_paused_secs: 0.0,
-            last_orbit_render_at: None,
             url_input_id: None,
             selected_platform: None,
         }
@@ -224,32 +220,27 @@ impl AndroidVisualState {
 
     fn current_orbit_time(&self) -> f32 {
         if self.orbit_paused {
-            self.orbit_paused_secs
+            self.orbit_paused_secs as f32
         } else {
-            self.orbit_started_at.elapsed().as_secs_f32()
+            self.orbit_started_at.elapsed().as_secs_f64() as f32
         }
     }
 
     fn toggle_orbit_pause(&mut self) {
         if self.orbit_paused {
-            let resumed_offset = Duration::from_secs_f32(self.orbit_paused_secs.max(0.0));
+            let resumed_offset = Duration::from_secs_f64(self.orbit_paused_secs.max(0.0));
             self.orbit_started_at = Instant::now()
                 .checked_sub(resumed_offset)
                 .unwrap_or_else(Instant::now);
             self.orbit_paused = false;
-            self.last_orbit_render_at = None;
         } else {
-            self.orbit_paused_secs = self.orbit_started_at.elapsed().as_secs_f32();
+            self.orbit_paused_secs = self.orbit_started_at.elapsed().as_secs_f64();
             self.orbit_paused = true;
         }
     }
 
     fn update_and_get_orbit(&mut self, ctx: &Context, busy: bool) -> &TextureHandle {
-        let should_rerender = self.orbit_tex.is_none()
-            || (!self.orbit_paused
-                && self
-                    .last_orbit_render_at
-                    .is_none_or(|ts| ts.elapsed() >= Duration::from_millis(24)));
+        let should_rerender = self.orbit_tex.is_none() || !self.orbit_paused;
 
         if should_rerender {
             let t_sec = self.current_orbit_time();
@@ -273,11 +264,11 @@ impl AndroidVisualState {
             } else {
                 self.orbit_tex = Some(ctx.load_texture("simpan_android_orbit", img, opts));
             }
-            self.last_orbit_render_at = Some(Instant::now());
         }
 
         if !self.orbit_paused {
-            ctx.request_repaint_after(ORBIT_FRAME_INTERVAL);
+            // Minta repaint sinkron dengan hardware VSync (AChoreographer) tanpa jeda buatan
+            ctx.request_repaint();
         }
 
         self.orbit_tex
@@ -427,41 +418,48 @@ pub fn render_orbit_pixels(t_sec: f32, busy: bool, out: &mut [Color32]) {
         let vx = -uy;
         let vy = ux;
 
-        let ext_x = (a * ux).hypot(b * vx) + 1.5;
-        let ext_y = (a * uy).hypot(b * vy) + 1.5;
+        let ext_x = (a * ux * a * ux + b * vx * b * vx).sqrt() + 1.5;
+        let ext_y = (a * uy * a * uy + b * vy * b * vy).sqrt() + 1.5;
         let x0 = ((cx - ext_x).floor() as isize).clamp(0, (N - 1) as isize) as usize;
         let x1 = ((cx + ext_x).ceil() as isize).clamp(0, (N - 1) as isize) as usize;
         let y0 = ((cy - ext_y).floor() as isize).clamp(0, (N - 1) as isize) as usize;
         let y1 = ((cy + ext_y).ceil() as isize).clamp(0, (N - 1) as isize) as usize;
 
+        let alpha_scale = petal_alpha * 255.0;
+        let start_dx = x0 as f32 + 0.5 - cx;
+        let start_gx = (x0 as f32 + 0.5 - C) * gx;
+
         for py in y0..=y1 {
             let dy = py as f32 + 0.5 - cy;
             let gy_term = (py as f32 + 0.5 - C) * gy;
             let row = py * N;
+            let mut rx = start_dx * ux + dy * uy;
+            let mut ry = start_dx * vx + dy * vy;
+            let mut gx_term = start_gx;
             for px in x0..=x1 {
-                let dx = px as f32 + 0.5 - cx;
-                let rx = dx * ux + dy * uy;
-                let ry = dx * vx + dy * vy;
                 let nx = rx * inv_a;
                 let ny = ry * inv_b;
                 let d2 = nx * nx + ny * ny;
-                if d2 > 1.35 {
-                    continue;
+                if d2 <= 1.35 {
+                    let d = d2.sqrt();
+                    let gx_n = nx * inv_a;
+                    let gy_n = ny * inv_b;
+                    let grad_len = (gx_n * gx_n + gy_n * gy_n).sqrt().max(1e-4);
+                    let signed_px = (1.0 - d) / grad_len;
+                    let alpha = (signed_px + 0.5).clamp(0.0, 1.0);
+                    if alpha > 0.002 {
+                        let gt = 0.5 + (gx_term + gy_term) * inv_span;
+                        let (r, g, bl) = sample_see_orbit_gradient(gt);
+                        let a8 = (alpha * alpha_scale + 0.5) as u8;
+                        let dst = &mut out[row + px];
+                        if a8 >= dst.a() {
+                            *dst = Color32::from_rgba_unmultiplied(r, g, bl, a8);
+                        }
+                    }
                 }
-                let d = d2.sqrt();
-                let grad_len = (nx * inv_a).hypot(ny * inv_b).max(1e-4);
-                let signed_px = (1.0 - d) / grad_len;
-                let alpha = (signed_px + 0.5).clamp(0.0, 1.0);
-                if alpha <= 0.002 {
-                    continue;
-                }
-                let gt = 0.5 + ((px as f32 + 0.5 - C) * gx + gy_term) * inv_span;
-                let (r, g, bl) = sample_see_orbit_gradient(gt);
-                let a8 = (alpha * petal_alpha * 255.0 + 0.5) as u8;
-                let dst = &mut out[row + px];
-                if a8 >= dst.a() {
-                    *dst = Color32::from_rgba_unmultiplied(r, g, bl, a8);
-                }
+                rx += ux;
+                ry += vx;
+                gx_term += gx;
             }
         }
     }
@@ -1313,13 +1311,13 @@ fn show_android_loading_banner(ui: &mut Ui, colors: &AndroidColors) {
         });
 }
 
-/// Stage kosong Android: orbit 7 kelopak berputar di tengah layar (persis `See`)
-/// dengan satu baris keterangan tenang & kontrol jeda/lanjut saat diketuk (R-39).
+/// Stage kosong Android: orbit 7 kelopak berputar di tengah layar (1:1 persis `See`,
+/// tanpa teks pengganggu di bawahnya, ketuk orbit untuk jeda/lanjut per R-39).
 fn show_android_empty_orbit_stage(
     ui: &mut Ui,
     ctx: &Context,
     visual: &mut AndroidVisualState,
-    colors: &AndroidColors,
+    _colors: &AndroidColors,
     is_inspecting: bool,
     modal_blocking_orbit: bool,
 ) {
@@ -1339,7 +1337,7 @@ fn show_android_empty_orbit_stage(
         }
     }
 
-    let orbit_center = pos2(stage_rect.center().x, stage_rect.center().y - 10.0);
+    let orbit_center = stage_rect.center();
     let orbit_rect = Rect::from_center_size(orbit_center, vec2(ORBIT_DISPLAY_DP, ORBIT_DISPLAY_DP));
 
     // Hentikan tick animasi saat modal menutup stage agar hemat baterai & 0% CPU latar
@@ -1354,9 +1352,13 @@ fn show_android_empty_orbit_stage(
     };
 
     let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let tint = if visual.orbit_paused {
+        Color32::from_white_alpha(150)
+    } else {
+        Color32::WHITE
+    };
     ui.painter().add(egui::Shape::Rect(
-        RectShape::filled(orbit_rect, CornerRadius::ZERO, Color32::WHITE)
-            .with_texture(tex_id, full_uv),
+        RectShape::filled(orbit_rect, CornerRadius::ZERO, tint).with_texture(tex_id, full_uv),
     ));
 
     // Target ketuk pada orbit untuk jeda/lanjut animasi (aksesibilitas gerak > 5 detik, R-39)
@@ -1375,25 +1377,6 @@ fn show_android_empty_orbit_stage(
     if orbit_resp.clicked() {
         visual.toggle_orbit_pause();
     }
-
-    // Satu baris status bersih di bawah orbit (empty state & loading state jelas, R-27)
-    let (status_text, status_color) = if is_inspecting {
-        ("Memeriksa tautan video...", colors.accent_text)
-    } else if visual.orbit_paused {
-        (
-            "Animasi dijeda · Ketuk ikon untuk lanjut",
-            colors.text_secondary,
-        )
-    } else {
-        ("Tempel tautan video di bawah", colors.text_secondary)
-    };
-    ui.painter().text(
-        pos2(orbit_center.x, orbit_rect.bottom() + 18.0),
-        Align2::CENTER_TOP,
-        status_text,
-        FontId::proportional(14.0),
-        status_color,
-    );
 }
 
 /// Stage daftar kartu unduhan Android dengan header ringkas, filter platform aktif,
