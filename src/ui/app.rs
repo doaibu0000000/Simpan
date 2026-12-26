@@ -2173,10 +2173,6 @@ impl SimpanApp {
         match toolbar_action {
             ToolbarAction::None => {}
             ToolbarAction::InspectUrl => {
-                #[cfg(target_os = "android")]
-                {
-                    self.android_ui_state.composer_open = false;
-                }
                 let url = self.url_text.clone();
                 self.inspect_url_and_open_options(url);
             }

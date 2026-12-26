@@ -14,11 +14,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui::epaint::RectShape;
+use egui::scroll_area::ScrollBarVisibility;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     pos2, vec2, Align, Align2, Color32, ColorImage, Context, CornerRadius, FontId, Frame, Id, Key,
-    LayerId, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextureFilter,
-    TextureHandle, TextureOptions, TextureWrapMode, Ui,
+    LayerId, Layout, Margin, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    TextEdit, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Ui,
 };
 use flate2::read::ZlibDecoder;
 
@@ -26,7 +27,9 @@ use crate::core::engine::audio::is_audio_preset;
 use crate::core::formatters::{
     format_bytes, format_duration, format_eta, format_percent, format_speed,
 };
-use crate::core::models::{DownloadQualityPreset, DownloadStatus, DownloadTask, MediaKind};
+use crate::core::models::{
+    DownloadQualityPreset, DownloadStatus, DownloadTask, MediaKind, Platform,
+};
 use crate::core::platform::ParsedPlatformUrl;
 use crate::ui::components::download_list::DownloadRowAction;
 use crate::ui::components::save_bar::SaveBarAction;
@@ -58,6 +61,13 @@ pub struct AndroidColors {
     pub composer_bg: Color32,
     pub composer_border: Color32,
     pub composer_border_focus: Color32,
+    pub input_bg: Color32,
+    pub chip_bg: Color32,
+    pub chip_border: Color32,
+    pub chip_fg: Color32,
+    pub chip_active_bg: Color32,
+    pub chip_active_border: Color32,
+    pub chip_active_fg: Color32,
     pub circle_bg: Color32,
     pub circle_pressed: Color32,
     pub circle_active_ring: Color32,
@@ -88,6 +98,13 @@ impl AndroidColors {
                 composer_bg: Color32::from_rgb(0x20, 0x1F, 0x21),
                 composer_border: Color32::from_rgb(0x66, 0x65, 0x6C),
                 composer_border_focus: Color32::from_rgb(0x78, 0x77, 0x80),
+                input_bg: Color32::from_rgb(0x15, 0x17, 0x1D),
+                chip_bg: Color32::from_rgb(0x16, 0x1A, 0x20),
+                chip_border: Color32::from_rgb(0x5E, 0x65, 0x73),
+                chip_fg: Color32::from_rgb(0xC6, 0xCD, 0xD6),
+                chip_active_bg: Color32::from_rgb(0x20, 0x22, 0x3A),
+                chip_active_border: Color32::from_rgb(0x7C, 0x66, 0xFF),
+                chip_active_fg: Color32::WHITE,
                 circle_bg: Color32::from_rgb(0x32, 0x31, 0x32),
                 circle_pressed: Color32::from_rgb(0x48, 0x47, 0x49),
                 circle_active_ring: Color32::from_rgb(0x00, 0xC1, 0xCD),
@@ -114,6 +131,13 @@ impl AndroidColors {
                 composer_bg: Color32::WHITE,
                 composer_border: Color32::from_rgb(0x71, 0x71, 0x7A),
                 composer_border_focus: Color32::from_rgb(0x00, 0x7A, 0x82),
+                input_bg: Color32::from_rgb(0xF4, 0xF5, 0xF7),
+                chip_bg: Color32::from_rgb(0xF5, 0xF6, 0xF8),
+                chip_border: Color32::from_rgb(0x71, 0x71, 0x7A),
+                chip_fg: Color32::from_rgb(0x27, 0x27, 0x2A),
+                chip_active_bg: Color32::from_rgb(0xE2, 0xF4, 0xF6),
+                chip_active_border: Color32::from_rgb(0x00, 0x7A, 0x82),
+                chip_active_fg: Color32::from_rgb(0x00, 0x5A, 0x60),
                 circle_bg: Color32::from_rgb(0xE8, 0xE6, 0xE1),
                 circle_pressed: Color32::from_rgb(0xD6, 0xD3, 0xCD),
                 circle_active_ring: Color32::from_rgb(0x00, 0x7A, 0x82),
@@ -156,8 +180,8 @@ pub struct AndroidVisualState {
     orbit_paused: bool,
     orbit_paused_secs: f32,
     last_orbit_render_at: Option<Instant>,
-    pub composer_open: bool,
-    pub focus_composer_requested: bool,
+    url_input_id: Option<Id>,
+    selected_platform: Option<Platform>,
 }
 
 impl Default for AndroidVisualState {
@@ -171,8 +195,8 @@ impl Default for AndroidVisualState {
             orbit_paused: false,
             orbit_paused_secs: 0.0,
             last_orbit_render_at: None,
-            composer_open: false,
-            focus_composer_requested: false,
+            url_input_id: None,
+            selected_platform: None,
         }
     }
 }
@@ -536,29 +560,19 @@ pub fn show_android_stage(
                 show_android_loading_banner(ui, &colors);
             }
 
-            // Bilah Composer utama (pil 56 dp saat tertutup, mengembang rapi saat diketik)
-            let expanded = visual.composer_open || !props.url_text.is_empty();
-            if expanded {
-                show_expanded_composer(
-                    ui,
-                    &colors,
-                    visual,
-                    props.url_text,
-                    props.is_inspecting,
-                    props.live_detected,
-                    props.prefetch_state,
-                    props.playlist_preview_count,
-                    &mut toolbar_action,
-                );
-            } else {
-                show_collapsed_composer_pill(
-                    ui,
-                    &colors,
-                    visual,
-                    props.history_open,
-                    &mut toolbar_action,
-                );
-            }
+            // Bilah Composer utama selalu terbuka tetap (tidak mengecil ke mode pil)
+            show_persistent_composer(
+                ui,
+                &colors,
+                visual,
+                props.url_text,
+                props.is_inspecting,
+                props.history_open,
+                props.live_detected,
+                props.prefetch_state,
+                props.playlist_preview_count,
+                &mut toolbar_action,
+            );
 
             // Jarak aman bawah dinamis (navigasi sistem ATAU tinggi keyboard Android penuh)
             let bottom_clearance = (safe_bottom + 14.0).max(20.0);
@@ -591,6 +605,7 @@ pub fn show_android_stage(
                     props.palette,
                     props.tasks,
                     props.finished_count,
+                    &mut visual.selected_platform,
                     props.postprocessors,
                     props.thumbnails,
                     props.proxy_url,
@@ -672,68 +687,519 @@ fn android_circle_button(
     resp.on_hover_text(tooltip)
 }
 
-/// Bilah kapsul bawah tertutup (`56 dp`, radius `28 dp`, teks kiri + 4 tombol bundar kanan)
-/// mengikuti komposisi presisi `See` dengan target sentuh 44x44 dp.
-fn show_collapsed_composer_pill(
+/// Daftar chip platform berurutan mengikuti referensi pengguna (`Auto` + 7 platform publik Simpan).
+const PLATFORM_CHIPS: [(Option<Platform>, &str); 8] = [
+    (None, "Auto"),
+    (Some(Platform::TikTok), "TikTok"),
+    (Some(Platform::YouTube), "YouTube"),
+    (Some(Platform::Facebook), "Facebook"),
+    (Some(Platform::Instagram), "Instagram"),
+    (Some(Platform::Threads), "Threads"),
+    (Some(Platform::X), "X"),
+    (Some(Platform::Pinterest), "Pinterest"),
+];
+
+/// Menentukan placeholder kolom tautan sesuai chip platform yang aktif.
+pub fn platform_placeholder(selected: Option<Platform>) -> &'static str {
+    match selected {
+        None => "Tempel tautan video di sini...",
+        Some(Platform::TikTok) => "Tempel tautan TikTok di sini...",
+        Some(Platform::YouTube) => "Tempel tautan YouTube di sini...",
+        Some(Platform::Facebook) => "Tempel tautan Facebook di sini...",
+        Some(Platform::Instagram) => "Tempel tautan Instagram di sini...",
+        Some(Platform::Threads) => "Tempel tautan Threads di sini...",
+        Some(Platform::X) => "Tempel tautan X di sini...",
+        Some(Platform::Pinterest) => "Tempel tautan Pinterest di sini...",
+    }
+}
+
+/// Memeriksa apakah satu tugas unduhan cocok dengan filter platform aktif (`None` = semua).
+pub fn task_matches_platform_filter(task_platform: Platform, filter: Option<Platform>) -> bool {
+    filter.is_none_or(|p| p == task_platform)
+}
+
+/// Menggambar ikon rantai tautan di sisi kiri kotak input URL.
+fn paint_link_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let stroke = Stroke::new((s * 0.115).clamp(1.3, 1.8), color);
+    let p = |nx: f32, ny: f32| {
+        pos2(
+            rect.left() + nx * rect.width(),
+            rect.top() + ny * rect.height(),
+        )
+    };
+    // Dua lengkungan kapsul miring 45 derajat + penghubung tengah
+    let left_loop = vec![
+        p(0.46, 0.72),
+        p(0.32, 0.86),
+        p(0.20, 0.86),
+        p(0.14, 0.80),
+        p(0.14, 0.68),
+        p(0.28, 0.54),
+    ];
+    let right_loop = vec![
+        p(0.54, 0.28),
+        p(0.68, 0.14),
+        p(0.80, 0.14),
+        p(0.86, 0.20),
+        p(0.86, 0.32),
+        p(0.72, 0.46),
+    ];
+    painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+        left_loop, stroke,
+    )));
+    painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+        right_loop, stroke,
+    )));
+    painter.line_segment([p(0.36, 0.64), p(0.64, 0.36)], stroke);
+}
+
+/// Menggambar ikon vektor tajam khusus masing-masing chip platform (`Auto` + 7 platform Simpan).
+fn paint_platform_chip_icon(
+    painter: &Painter,
+    rect: Rect,
+    platform: Option<Platform>,
+    color: Color32,
+) {
+    let s = rect.width().min(rect.height());
+    let stroke = Stroke::new((s * 0.115).clamp(1.2, 1.75), color);
+    let p = |nx: f32, ny: f32| {
+        pos2(
+            rect.left() + nx * rect.width(),
+            rect.top() + ny * rect.height(),
+        )
+    };
+    match platform {
+        None => {
+            // Ikon petir geometris `Auto` mengikuti referensi pengguna
+            let upper = vec![p(0.58, 0.08), p(0.20, 0.54), p(0.52, 0.54)];
+            let lower = vec![p(0.48, 0.46), p(0.80, 0.46), p(0.42, 0.92)];
+            painter.add(egui::Shape::convex_polygon(upper, color, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(lower, color, Stroke::NONE));
+        }
+        Some(Platform::TikTok) => {
+            // Not musik khas TikTok: batang tegak, lengkungan bendera kanan atas, lingkar bawah kiri
+            painter.line_segment([p(0.54, 0.16), p(0.54, 0.70)], stroke);
+            let flag = vec![p(0.54, 0.18), p(0.64, 0.30), p(0.80, 0.34)];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                flag, stroke,
+            )));
+            let hook = vec![
+                p(0.54, 0.70),
+                p(0.50, 0.82),
+                p(0.38, 0.86),
+                p(0.26, 0.80),
+                p(0.24, 0.68),
+                p(0.32, 0.58),
+                p(0.43, 0.58),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                hook, stroke,
+            )));
+        }
+        Some(Platform::YouTube) => {
+            // Bingkai layar membulat + segitiga play tengah
+            let box_rect = Rect::from_min_max(p(0.08, 0.20), p(0.92, 0.80));
+            painter.rect_stroke(box_rect, CornerRadius::same(3), stroke, StrokeKind::Inside);
+            let tri = vec![p(0.42, 0.36), p(0.67, 0.50), p(0.42, 0.64)];
+            painter.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+        }
+        Some(Platform::Facebook) => {
+            // Lingkaran + huruf f geometris rapi
+            painter.circle_stroke(rect.center(), s * 0.43, stroke);
+            let stem = vec![p(0.52, 0.88), p(0.52, 0.34), p(0.58, 0.26), p(0.68, 0.26)];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                stem, stroke,
+            )));
+            painter.line_segment([p(0.40, 0.52), p(0.64, 0.52)], stroke);
+        }
+        Some(Platform::Instagram) => {
+            // Kamera persegi membulat ramping + lensa berongga jelas + titik jendela bidik
+            let cam_stroke = Stroke::new((s * 0.088).clamp(1.1, 1.35), color);
+            let body = Rect::from_min_max(p(0.10, 0.10), p(0.90, 0.90));
+            painter.rect_stroke(body, CornerRadius::same(3), cam_stroke, StrokeKind::Inside);
+            painter.circle_stroke(rect.center(), s * 0.19, cam_stroke);
+            painter.circle_filled(p(0.73, 0.27), (s * 0.055).max(0.9), color);
+        }
+        Some(Platform::Threads) => {
+            // Spiral @ khas Threads
+            painter.circle_stroke(rect.center(), s * 0.16, stroke);
+            let steps = 16;
+            let r = s * 0.39;
+            let start = -0.35_f32;
+            let end = 5.25_f32;
+            let mut prev = pos2(
+                rect.center().x + start.cos() * r,
+                rect.center().y + start.sin() * r,
+            );
+            for i in 1..=steps {
+                let a = start + (end - start) * (i as f32 / steps as f32);
+                let next = pos2(rect.center().x + a.cos() * r, rect.center().y + a.sin() * r);
+                painter.line_segment([prev, next], stroke);
+                prev = next;
+            }
+            painter.line_segment([p(0.66, 0.34), p(0.66, 0.60)], stroke);
+        }
+        Some(Platform::X) => {
+            let x_stroke = Stroke::new((s * 0.14).clamp(1.5, 2.1), color);
+            painter.line_segment([p(0.20, 0.18), p(0.80, 0.82)], x_stroke);
+            painter.line_segment([p(0.80, 0.18), p(0.20, 0.82)], x_stroke);
+        }
+        Some(Platform::Pinterest) => {
+            painter.circle_stroke(rect.center(), s * 0.43, stroke);
+            painter.line_segment([p(0.44, 0.84), p(0.44, 0.26)], stroke);
+            let loop_pts = vec![
+                p(0.44, 0.26),
+                p(0.62, 0.26),
+                p(0.70, 0.36),
+                p(0.68, 0.50),
+                p(0.58, 0.58),
+                p(0.44, 0.56),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                loop_pts, stroke,
+            )));
+        }
+    }
+}
+
+/// Bilah gulir horizontal pemilih platform (`Auto`, `TikTok`, `YouTube`, `Facebook`,
+/// `Instagram`, `Threads`, `X`, `Pinterest`) dengan target sentuh 44 dp tinggi.
+fn show_platform_chip_strip(
+    ui: &mut Ui,
+    colors: &AndroidColors,
+    selected_platform: &mut Option<Platform>,
+    live_detected: Option<&ParsedPlatformUrl>,
+) {
+    let active_display = live_detected
+        .map(|d| Some(d.platform))
+        .unwrap_or(*selected_platform);
+
+    ScrollArea::horizontal()
+        .id_salt("simpan_android_platform_chips")
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (platform_opt, label) in PLATFORM_CHIPS {
+                    let is_active = active_display == platform_opt;
+                    let font = FontId::proportional(13.0);
+                    let fg = if is_active {
+                        colors.chip_active_fg
+                    } else {
+                        colors.chip_fg
+                    };
+                    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+                    let pill_w = 11.0 + 14.0 + 6.0 + galley.size().x + 12.0;
+
+                    // Target sentuh 44 dp penuh secara vertikal, pil visual ramping 36 dp di tengah
+                    let (hit_rect, resp) =
+                        ui.allocate_exact_size(vec2(pill_w, 44.0), Sense::click());
+                    if ui.is_rect_visible(hit_rect) {
+                        let pill_rect =
+                            Rect::from_center_size(hit_rect.center(), vec2(pill_w, 36.0));
+                        let fill = if is_active {
+                            colors.chip_active_bg
+                        } else if resp.is_pointer_button_down_on() {
+                            colors.circle_pressed
+                        } else {
+                            colors.chip_bg
+                        };
+                        let border = if is_active {
+                            Stroke::new(1.3_f32, colors.chip_active_border)
+                        } else {
+                            Stroke::new(1.0_f32, colors.chip_border)
+                        };
+                        ui.painter().rect(
+                            pill_rect,
+                            CornerRadius::same(11),
+                            fill,
+                            border,
+                            StrokeKind::Inside,
+                        );
+
+                        let icon_rect = Rect::from_center_size(
+                            pos2(pill_rect.left() + 18.0, pill_rect.center().y),
+                            vec2(14.0, 14.0),
+                        );
+                        paint_platform_chip_icon(ui.painter(), icon_rect, platform_opt, fg);
+
+                        let text_pos = pos2(
+                            icon_rect.right() + 6.0,
+                            pill_rect.center().y - galley.size().y * 0.5,
+                        );
+                        ui.painter().galley(text_pos, galley.clone(), fg);
+                        if is_active {
+                            // Tebalkan tipis untuk penanda pilihan aktif non-warna
+                            ui.painter()
+                                .galley(pos2(text_pos.x + 0.35, text_pos.y), galley, fg);
+                        }
+                    }
+
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(match platform_opt {
+                            None => "Deteksi otomatis semua platform",
+                            Some(p) => p.display_name(),
+                        })
+                        .clicked()
+                    {
+                        *selected_platform = platform_opt;
+                    }
+                }
+            });
+        });
+}
+
+/// Bilah input bawah permanen (selalu terbuka tetap tanpa mengecil):
+/// baris 1 pemilih platform gulir horizontal (`Auto`, `TikTok`, `YouTube`, `Facebook`,
+/// `Instagram`, `Threads`, `X`, `Pinterest`),
+/// baris 2 kotak tautan berikon rantai + bersihkan saat terisi,
+/// baris 3 tombol cepat `Tempel`, 3 ikon utilitas (`Riwayat`, `Massal`, `Pengaturan`),
+/// dan tombol aksi utama `Unduh` aksen Cyan.
+#[allow(clippy::too_many_arguments)]
+fn show_persistent_composer(
     ui: &mut Ui,
     colors: &AndroidColors,
     visual: &mut AndroidVisualState,
+    url_text: &mut String,
+    is_inspecting: bool,
     history_open: bool,
+    live_detected: Option<&ParsedPlatformUrl>,
+    prefetch_state: PrefetchBadgeState,
+    playlist_preview_count: Option<usize>,
     toolbar_action: &mut ToolbarAction,
 ) {
+    let input_focused = visual
+        .url_input_id
+        .is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    let border_stroke = if input_focused {
+        Stroke::new(1.3_f32, colors.composer_border_focus)
+    } else {
+        Stroke::new(1.0_f32, colors.composer_border)
+    };
+
     Frame::NONE
         .fill(colors.composer_bg)
-        .stroke(Stroke::new(1.0_f32, colors.composer_border))
-        .corner_radius(CornerRadius::same(28))
+        .stroke(border_stroke)
+        .corner_radius(CornerRadius::same(22))
         .inner_margin(Margin {
-            left: 14,
-            right: 6,
-            top: 6,
-            bottom: 6,
+            left: 12,
+            right: 10,
+            top: 8,
+            bottom: 10,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_height(44.0);
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.y = 8.0;
 
-                // 4 tombol kanan: masing-masing 44 dp + 3 jarak 2 dp = 182 dp
-                let icons_block_w = 4.0 * 44.0 + 3.0 * 2.0 + 6.0;
-                let tap_w = (ui.available_width() - icons_block_w).max(96.0);
+            // Baris 1: Bilah chip pemilih platform (referensi pengguna)
+            show_platform_chip_strip(ui, colors, &mut visual.selected_platform, live_detected);
 
-                let (tap_rect, tap_resp) =
-                    ui.allocate_exact_size(vec2(tap_w, 44.0), Sense::click());
-                if ui.is_rect_visible(tap_rect) {
-                    let galley = ui.painter().layout_no_wrap(
-                        "Tempel tautan...".to_string(),
-                        FontId::proportional(16.0),
-                        colors.placeholder,
-                    );
-                    let clip_painter = ui.painter().with_clip_rect(tap_rect);
-                    clip_painter.galley(
-                        pos2(
-                            tap_rect.left() + 4.0,
-                            tap_rect.center().y - galley.size().y * 0.5,
-                        ),
-                        galley,
-                        colors.placeholder,
-                    );
-                }
-                if tap_resp
+            // Baris 2: Kotak input tautan berikon rantai (font 16 px) + tombol bersihkan `x` 44x44
+            let hint_str = platform_placeholder(visual.selected_platform);
+            Frame::NONE
+                .fill(colors.input_bg)
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if input_focused {
+                        colors.composer_border_focus
+                    } else {
+                        colors.card_divider
+                    },
+                ))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin {
+                    left: 10,
+                    right: 4,
+                    top: 1,
+                    bottom: 1,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (link_rect, _) =
+                            ui.allocate_exact_size(vec2(18.0, 44.0), Sense::hover());
+                        paint_link_icon(
+                            ui.painter(),
+                            Rect::from_center_size(link_rect.center(), vec2(16.0, 16.0)),
+                            colors.placeholder,
+                        );
+
+                        let clear_reserve = if url_text.is_empty() { 4.0 } else { 50.0 };
+                        let edit_w = (ui.available_width() - clear_reserve).max(110.0);
+                        let resp = ui.add(
+                            TextEdit::singleline(url_text)
+                                .id_salt("simpan_android_url_input")
+                                .font(FontId::proportional(16.0))
+                                .text_color(colors.text_primary)
+                                .hint_text(
+                                    RichText::new(hint_str).size(16.0).color(colors.placeholder),
+                                )
+                                .frame(false)
+                                .vertical_align(Align::Center)
+                                .min_size(vec2(edit_w, 44.0))
+                                .desired_width(edit_w),
+                        );
+                        visual.url_input_id = Some(resp.id);
+
+                        if resp.changed() && has_multiple_url_lines(url_text) {
+                            let captured = std::mem::take(url_text);
+                            *toolbar_action = ToolbarAction::OpenBatchWithText(captured);
+                        }
+
+                        if resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(Key::Enter))
+                            && !is_inspecting
+                        {
+                            *toolbar_action = ToolbarAction::InspectUrl;
+                        }
+
+                        if !url_text.is_empty()
+                            && android_circle_button(
+                                ui,
+                                colors,
+                                IconKind::Close,
+                                "Bersihkan tautan",
+                                false,
+                                true,
+                                false,
+                            )
+                            .clicked()
+                        {
+                            *toolbar_action = ToolbarAction::ClearUrl;
+                        }
+                    });
+                });
+
+            // Info platform terdeteksi langsung (jika tautan valid)
+            if let Some(parsed) = live_detected {
+                let status_suffix = match prefetch_state {
+                    PrefetchBadgeState::Ready => {
+                        if parsed.kind_hint == MediaKind::Playlist {
+                            match playlist_preview_count {
+                                Some(n) => format!("Playlist ({n} video) · Siap"),
+                                None => "Playlist · Siap".to_string(),
+                            }
+                        } else {
+                            "Siap instan".to_string()
+                        }
+                    }
+                    PrefetchBadgeState::Loading => "Menyiapkan...".to_string(),
+                    PrefetchBadgeState::Idle => {
+                        if parsed.kind_hint == MediaKind::Playlist {
+                            "Playlist".to_string()
+                        } else {
+                            "Video publik".to_string()
+                        }
+                    }
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {status_suffix}",
+                        parsed.platform.display_name()
+                    ))
+                    .size(12.5)
+                    .strong()
+                    .color(colors.accent_text),
+                );
+            }
+
+            // Baris 2: Tempel (kiri) + Riwayat, Unduh Massal, Pengaturan + Unduh Cyan (kanan)
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+
+                // Tombol Tempel 1-ketuk (tinggi 44 dp)
+                let paste_btn = egui::Button::new(
+                    RichText::new("Tempel")
+                        .size(14.0)
+                        .strong()
+                        .color(colors.text_primary),
+                )
+                .fill(colors.circle_bg)
+                .stroke(Stroke::new(1.0_f32, colors.composer_border))
+                .corner_radius(CornerRadius::same(18))
+                .min_size(vec2(74.0, 44.0));
+                if ui
+                    .add(paste_btn)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Tempel tautan dari clipboard")
                     .clicked()
                 {
-                    visual.composer_open = true;
-                    visual.focus_composer_requested = true;
+                    *toolbar_action = ToolbarAction::PasteClipboard;
                 }
 
-                // 4 tombol ikon bundar kanan (semua 100% fungsional, nol kontrol mati)
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 44.0),
                     Layout::right_to_left(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
+                        // Tombol primer Unduh (aksen Cyan saat siap)
+                        let enabled = !is_inspecting && !url_text.trim().is_empty();
+                        let label = if is_inspecting { "Cek..." } else { "Unduh" };
+                        let btn_w = if is_inspecting { 96.0 } else { 92.0 };
+                        let (rect, resp) = ui.allocate_exact_size(
+                            vec2(btn_w, 44.0),
+                            if enabled {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
+                        if ui.is_rect_visible(rect) {
+                            let fill = if !enabled {
+                                colors.circle_bg
+                            } else if resp.is_pointer_button_down_on() {
+                                colors.accent_active
+                            } else {
+                                colors.accent
+                            };
+                            let fg = if enabled {
+                                colors.accent_fg
+                            } else {
+                                colors.placeholder
+                            };
+                            ui.painter().rect_filled(rect, CornerRadius::same(18), fill);
+
+                            let text_galley = ui.painter().layout_no_wrap(
+                                label.to_string(),
+                                FontId::proportional(14.0),
+                                fg,
+                            );
+                            let content_w = 15.0 + 6.0 + text_galley.size().x;
+                            let start_x = rect.center().x - content_w * 0.5;
+                            let icon_rect = Rect::from_center_size(
+                                pos2(start_x + 7.5, rect.center().y),
+                                vec2(15.0, 15.0),
+                            );
+                            if is_inspecting {
+                                let angle = (ui.ctx().input(|i| i.time) * 5.0) as f32;
+                                paint_refresh_icon(ui.painter(), icon_rect, fg, angle);
+                                ui.ctx().request_repaint();
+                            } else {
+                                paint_icon(ui.painter(), icon_rect, IconKind::DownloadTray, fg);
+                            }
+                            ui.painter().text(
+                                pos2(start_x + 21.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(14.0),
+                                fg,
+                            );
+                        }
+                        if enabled
+                            && resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                        {
+                            *toolbar_action = ToolbarAction::InspectUrl;
+                        }
+
+                        ui.add_space(4.0);
+
+                        // 3 tombol ikon bundar: Pengaturan, Unduh Massal, Riwayat (44x44 dp)
                         if android_circle_button(
                             ui,
                             colors,
@@ -776,231 +1242,6 @@ fn show_collapsed_composer_pill(
                         .clicked()
                         {
                             *toolbar_action = ToolbarAction::ToggleHistory;
-                        }
-
-                        if android_circle_button(
-                            ui,
-                            colors,
-                            IconKind::DownloadTray,
-                            "Tempel tautan dari clipboard",
-                            false,
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            *toolbar_action = ToolbarAction::PasteClipboard;
-                        }
-                    },
-                );
-            });
-        });
-}
-
-/// Bilah input mengembang saat pengguna mengetik atau menempel tautan video.
-#[allow(clippy::too_many_arguments)]
-fn show_expanded_composer(
-    ui: &mut Ui,
-    colors: &AndroidColors,
-    visual: &mut AndroidVisualState,
-    url_text: &mut String,
-    is_inspecting: bool,
-    live_detected: Option<&ParsedPlatformUrl>,
-    prefetch_state: PrefetchBadgeState,
-    playlist_preview_count: Option<usize>,
-    toolbar_action: &mut ToolbarAction,
-) {
-    Frame::NONE
-        .fill(colors.composer_bg)
-        .stroke(Stroke::new(1.2_f32, colors.composer_border_focus))
-        .corner_radius(CornerRadius::same(22))
-        .inner_margin(Margin {
-            left: 14,
-            right: 10,
-            top: 10,
-            bottom: 10,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.0;
-
-            // Baris 1: Input tautan (font 16 px sesuai standar mobile) + tombol bersihkan/tutup 44x44
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let edit_w = (ui.available_width() - 50.0).max(120.0);
-                let resp = ui.add(
-                    TextEdit::singleline(url_text)
-                        .font(FontId::proportional(16.0))
-                        .text_color(colors.text_primary)
-                        .hint_text(
-                            RichText::new("Tempel tautan video di sini...")
-                                .size(16.0)
-                                .color(colors.placeholder),
-                        )
-                        .frame(false)
-                        .vertical_align(Align::Center)
-                        .min_size(vec2(edit_w, 44.0))
-                        .desired_width(edit_w),
-                );
-
-                if visual.focus_composer_requested {
-                    resp.request_focus();
-                    visual.focus_composer_requested = false;
-                }
-
-                if resp.changed() && has_multiple_url_lines(url_text) {
-                    let captured = std::mem::take(url_text);
-                    visual.composer_open = false;
-                    *toolbar_action = ToolbarAction::OpenBatchWithText(captured);
-                }
-
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !is_inspecting {
-                    *toolbar_action = ToolbarAction::InspectUrl;
-                }
-
-                let close_tip = if url_text.is_empty() {
-                    "Tutup kolom input"
-                } else {
-                    "Bersihkan tautan"
-                };
-                if android_circle_button(ui, colors, IconKind::Close, close_tip, false, true, false)
-                    .clicked()
-                {
-                    if url_text.is_empty() {
-                        visual.composer_open = false;
-                    } else {
-                        *toolbar_action = ToolbarAction::ClearUrl;
-                    }
-                }
-            });
-
-            // Info platform terdeteksi langsung (jika tautan valid)
-            if let Some(parsed) = live_detected {
-                let status_suffix = match prefetch_state {
-                    PrefetchBadgeState::Ready => {
-                        if parsed.kind_hint == MediaKind::Playlist {
-                            match playlist_preview_count {
-                                Some(n) => format!("Playlist ({n} video) · Siap"),
-                                None => "Playlist · Siap".to_string(),
-                            }
-                        } else {
-                            "Siap instan".to_string()
-                        }
-                    }
-                    PrefetchBadgeState::Loading => "Menyiapkan...".to_string(),
-                    PrefetchBadgeState::Idle => {
-                        if parsed.kind_hint == MediaKind::Playlist {
-                            "Playlist".to_string()
-                        } else {
-                            "Video publik".to_string()
-                        }
-                    }
-                };
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {status_suffix}",
-                        parsed.platform.display_name()
-                    ))
-                    .size(12.5)
-                    .strong()
-                    .color(colors.accent_text),
-                );
-            }
-
-            // Baris 2: Aksi cepat Tempel (kiri) + Tombol primer Unduh aksen Cyan (kanan)
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-
-                // Tombol Tempel 44 dp tinggi
-                let paste_btn = egui::Button::new(
-                    RichText::new("Tempel")
-                        .size(14.0)
-                        .strong()
-                        .color(colors.text_primary),
-                )
-                .fill(colors.circle_bg)
-                .stroke(Stroke::new(1.0_f32, colors.composer_border))
-                .corner_radius(CornerRadius::same(18))
-                .min_size(vec2(84.0, 44.0));
-                if ui
-                    .add(paste_btn)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    *toolbar_action = ToolbarAction::PasteClipboard;
-                }
-
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 44.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        let enabled = !is_inspecting && !url_text.trim().is_empty();
-                        let label = if is_inspecting {
-                            "Memeriksa..."
-                        } else {
-                            "Unduh"
-                        };
-                        let btn_w = if is_inspecting { 126.0 } else { 104.0 };
-                        let (rect, resp) = ui.allocate_exact_size(
-                            vec2(btn_w, 44.0),
-                            if enabled {
-                                Sense::click()
-                            } else {
-                                Sense::hover()
-                            },
-                        );
-                        if ui.is_rect_visible(rect) {
-                            let fill = if !enabled {
-                                colors.accent.gamma_multiply(0.45)
-                            } else if resp.is_pointer_button_down_on() {
-                                colors.accent_active
-                            } else {
-                                colors.accent
-                            };
-                            ui.painter().rect_filled(rect, CornerRadius::same(18), fill);
-
-                            let text_galley = ui.painter().layout_no_wrap(
-                                label.to_string(),
-                                FontId::proportional(14.0),
-                                colors.accent_fg,
-                            );
-                            let content_w = 16.0 + 7.0 + text_galley.size().x;
-                            let start_x = rect.center().x - content_w * 0.5;
-                            let icon_rect = Rect::from_center_size(
-                                pos2(start_x + 8.0, rect.center().y),
-                                vec2(16.0, 16.0),
-                            );
-                            if is_inspecting {
-                                let angle = (ui.ctx().input(|i| i.time) * 5.0) as f32;
-                                paint_refresh_icon(
-                                    ui.painter(),
-                                    icon_rect,
-                                    colors.accent_fg,
-                                    angle,
-                                );
-                                ui.ctx().request_repaint();
-                            } else {
-                                paint_icon(
-                                    ui.painter(),
-                                    icon_rect,
-                                    IconKind::DownloadTray,
-                                    colors.accent_fg,
-                                );
-                            }
-                            ui.painter().text(
-                                pos2(start_x + 23.0, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                label,
-                                FontId::proportional(14.0),
-                                colors.accent_fg,
-                            );
-                        }
-                        if enabled
-                            && resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            *toolbar_action = ToolbarAction::InspectUrl;
                         }
                     },
                 );
@@ -1113,15 +1354,17 @@ fn show_android_empty_orbit_stage(
 ) {
     let stage_rect = ui.available_rect_before_wrap();
 
-    // Ketuk area latar belakang kosong untuk menutup bilah composer yang sedang terbuka
-    if visual.composer_open {
-        let bg_resp = ui.interact(
-            stage_rect,
-            Id::new("simpan_android_empty_bg_tap"),
-            Sense::click(),
-        );
-        if bg_resp.clicked() {
-            visual.composer_open = false;
+    // Ketuk area latar belakang kosong untuk menurunkan keyboard lunak (composer tetap terbuka)
+    if let Some(input_id) = visual.url_input_id {
+        if ctx.memory(|m| m.has_focus(input_id)) {
+            let bg_resp = ui.interact(
+                stage_rect,
+                Id::new("simpan_android_empty_bg_tap"),
+                Sense::click(),
+            );
+            if bg_resp.clicked() {
+                ctx.memory_mut(|m| m.surrender_focus(input_id));
+            }
         }
     }
 
@@ -1182,7 +1425,8 @@ fn show_android_empty_orbit_stage(
     );
 }
 
-/// Stage daftar kartu unduhan Android dengan header ringkas & kartu proporsional tanpa melar.
+/// Stage daftar kartu unduhan Android dengan header ringkas, filter platform aktif,
+/// dan kartu proporsional tanpa melar.
 #[allow(clippy::too_many_arguments)]
 fn show_android_downloads_stage(
     ui: &mut Ui,
@@ -1190,6 +1434,7 @@ fn show_android_downloads_stage(
     palette: &SimpanPalette,
     tasks: &[DownloadTask],
     finished_count: usize,
+    selected_platform: &mut Option<Platform>,
     postprocessors: &HashMap<String, String>,
     thumbnails: &mut ThumbnailCache,
     proxy_url: Option<&str>,
@@ -1199,6 +1444,22 @@ fn show_android_downloads_stage(
     save_bar_action: &mut SaveBarAction,
 ) {
     ui.spacing_mut().item_spacing.y = 10.0;
+
+    let filtered_tasks: Vec<&DownloadTask> = tasks
+        .iter()
+        .rev()
+        .filter(|t| task_matches_platform_filter(t.request.platform, *selected_platform))
+        .collect();
+
+    let header_title = match *selected_platform {
+        None => format!("Unduhan ({})", tasks.len()),
+        Some(p) => format!(
+            "{} ({}/{})",
+            p.display_name(),
+            filtered_tasks.len(),
+            tasks.len()
+        ),
+    };
 
     // Header ringkas melayang: jumlah unduhan + pintasan folder Download/Simpan + Bersihkan
     Frame::NONE
@@ -1216,7 +1477,7 @@ fn show_android_downloads_stage(
             ui.set_height(44.0);
             ui.horizontal_centered(|ui| {
                 ui.label(
-                    RichText::new(format!("Unduhan ({})", tasks.len()))
+                    RichText::new(header_title)
                         .size(15.0)
                         .strong()
                         .color(colors.text_primary),
@@ -1266,11 +1527,50 @@ fn show_android_downloads_stage(
             });
         });
 
+    if filtered_tasks.is_empty() {
+        if let Some(p) = *selected_platform {
+            Frame::NONE
+                .fill(colors.card_bg)
+                .stroke(Stroke::new(1.0_f32, colors.card_border))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(16, 18))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        ui.label(
+                            RichText::new(format!("Belum ada unduhan {}", p.display_name()))
+                                .size(14.5)
+                                .strong()
+                                .color(colors.text_primary),
+                        );
+                        let reset_btn = egui::Button::new(
+                            RichText::new("Tampilkan semua (Auto)")
+                                .size(13.5)
+                                .strong()
+                                .color(colors.accent_fg),
+                        )
+                        .fill(colors.accent)
+                        .corner_radius(CornerRadius::same(12))
+                        .min_size(vec2(170.0, 44.0));
+                        if ui
+                            .add(reset_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *selected_platform = None;
+                        }
+                    });
+                });
+        }
+        return;
+    }
+
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            for task in tasks.iter().rev() {
+            for task in filtered_tasks {
                 let act = show_android_download_card(
                     ui,
                     colors,
@@ -1904,5 +2204,27 @@ mod tests {
             busy_visible > 1500,
             "orbit busy harus merender animasi komet 7 kelopak"
         );
+    }
+
+    #[test]
+    fn platform_chips_update_placeholder_and_filter_downloads() {
+        assert_eq!(platform_placeholder(None), "Tempel tautan video di sini...");
+        assert_eq!(
+            platform_placeholder(Some(Platform::TikTok)),
+            "Tempel tautan TikTok di sini..."
+        );
+        assert_eq!(
+            platform_placeholder(Some(Platform::YouTube)),
+            "Tempel tautan YouTube di sini..."
+        );
+        assert!(task_matches_platform_filter(Platform::YouTube, None));
+        assert!(task_matches_platform_filter(
+            Platform::YouTube,
+            Some(Platform::YouTube)
+        ));
+        assert!(!task_matches_platform_filter(
+            Platform::YouTube,
+            Some(Platform::TikTok)
+        ));
     }
 }
