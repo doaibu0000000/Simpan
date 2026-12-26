@@ -910,6 +910,9 @@ mod tests {
 
         assert_eq!(r.framebuffer[5 * 16 + 5], pack_rgba(0x00, 0xC1, 0xCD, 0xFF));
         assert_eq!(r.framebuffer[0], pack_rgba(0x1C, 0x1C, 0x1C, 0xFF));
+        r.free_texture(TextureId::Managed(0));
+        r.release_framebuffer();
+        assert!(r.framebuffer.is_empty());
     }
 
     #[test]
