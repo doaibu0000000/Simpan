@@ -64,6 +64,7 @@ pub fn show_save_bar(ui: &mut Ui, palette: &SimpanPalette, download_dir: &str) -
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    #[cfg(not(target_os = "android"))]
                     if icon_button(
                         ui,
                         palette,

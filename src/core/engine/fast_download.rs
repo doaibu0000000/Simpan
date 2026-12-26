@@ -477,14 +477,24 @@ pub async fn run_fast_download(
         return Err(FastDownloadError::Cancelled);
     }
 
-    let out_dir_path = Path::new(output_dir.trim());
-    if output_dir.trim().is_empty() || !out_dir_path.is_dir() {
-        return Err(FastDownloadError::FallbackToYtDlp(
-            "Folder tujuan belum siap.".to_string(),
-        ));
-    }
+    #[cfg(target_os = "android")]
+    let work_dir_buf = crate::core::android_bridge::android_staging_dir();
+    #[cfg(not(target_os = "android"))]
+    let work_dir_buf = {
+        let p = PathBuf::from(output_dir.trim());
+        if output_dir.trim().is_empty() || !p.is_dir() {
+            return Err(FastDownloadError::FallbackToYtDlp(
+                "Folder tujuan belum siap.".to_string(),
+            ));
+        }
+        p
+    };
+    let out_dir_path = work_dir_buf.as_path();
 
-    // Validasi kebutuhan FFmpeg sebelum mulai mengunduh
+    // Validasi kebutuhan FFmpeg sebelum mulai mengunduh (di Android memakai `libmediandk.so` bawaan OS)
+    #[cfg(target_os = "android")]
+    let _ = ffmpeg_location;
+    #[cfg(not(target_os = "android"))]
     let ffmpeg_exe = match &plan.mode {
         FastDownloadMode::SingleStream { .. } => None,
         FastDownloadMode::DualStreamRemux { .. } | FastDownloadMode::AudioTranscode { .. } => {
@@ -617,7 +627,7 @@ pub async fn run_fast_download(
     let (video_worker_cap, audio_worker_cap) = adaptive_worker_caps(active_count);
     let proxy_owned = proxy_url.map(ToString::to_string);
 
-    let download_result: Result<PathBuf, FastDownloadError> = match &plan.mode {
+    let download_result: Result<(String, u64), FastDownloadError> = match &plan.mode {
         FastDownloadMode::SingleStream { stream, .. } => {
             let part_path = out_dir_path.join(format!(".simpan-{safe_task_tag}.part"));
             let mut guard = TempFileGuard::new(vec![part_path.clone()]);
@@ -646,20 +656,17 @@ pub async fn run_fast_download(
                     if cancel_flag.load(Ordering::Relaxed) {
                         Err(FastDownloadError::Cancelled)
                     } else {
-                        // Pindahkan secara atomik dengan penomoran unik `(1)`, `(2)` di bawah kunci global
-                        let final_path = finalize_unique_temp_file(
+                        let file_size = fs::metadata(&part_path)
+                            .map(|m| m.len())
+                            .unwrap_or_else(|_| downloaded_bytes.load(Ordering::Relaxed));
+                        let final_target = finalize_downloaded_artifact(
                             &part_path,
                             out_dir_path,
                             &clean_stem,
                             output_ext,
-                        )
-                        .map_err(|err| {
-                            FastDownloadError::FallbackToYtDlp(format!(
-                                "Gagal memindahkan hasil unduhan: {err}"
-                            ))
-                        })?;
+                        )?;
                         guard.disarm();
-                        Ok(final_path)
+                        Ok((final_target, file_size))
                     }
                 }
                 Err(e) => Err(e),
@@ -733,39 +740,71 @@ pub async fn run_fast_download(
                             speed_bytes_per_sec: None,
                             eta_seconds: Some(0),
                         });
-                        sink.on_status(DownloadStatusEvent {
-                            task_id: task_id.to_string(),
-                            status: DownloadStatus::Muxing,
-                            output_path: None,
-                            error_message: None,
-                            postprocessor: Some("FFmpeg Fast Remux".to_string()),
-                        });
+                        #[cfg(target_os = "android")]
+                        {
+                            sink.on_status(DownloadStatusEvent {
+                                task_id: task_id.to_string(),
+                                status: DownloadStatus::Muxing,
+                                output_path: None,
+                                error_message: None,
+                                postprocessor: Some("Android MediaMuxer".to_string()),
+                            });
+                            let vp = video_part.clone();
+                            let ap = audio_part.clone();
+                            let op = remux_tmp.clone();
+                            let cf = Arc::clone(&cancel_flag);
+                            let mux_res = tokio::task::spawn_blocking(move || {
+                                crate::core::engine::android_muxer::remux_mp4_native(
+                                    &vp, &ap, &op, &cf,
+                                )
+                            })
+                            .await
+                            .map_err(|e| {
+                                FastDownloadError::FallbackToYtDlp(format!(
+                                    "Worker MediaMuxer gagal: {e}"
+                                ))
+                            })?;
+                            if let Err(msg) = mux_res {
+                                if cancel_flag.load(Ordering::Relaxed) {
+                                    return Err(FastDownloadError::Cancelled);
+                                }
+                                return Err(FastDownloadError::FallbackToYtDlp(msg));
+                            }
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        {
+                            sink.on_status(DownloadStatusEvent {
+                                task_id: task_id.to_string(),
+                                status: DownloadStatus::Muxing,
+                                output_path: None,
+                                error_message: None,
+                                postprocessor: Some("FFmpeg Fast Remux".to_string()),
+                            });
 
-                        let ff = ffmpeg_exe.as_ref().unwrap();
-                        run_ffmpeg_remux(
-                            ff,
-                            &video_part,
-                            &audio_part,
-                            &remux_tmp,
-                            cancel_token.clone(),
-                        )
-                        .await?;
+                            let ff = ffmpeg_exe.as_ref().unwrap();
+                            run_ffmpeg_remux(
+                                ff,
+                                &video_part,
+                                &audio_part,
+                                &remux_tmp,
+                                cancel_token.clone(),
+                            )
+                            .await?;
+                        }
 
                         let _ = fs::remove_file(&video_part);
                         let _ = fs::remove_file(&audio_part);
-                        let final_path = finalize_unique_temp_file(
+                        let file_size = fs::metadata(&remux_tmp)
+                            .map(|m| m.len())
+                            .unwrap_or_else(|_| downloaded_bytes.load(Ordering::Relaxed));
+                        let final_target = finalize_downloaded_artifact(
                             &remux_tmp,
                             out_dir_path,
                             &clean_stem,
                             output_ext,
-                        )
-                        .map_err(|err| {
-                            FastDownloadError::FallbackToYtDlp(format!(
-                                "Gagal menyimpan hasil remux: {err}"
-                            ))
-                        })?;
+                        )?;
                         guard.disarm();
-                        Ok(final_path)
+                        Ok((final_target, file_size))
                     }
                 }
                 Err(e) => Err(e),
@@ -819,41 +858,62 @@ pub async fn run_fast_download(
                             speed_bytes_per_sec: None,
                             eta_seconds: Some(0),
                         });
-                        sink.on_status(DownloadStatusEvent {
-                            task_id: task_id.to_string(),
-                            status: DownloadStatus::Muxing,
-                            output_path: None,
-                            error_message: None,
-                            postprocessor: Some("FFmpeg Audio".to_string()),
-                        });
+                        #[cfg(target_os = "android")]
+                        {
+                            let _ = (output_ext, quality_arg, title, artist, &audio_out_tmp);
+                            let native_ext = if audio.extension.trim().is_empty() {
+                                "m4a"
+                            } else {
+                                audio.extension.as_str()
+                            };
+                            let file_size = fs::metadata(&audio_part)
+                                .map(|m| m.len())
+                                .unwrap_or_else(|_| downloaded_bytes.load(Ordering::Relaxed));
+                            let final_target = finalize_downloaded_artifact(
+                                &audio_part,
+                                out_dir_path,
+                                &clean_stem,
+                                native_ext,
+                            )?;
+                            guard.disarm();
+                            Ok((final_target, file_size))
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        {
+                            sink.on_status(DownloadStatusEvent {
+                                task_id: task_id.to_string(),
+                                status: DownloadStatus::Muxing,
+                                output_path: None,
+                                error_message: None,
+                                postprocessor: Some("FFmpeg Audio".to_string()),
+                            });
 
-                        let ff = ffmpeg_exe.as_ref().unwrap();
-                        run_ffmpeg_audio_transcode(
-                            ff,
-                            &audio_part,
-                            &audio_out_tmp,
-                            output_ext,
-                            quality_arg,
-                            title.as_deref(),
-                            artist.as_deref(),
-                            cancel_token.clone(),
-                        )
-                        .await?;
+                            let ff = ffmpeg_exe.as_ref().unwrap();
+                            run_ffmpeg_audio_transcode(
+                                ff,
+                                &audio_part,
+                                &audio_out_tmp,
+                                output_ext,
+                                quality_arg,
+                                title.as_deref(),
+                                artist.as_deref(),
+                                cancel_token.clone(),
+                            )
+                            .await?;
 
-                        let _ = fs::remove_file(&audio_part);
-                        let final_path = finalize_unique_temp_file(
-                            &audio_out_tmp,
-                            out_dir_path,
-                            &clean_stem,
-                            output_ext,
-                        )
-                        .map_err(|err| {
-                            FastDownloadError::FallbackToYtDlp(format!(
-                                "Gagal menyimpan hasil audio: {err}"
-                            ))
-                        })?;
-                        guard.disarm();
-                        Ok(final_path)
+                            let _ = fs::remove_file(&audio_part);
+                            let file_size = fs::metadata(&audio_out_tmp)
+                                .map(|m| m.len())
+                                .unwrap_or_else(|_| downloaded_bytes.load(Ordering::Relaxed));
+                            let final_target = finalize_downloaded_artifact(
+                                &audio_out_tmp,
+                                out_dir_path,
+                                &clean_stem,
+                                output_ext,
+                            )?;
+                            guard.disarm();
+                            Ok((final_target, file_size))
+                        }
                     }
                 }
                 Err(e) => Err(e),
@@ -866,10 +926,7 @@ pub async fn run_fast_download(
     }
 
     match download_result {
-        Ok(out_path) => {
-            let final_size = fs::metadata(&out_path)
-                .map(|m| m.len())
-                .unwrap_or_else(|_| downloaded_bytes.load(Ordering::Relaxed));
+        Ok((out_str, final_size)) => {
             sink.on_progress(DownloadProgress {
                 task_id: task_id.to_string(),
                 percent: 100.0,
@@ -878,7 +935,6 @@ pub async fn run_fast_download(
                 speed_bytes_per_sec: None,
                 eta_seconds: Some(0),
             });
-            let out_str = out_path.to_string_lossy().into_owned();
             sink.on_status(DownloadStatusEvent {
                 task_id: task_id.to_string(),
                 status: DownloadStatus::Completed,
@@ -894,6 +950,30 @@ pub async fn run_fast_download(
             })
         }
         Err(e) => Err(e),
+    }
+}
+
+fn finalize_downloaded_artifact(
+    temp_path: &Path,
+    out_dir_path: &Path,
+    clean_stem: &str,
+    ext: &str,
+) -> Result<String, FastDownloadError> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = out_dir_path;
+        crate::core::android_bridge::android_publish_to_downloads(temp_path, clean_stem, ext)
+            .map_err(FastDownloadError::FallbackToYtDlp)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        finalize_unique_temp_file(temp_path, out_dir_path, clean_stem, ext)
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|err| {
+                FastDownloadError::FallbackToYtDlp(format!(
+                    "Gagal memindahkan hasil unduhan: {err}"
+                ))
+            })
     }
 }
 

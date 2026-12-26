@@ -468,7 +468,7 @@ pub fn show_download_options_modal(
         .backdrop_color(palette.backdrop)
         .frame(frame)
         .show(ctx, |ui| {
-            let max_w = (ctx.content_rect().width() - 40.0).clamp(480.0, 620.0);
+            let max_w = (ctx.content_rect().width() - 24.0).clamp(300.0, 620.0);
             ui.set_width(max_w);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
@@ -550,12 +550,16 @@ fn show_clean_media_header(
     action: &mut DownloadOptionsAction,
 ) {
     ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
+        let compact_modal = ui.available_width() < 420.0;
+        ui.spacing_mut().item_spacing.x = if compact_modal { 10.0 } else { 14.0 };
 
-        // Thumbnail 16:9 proporsional di sisi kiri (center-crop UniformToFill + sudut bulat 6 px, tajam HD)
-        const THUMB_W: f32 = 166.0;
-        const THUMB_H: f32 = 96.0;
-        let (thumb_rect, _) = ui.allocate_exact_size(vec2(THUMB_W, THUMB_H), Sense::hover());
+        // Thumbnail 16:9 proporsional di sisi kiri (responsif pada ponsel, tetap 166×96 di desktop)
+        let (thumb_w, thumb_h) = if compact_modal {
+            (108.0_f32, 62.0_f32)
+        } else {
+            (166.0_f32, 96.0_f32)
+        };
+        let (thumb_rect, _) = ui.allocate_exact_size(vec2(thumb_w, thumb_h), Sense::hover());
         ui.painter()
             .rect_filled(thumb_rect, CornerRadius::same(6), palette.surface_subtle);
 
@@ -573,7 +577,7 @@ fn show_clean_media_header(
         if let Some(handle) =
             thumb_url.and_then(|url| thumbnails.get_or_request(url, proxy_url, runtime, ui.ctx()))
         {
-            let uv = cover_uv_rect(handle.size(), THUMB_W, THUMB_H);
+            let uv = cover_uv_rect(handle.size(), thumb_w, thumb_h);
             ui.painter().add(egui::Shape::Rect(
                 RectShape::filled(thumb_rect, CornerRadius::same(6), egui::Color32::WHITE)
                     .with_texture(handle.id(), uv),

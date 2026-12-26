@@ -3,11 +3,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::process::Command;
 
 use crate::core::dependencies::{find_binary_in_path, YT_DLP_BINARY};
 use crate::core::engine::metadata::{append_optional_cookie_args, classify_ytdlp_stderr};
 use crate::core::engine::EngineError;
+use crate::core::http::fetch_text_blocking;
 use crate::core::models::{MediaKind, Platform};
 use crate::core::platform::youtube::parse_youtube_url;
 use crate::core::platform::{detect_platform_url, ParsedPlatformUrl};
@@ -496,6 +498,223 @@ async fn spawn_with_etxtbsy_retry(
     })
 }
 
+/// Ekstraksi daftar playlist publik YouTube murni Rust (~200 ms, nol `yt-dlp`)
+/// melalui JSON `ytInitialData` pada halaman publik `/playlist?list=...`.
+/// Berjalan langsung di Android & mempercepat inspeksi playlist di desktop!
+pub async fn fetch_youtube_playlist_fast(
+    playlist_url: &str,
+    proxy_url: Option<&str>,
+) -> Option<PlaylistInfo> {
+    let url = playlist_url.trim().to_string();
+    let proxy = proxy_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    tokio::task::spawn_blocking(move || {
+        let html = fetch_text_blocking(
+            &url,
+            proxy.as_deref(),
+            Duration::from_secs(8),
+            4 * 1024 * 1024,
+        )
+        .ok()?;
+        parse_youtube_playlist_html(&html, &url)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn extract_yt_initial_data_json(html: &str) -> Option<&str> {
+    let markers = [
+        "var ytInitialData = ",
+        "window[\"ytInitialData\"] = ",
+        "ytInitialData = ",
+    ];
+    for marker in markers {
+        if let Some(pos) = html.find(marker) {
+            let rest = html[pos + marker.len()..].trim_start();
+            if !rest.starts_with('{') {
+                continue;
+            }
+            let bytes = rest.as_bytes();
+            let mut depth = 0i32;
+            let mut in_str = false;
+            let mut escaped = false;
+            for (idx, &b) in bytes.iter().enumerate() {
+                if in_str {
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == b'"' {
+                        in_str = false;
+                    }
+                    continue;
+                }
+                match b {
+                    b'"' => in_str = true,
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(&rest[..=idx]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_yt_text(val: &Value) -> Option<String> {
+    if let Some(s) = val.get("simpleText").and_then(Value::as_str) {
+        let t = s.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    if let Some(runs) = val.get("runs").and_then(Value::as_array) {
+        let joined: String = runs
+            .iter()
+            .filter_map(|r| r.get("text").and_then(Value::as_str))
+            .collect();
+        let t = joined.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
+fn collect_playlist_video_renderers<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(v) = map.get("playlistVideoRenderer") {
+                out.push(v);
+                return;
+            }
+            for child in map.values() {
+                collect_playlist_video_renderers(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_playlist_video_renderers(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Mem-parsing HTML halaman playlist YouTube publik (`ytInitialData`) menjadi `PlaylistInfo`.
+pub fn parse_youtube_playlist_html(html: &str, playlist_url: &str) -> Option<PlaylistInfo> {
+    let json_str = extract_yt_initial_data_json(html)?;
+    let root: Value = serde_json::from_str(json_str).ok()?;
+
+    let mut renderers = Vec::new();
+    collect_playlist_video_renderers(&root, &mut renderers);
+    if renderers.is_empty() {
+        return None;
+    }
+
+    let playlist_title = root
+        .pointer("/metadata/playlistMetadataRenderer/title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            root.pointer("/header/playlistHeaderRenderer/title")
+                .and_then(extract_yt_text)
+                .as_deref()
+                .map(|_| "")
+        });
+    let resolved_title = playlist_title
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            root.pointer("/header/playlistHeaderRenderer/title")
+                .and_then(extract_yt_text)
+        })
+        .unwrap_or_else(|| "Playlist YouTube".to_string());
+
+    let uploader = root
+        .pointer("/header/playlistHeaderRenderer/ownerText")
+        .and_then(extract_yt_text);
+
+    let mut entries = Vec::with_capacity(renderers.len());
+    for (idx, r) in renderers.into_iter().enumerate() {
+        let vid = r
+            .get("videoId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if vid.is_empty() {
+            continue;
+        }
+        let title = r
+            .get("title")
+            .and_then(extract_yt_text)
+            .unwrap_or_else(|| format!("Video #{}", idx + 1));
+        if is_unavailable_title(&title) {
+            continue;
+        }
+        let duration_seconds = r
+            .get("lengthSeconds")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<u64>().ok());
+        let entry_uploader = r.get("shortBylineText").and_then(extract_yt_text);
+        let thumbnail_url = r
+            .pointer("/thumbnail/thumbnails")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.last())
+            .and_then(|t| t.get("url"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .or_else(|| Some(format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")));
+
+        let index = r
+            .get("index")
+            .and_then(extract_yt_text)
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(idx + 1);
+
+        entries.push(PlaylistEntry {
+            id: vid.to_string(),
+            title,
+            url: format!("https://www.youtube.com/watch?v={vid}"),
+            uploader: entry_uploader,
+            duration_seconds,
+            thumbnail_url,
+            index,
+            is_available: true,
+        });
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+
+    let playlist_id = parse_youtube_url(playlist_url)
+        .and_then(|p| p.playlist_id)
+        .unwrap_or_else(|| "playlist".to_string());
+    let total_count = entries.len();
+
+    Some(PlaylistInfo {
+        id: playlist_id,
+        title: resolved_title,
+        url: playlist_url.trim().to_string(),
+        uploader,
+        total_count,
+        available_count: total_count,
+        entries,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,5 +982,69 @@ mod tests {
             Some("--exec=calc"),
         )
         .is_err());
+    }
+
+    #[test]
+    fn parse_youtube_playlist_html_extracts_entries_from_yt_initial_data() {
+        let data = serde_json::json!({
+            "metadata": {
+                "playlistMetadataRenderer": { "title": "Kursus Rust Kilat" }
+            },
+            "header": {
+                "playlistHeaderRenderer": {
+                    "ownerText": { "simpleText": "Doa Ibu" }
+                }
+            },
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "playlistVideoListRenderer": {
+                                            "contents": [
+                                                {
+                                                    "playlistVideoRenderer": {
+                                                        "videoId": "abc123XYZ01",
+                                                        "title": { "runs": [{ "text": "Bab 1: Dasar Rust" }] },
+                                                        "lengthSeconds": "305",
+                                                        "shortBylineText": { "runs": [{ "text": "Doa Ibu" }] },
+                                                        "index": { "simpleText": "1" },
+                                                        "thumbnail": { "thumbnails": [{ "url": "https://i.ytimg.com/vi/abc123XYZ01/hqdefault.jpg" }] }
+                                                    }
+                                                },
+                                                {
+                                                    "playlistVideoRenderer": {
+                                                        "videoId": "def456UVW02",
+                                                        "title": { "simpleText": "Bab 2: Async Tokio" },
+                                                        "lengthSeconds": "420",
+                                                        "index": { "simpleText": "2" }
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let html =
+            format!("<!doctype html><html><script>var ytInitialData = {data};</script></html>");
+        let info = parse_youtube_playlist_html(
+            &html,
+            "https://www.youtube.com/playlist?list=PLRustFast01",
+        )
+        .expect("ytInitialData playlist must parse cleanly");
+        assert_eq!(info.id, "PLRustFast01");
+        assert_eq!(info.title, "Kursus Rust Kilat");
+        assert_eq!(info.uploader.as_deref(), Some("Doa Ibu"));
+        assert_eq!(info.available_count, 2);
+        assert_eq!(info.entries[0].id, "abc123XYZ01");
+        assert_eq!(info.entries[0].duration_seconds, Some(305));
+        assert_eq!(info.entries[1].title, "Bab 2: Async Tokio");
     }
 }

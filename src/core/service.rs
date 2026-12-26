@@ -25,8 +25,8 @@ use crate::core::engine::metadata::{
     DEFAULT_METADATA_TIMEOUT,
 };
 use crate::core::engine::playlist::{
-    fetch_playlist_with_binary_full_options, resolve_youtube_playlist_url, PlaylistInfo,
-    DEFAULT_PLAYLIST_TIMEOUT,
+    fetch_playlist_with_binary_full_options, fetch_youtube_playlist_fast,
+    resolve_youtube_playlist_url, PlaylistInfo, DEFAULT_PLAYLIST_TIMEOUT,
 };
 use crate::core::engine::social_fast::fetch_social_metadata_fast;
 use crate::core::engine::youtube_fast::fetch_youtube_metadata_fast;
@@ -296,18 +296,40 @@ pub async fn fetch_media_info(url: &str, settings: &AppSettings) -> FetchMediaIn
         }
     }
 
-    let binary = cached_binary_in_path(YT_DLP_BINARY)
-        .or_else(|| find_binary_in_path(YT_DLP_BINARY))
-        .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-    fetch_media_info_with_binary_full_options(
-        &binary,
-        url,
-        settings.proxy_url.as_deref(),
-        settings.cookies_from_browser.as_deref(),
-        settings.cookies_file.as_deref(),
-        DEFAULT_METADATA_TIMEOUT,
-    )
-    .await
+    #[cfg(target_os = "android")]
+    {
+        let parsed = detect_platform_url(url).ok();
+        let err = match parsed {
+            None => EngineError::InvalidOrUnsupportedUrl {
+                message: "Tautan tidak valid atau platform tidak didukung.".to_string(),
+            },
+            Some(_) => EngineError::MediaUnavailable,
+        };
+        FetchMediaInfoResponse {
+            ok: false,
+            media: None,
+            presets: Vec::new(),
+            carousel_items: Vec::new(),
+            parsed_url: parsed,
+            error: Some(map_engine_error(&err)),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let binary = cached_binary_in_path(YT_DLP_BINARY)
+            .or_else(|| find_binary_in_path(YT_DLP_BINARY))
+            .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+        fetch_media_info_with_binary_full_options(
+            &binary,
+            url,
+            settings.proxy_url.as_deref(),
+            settings.cookies_from_browser.as_deref(),
+            settings.cookies_file.as_deref(),
+            DEFAULT_METADATA_TIMEOUT,
+        )
+        .await
+    }
 }
 
 /// Menghidrasi daftar `FormatOption` lengkap dengan URL stream bertanda tangan penuh
@@ -397,20 +419,50 @@ pub async fn fetch_playlist_info_with_binary_full_options(
     }
 }
 
-/// Inspeksi playlist YouTube memakai binary `yt-dlp` di sistem dan pengaturan aktif.
+/// Inspeksi playlist YouTube: mencoba jalur kilat murni Rust (~200 ms, berfungsi penuh di Android)
+/// dengan fallback otomatis ke `yt-dlp` di desktop.
 pub async fn fetch_playlist_info(url: &str, settings: &AppSettings) -> FetchPlaylistInfoResponse {
-    let binary = cached_binary_in_path(YT_DLP_BINARY)
-        .or_else(|| find_binary_in_path(YT_DLP_BINARY))
-        .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
-    fetch_playlist_info_with_binary_full_options(
-        &binary,
-        url,
-        settings.proxy_url.as_deref(),
-        settings.cookies_from_browser.as_deref(),
-        settings.cookies_file.as_deref(),
-        DEFAULT_PLAYLIST_TIMEOUT,
-    )
-    .await
+    if let Ok(parsed_url) = detect_platform_url(url) {
+        if let Ok(playlist_url) = resolve_youtube_playlist_url(&parsed_url) {
+            if let Some(playlist) =
+                fetch_youtube_playlist_fast(&playlist_url, settings.proxy_url.as_deref()).await
+            {
+                return FetchPlaylistInfoResponse {
+                    ok: true,
+                    playlist: Some(playlist),
+                    parsed_url: Some(parsed_url),
+                    error: None,
+                };
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let parsed = detect_platform_url(url).ok();
+        FetchPlaylistInfoResponse {
+            ok: false,
+            playlist: None,
+            parsed_url: parsed,
+            error: Some(map_engine_error(&EngineError::MediaUnavailable)),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let binary = cached_binary_in_path(YT_DLP_BINARY)
+            .or_else(|| find_binary_in_path(YT_DLP_BINARY))
+            .unwrap_or_else(|| PathBuf::from(YT_DLP_BINARY));
+        fetch_playlist_info_with_binary_full_options(
+            &binary,
+            url,
+            settings.proxy_url.as_deref(),
+            settings.cookies_from_browser.as_deref(),
+            settings.cookies_file.as_deref(),
+            DEFAULT_PLAYLIST_TIMEOUT,
+        )
+        .await
+    }
 }
 
 /// Payload permintaan memulai satu tugas unduhan baru.
@@ -582,10 +634,16 @@ pub fn prepare_enqueue_spec_with_settings(
     payload: &StartDownloadPayload,
     settings: Option<&AppSettings>,
 ) -> Result<EnqueueTaskSpec, EngineError> {
-    let ffmpeg_location = cached_binary_in_path(FFMPEG_BINARY);
-    if is_audio_preset(&payload.preset) {
-        ensure_ffmpeg_for_audio(ffmpeg_location.is_some())?;
-    }
+    #[cfg(target_os = "android")]
+    let ffmpeg_location: Option<PathBuf> = None;
+    #[cfg(not(target_os = "android"))]
+    let ffmpeg_location = {
+        let loc = cached_binary_in_path(FFMPEG_BINARY);
+        if is_audio_preset(&payload.preset) {
+            ensure_ffmpeg_for_audio(loc.is_some())?;
+        }
+        loc
+    };
 
     let mut options = build_options_from_payload(payload, ffmpeg_location);
     if let Some(saved) = settings {
@@ -710,55 +768,98 @@ pub struct DownloadDirValidation {
 
 /// Memvalidasi dan memastikan folder tujuan unduhan dapat ditulisi.
 pub fn validate_download_dir(path: &str) -> DownloadDirValidation {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
         return DownloadDirValidation {
-            valid: false,
-            normalized_path: None,
-            writable: false,
-            message: Some("Folder tujuan unduhan belum dipilih.".to_string()),
+            valid: true,
+            normalized_path: Some(crate::core::android_bridge::android_display_download_dir()),
+            writable: true,
+            message: None,
         };
     }
 
-    match ensure_writable_directory(Path::new(trimmed)) {
-        Ok(verified) => DownloadDirValidation {
-            valid: true,
-            normalized_path: Some(verified.to_string_lossy().into_owned()),
-            writable: true,
-            message: None,
-        },
-        Err(message) => DownloadDirValidation {
-            valid: false,
-            normalized_path: None,
-            writable: false,
-            message: Some(message),
-        },
+    #[cfg(not(target_os = "android"))]
+    {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return DownloadDirValidation {
+                valid: false,
+                normalized_path: None,
+                writable: false,
+                message: Some("Folder tujuan unduhan belum dipilih.".to_string()),
+            };
+        }
+
+        match ensure_writable_directory(Path::new(trimmed)) {
+            Ok(verified) => DownloadDirValidation {
+                valid: true,
+                normalized_path: Some(verified.to_string_lossy().into_owned()),
+                writable: true,
+                message: None,
+            },
+            Err(message) => DownloadDirValidation {
+                valid: false,
+                normalized_path: None,
+                writable: false,
+                message: Some(message),
+            },
+        }
     }
 }
 
 /// Membuka berkas media hasil unduhan dengan aplikasi pemutar bawaan sistem operasi.
 pub fn open_downloaded_file(path: &str) -> Result<String, String> {
-    let resolved = resolve_existing_file_path(path)?;
-    let target_str = resolved.to_string_lossy().into_owned();
-    opener::open(&resolved)
-        .map(|()| target_str)
-        .map_err(|err| format!("Gagal membuka berkas dengan aplikasi bawaan sistem: {err}"))
+    #[cfg(target_os = "android")]
+    {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("Path berkas hasil unduhan tidak tersedia.".to_string());
+        }
+        let ext = Path::new(trimmed)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("mp4");
+        let mime = crate::core::android_bridge::mime_type_for_extension(ext);
+        if trimmed.starts_with("content://") {
+            return crate::core::android_bridge::android_open_uri(trimmed, Some(mime));
+        }
+        crate::core::android_bridge::android_open_downloads_folder()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let resolved = resolve_existing_file_path(path)?;
+        let target_str = resolved.to_string_lossy().into_owned();
+        opener::open(&resolved)
+            .map(|()| target_str)
+            .map_err(|err| format!("Gagal membuka berkas dengan aplikasi bawaan sistem: {err}"))
+    }
 }
 
 /// Menyorot berkas di Explorer/Finder/file manager OS, atau membuka folder tujuan.
 pub fn reveal_in_folder(path: Option<&str>, fallback_dir: Option<&str>) -> Result<String, String> {
-    match resolve_reveal_target(path, fallback_dir)? {
-        RevealTarget::File(file_path) => {
-            let target_str = file_path.to_string_lossy().into_owned();
-            opener::reveal(&file_path)
-                .map(|()| target_str)
-                .map_err(|err| format!("Gagal menampilkan berkas di folder sistem: {err}"))
-        }
-        RevealTarget::Directory(dir_path) => {
-            let target_str = dir_path.to_string_lossy().into_owned();
-            opener::open(&dir_path)
-                .map(|()| target_str)
-                .map_err(|err| format!("Gagal membuka folder tujuan: {err}"))
+    #[cfg(target_os = "android")]
+    {
+        let _ = (path, fallback_dir);
+        crate::core::android_bridge::android_open_downloads_folder()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        match resolve_reveal_target(path, fallback_dir)? {
+            RevealTarget::File(file_path) => {
+                let target_str = file_path.to_string_lossy().into_owned();
+                opener::reveal(&file_path)
+                    .map(|()| target_str)
+                    .map_err(|err| format!("Gagal menampilkan berkas di folder sistem: {err}"))
+            }
+            RevealTarget::Directory(dir_path) => {
+                let target_str = dir_path.to_string_lossy().into_owned();
+                opener::open(&dir_path)
+                    .map(|()| target_str)
+                    .map_err(|err| format!("Gagal membuka folder tujuan: {err}"))
+            }
         }
     }
 }

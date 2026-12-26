@@ -26,7 +26,14 @@ pub fn resolve_default_download_dir(preferred: Option<PathBuf>) -> PathBuf {
 
 /// Mengembalikan folder unduhan bawaan milik sistem operasi menggunakan `dirs::download_dir()`.
 pub fn default_os_download_dir() -> PathBuf {
-    resolve_default_download_dir(dirs::download_dir())
+    #[cfg(target_os = "android")]
+    {
+        PathBuf::from(crate::core::android_bridge::android_display_download_dir())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        resolve_default_download_dir(dirs::download_dir())
+    }
 }
 
 /// Menghitung direktori unduhan default tanpa parameter tambahan.

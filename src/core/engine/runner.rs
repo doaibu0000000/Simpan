@@ -282,107 +282,154 @@ pub async fn run_download_with_binary_cancellable(
             Err(FastDownloadError::Cancelled) => {
                 return Ok(cancelled_outcome(task_id, sink));
             }
-            Err(FastDownloadError::FallbackToYtDlp(_)) => {
+            Err(FastDownloadError::FallbackToYtDlp(reason)) => {
                 if cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
                     return Ok(cancelled_outcome(task_id, sink));
+                }
+                #[cfg(target_os = "android")]
+                {
+                    let err_msg = format!(
+                        "Gagal mengunduh stream langsung di Android ({reason}). Coba ulang atau pilih format lain."
+                    );
+                    sink.on_status(DownloadStatusEvent {
+                        task_id: task_id.to_string(),
+                        status: DownloadStatus::Failed,
+                        output_path: None,
+                        error_message: Some(err_msg.clone()),
+                        postprocessor: None,
+                    });
+                    return Ok(DownloadExecutionOutcome {
+                        task_id: task_id.to_string(),
+                        status: DownloadStatus::Failed,
+                        output_path: None,
+                        error_message: Some(err_msg),
+                    });
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = reason;
                 }
                 // Lanjut mulus ke jalur `yt-dlp` tanpa memunculkan error ke pengguna.
             }
         }
     }
 
-    // Gunakan folder staging terisolasi di dalam `output_dir` (jika direktori nyata ada di disk)
-    // agar `yt-dlp` tidak pernah melewati file duplikat ("has already been downloaded") maupun
-    // menimpa file lama — setiap unduhan ulang otomatis disimpan sebagai `(1)`, `(2)`, dst.!
-    let final_output_dir = PathBuf::from(options.output_dir.trim());
-    let mut effective_options = options.clone();
-    let mut _staging_guard: Option<YtDlpStagingGuard> = None;
-    let mut staging_dir_opt: Option<PathBuf> = None;
-
-    if final_output_dir.is_dir() {
-        let safe_tag: String = task_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        let stage_dir = final_output_dir.join(format!(
-            ".simpan-stage-{}-{}",
-            std::process::id(),
-            if safe_tag.is_empty() { "dl" } else { &safe_tag }
-        ));
-        if std::fs::create_dir_all(&stage_dir).is_ok() {
-            effective_options.output_dir = stage_dir.to_string_lossy().into_owned();
-            staging_dir_opt = Some(stage_dir.clone());
-            _staging_guard = Some(YtDlpStagingGuard { dir: stage_dir });
-        }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (binary, args, is_threads_url);
+        let err_msg = "Media ini belum memiliki stream langsung publik untuk Android. Coba pilih kualitas MP4/M4A lain.".to_string();
+        sink.on_status(DownloadStatusEvent {
+            task_id: task_id.to_string(),
+            status: DownloadStatus::Failed,
+            output_path: None,
+            error_message: Some(err_msg.clone()),
+            postprocessor: None,
+        });
+        return Ok(DownloadExecutionOutcome {
+            task_id: task_id.to_string(),
+            status: DownloadStatus::Failed,
+            output_path: None,
+            error_message: Some(err_msg),
+        });
     }
 
-    let ytdlp_args = if staging_dir_opt.is_some() {
-        build_download_args(&effective_options)?
-    } else {
-        args
-    };
-    let staging_pair = staging_dir_opt
-        .as_deref()
-        .map(|s| (s, final_output_dir.as_path()));
+    #[cfg(not(target_os = "android"))]
+    {
+        // Gunakan folder staging terisolasi di dalam `output_dir` (jika direktori nyata ada di disk)
+        // agar `yt-dlp` tidak pernah melewati file duplikat ("has already been downloaded") maupun
+        // menimpa file lama — setiap unduhan ulang otomatis disimpan sebagai `(1)`, `(2)`, dst.!
+        let final_output_dir = PathBuf::from(options.output_dir.trim());
+        let mut effective_options = options.clone();
+        let mut _staging_guard: Option<YtDlpStagingGuard> = None;
+        let mut staging_dir_opt: Option<PathBuf> = None;
 
-    let mut outcome = run_download_args_once(
-        task_id,
-        binary,
-        &ytdlp_args,
-        staging_pair,
-        sink,
-        cancel_token.clone(),
-    )
-    .await;
+        if final_output_dir.is_dir() {
+            let safe_tag: String = task_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            let stage_dir = final_output_dir.join(format!(
+                ".simpan-stage-{}-{}",
+                std::process::id(),
+                if safe_tag.is_empty() { "dl" } else { &safe_tag }
+            ));
+            if std::fs::create_dir_all(&stage_dir).is_ok() {
+                effective_options.output_dir = stage_dir.to_string_lossy().into_owned();
+                staging_dir_opt = Some(stage_dir.clone());
+                _staging_guard = Some(YtDlpStagingGuard { dir: stage_dir });
+            }
+        }
 
-    // Fallback publik Threads: bila yt-dlp gagal dengan Unsupported URL, resolusikan stream
-    // MP4 publik dari halaman Threads lalu jalankan yt-dlp pada stream tersebut.
-    if is_threads_url {
-        if let Err(EngineError::InvalidOrUnsupportedUrl { .. }) = &outcome {
-            if !cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
-                if let Some((_, urls)) = fetch_public_threads_metadata_fallback(
-                    &options.url,
-                    options.proxy_url.as_deref(),
-                    DEFAULT_METADATA_TIMEOUT,
-                )
-                .await
-                {
-                    if let Some(direct_url) = urls.first() {
-                        if let Ok(direct_args) =
-                            build_download_args_for_direct_stream(&effective_options, direct_url)
-                        {
-                            outcome = run_download_args_once(
-                                task_id,
-                                binary,
-                                &direct_args,
-                                staging_pair,
-                                sink,
-                                cancel_token,
-                            )
-                            .await;
+        let ytdlp_args = if staging_dir_opt.is_some() {
+            build_download_args(&effective_options)?
+        } else {
+            args
+        };
+        let staging_pair = staging_dir_opt
+            .as_deref()
+            .map(|s| (s, final_output_dir.as_path()));
+
+        let mut outcome = run_download_args_once(
+            task_id,
+            binary,
+            &ytdlp_args,
+            staging_pair,
+            sink,
+            cancel_token.clone(),
+        )
+        .await;
+
+        // Fallback publik Threads: bila yt-dlp gagal dengan Unsupported URL, resolusikan stream
+        // MP4 publik dari halaman Threads lalu jalankan yt-dlp pada stream tersebut.
+        if is_threads_url {
+            if let Err(EngineError::InvalidOrUnsupportedUrl { .. }) = &outcome {
+                if !cancel_token.as_ref().is_some_and(CancelToken::is_cancelled) {
+                    if let Some((_, urls)) = fetch_public_threads_metadata_fallback(
+                        &options.url,
+                        options.proxy_url.as_deref(),
+                        DEFAULT_METADATA_TIMEOUT,
+                    )
+                    .await
+                    {
+                        if let Some(direct_url) = urls.first() {
+                            if let Ok(direct_args) = build_download_args_for_direct_stream(
+                                &effective_options,
+                                direct_url,
+                            ) {
+                                outcome = run_download_args_once(
+                                    task_id,
+                                    binary,
+                                    &direct_args,
+                                    staging_pair,
+                                    sink,
+                                    cancel_token,
+                                )
+                                .await;
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    match outcome {
-        Ok(ok_outcome) => Ok(ok_outcome),
-        Err(engine_err) => {
-            let message = engine_err.user_message();
-            sink.on_status(DownloadStatusEvent {
-                task_id: task_id.to_string(),
-                status: DownloadStatus::Failed,
-                output_path: None,
-                error_message: Some(message),
-                postprocessor: None,
-            });
-            Err(engine_err)
+        match outcome {
+            Ok(ok_outcome) => Ok(ok_outcome),
+            Err(engine_err) => {
+                let message = engine_err.user_message();
+                sink.on_status(DownloadStatusEvent {
+                    task_id: task_id.to_string(),
+                    status: DownloadStatus::Failed,
+                    output_path: None,
+                    error_message: Some(message),
+                    postprocessor: None,
+                });
+                Err(engine_err)
+            }
         }
     }
 }
 
+#[cfg(not(target_os = "android"))]
 /// Penjaga RAII folder staging sementara `.simpan-stage-<task_id>` agar `yt-dlp` tidak pernah
 /// melewati/menimpa berkas lama di folder tujuan dan selalu membersihkan sisa `.part` bila gagal/batal.
 struct YtDlpStagingGuard {

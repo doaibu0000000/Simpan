@@ -12,6 +12,7 @@
 //! - [`service`]: Layanan aplikasi tingkat tinggi untuk inspeksi, antrean, dan aksi sistem.
 //! - [`storage`]: Penyimpanan atomik JSON lokal untuk `settings.json` dan `history.json`.
 
+pub mod android_bridge;
 pub mod dependencies;
 pub mod diagnostics;
 pub mod engine;

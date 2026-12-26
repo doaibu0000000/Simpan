@@ -1,5 +1,6 @@
 //! Media inspection, format normalization, download execution, and `yt-dlp` update engine.
 
+pub mod android_muxer;
 pub mod audio;
 pub mod auto_install;
 pub mod carousel;

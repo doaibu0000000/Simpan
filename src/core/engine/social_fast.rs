@@ -15,12 +15,11 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::core::engine::metadata::{
     is_allowed_meta_cdn_video_url, parse_public_threads_html, RawYtDlpFormat, RawYtDlpMetadata,
 };
-use crate::core::http::build_http_agent;
+use crate::core::http::{build_http_agent, build_platform_tls_config};
 use crate::core::models::{MediaKind, Platform};
 use crate::core::platform::instagram::parse_instagram_url;
 use crate::core::platform::pinterest::parse_pinterest_url;
@@ -97,10 +96,7 @@ pub fn release_idle_social_pools() {
 }
 
 fn build_no_redirect_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
+    let tls = build_platform_tls_config();
 
     let mut builder = ureq::Agent::config_builder()
         .tls_config(tls)

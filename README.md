@@ -15,7 +15,7 @@ Dibangun secara penuh menggunakan **Full Rust** + antarmuka grafis native **`egu
   <a href="https://github.com/doaibu0000000/Simpan/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/doaibu0000000/Simpan/ci.yml?branch=main&style=flat-square&label=status%20CI" alt="Status CI" />
   </a>
-  <img src="https://img.shields.io/badge/sistem-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Sistem Operasi" />
+  <img src="https://img.shields.io/badge/sistem-Windows%20%7C%20Android%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Sistem Operasi" />
   <img src="https://img.shields.io/badge/100%25%20Rust-egui%200.33-DEA584?style=flat-square&logo=rust&logoColor=111" alt="Full Rust dan egui" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/lisensi-MIT-10b981?style=flat-square" alt="Lisensi MIT" />
@@ -44,7 +44,7 @@ Dibangun secara penuh menggunakan **Full Rust** + antarmuka grafis native **`egu
 
 Mulai versi **2.0.0**, seluruh bagian Simpan ditulis ulang secara total menggunakan **100% Rust** dengan antarmuka grafis native **`egui`**:
 
-- **Super Cepat & Sangat Ringan:** Tanpa WebView2, WebKitGTK, Electron, Chromium, Node.js, maupun beban driver OpenGL 3D di Windows (renderer CPU Win32 GDI murni Rust). Aplikasi terbuka dalam ~150 ms, hanya memakan **~1–5 MB RAM** saat diam maupun setelah selesai mengunduh banyak video (pool TLS, cache sementara, heap Windows, dan working set otomatis dipadatkan begitu unduhan selesai), berukuran **~2,3 MB** terpasang (**~1,1 MB** installer `Setup.exe`), dan CPU 0% saat diam.
+- **Super Cepat & Sangat Ringan:** Tanpa WebView2, WebKitGTK, Electron, Chromium, Node.js, maupun beban driver OpenGL 3D di Windows & Android (renderer CPU murni Rust `Win32 GDI` & `ANativeWindow`). Di desktop terbuka dalam ~150 ms, hanya memakan **~1–5 MB RAM** saat diam maupun setelah selesai mengunduh banyak video, berukuran **~2,3 MB** terpasang (**~1,1 MB** installer `Setup.exe`). Di Android, berkas **`.apk` ultra-ringan (~2 MB)** berjalan 100% murni Rust + `MediaMuxer` bawaan OS tanpa membundel Python/FFmpeg puluhan MB!
 - **Satu Berkas Biner Native:** Seluruh logika, jaringan HTTP (`ureq`), dekode thumbnail (`image`), dialog berkas OS (`rfd`), clipboard (`arboard`), dan penyimpanan lokal terkompilasi menjadi satu berkas biner Rust yang ramping.
 - **Tetap Memakai `yt-dlp`:** Platform media sosial sangat sering mengubah protokol dan struktur halamannya. Dengan tetap menggunakan binary `yt-dlp` eksternal yang bisa diperbarui satu klik langsung dari aplikasi (`yt-dlp -U`), Simpan selalu sigap mengikuti pembaruan terbaru dari komunitas `yt-dlp`.
 

@@ -69,7 +69,7 @@ pub fn show_platforms_modal(ctx: &Context, palette: &SimpanPalette, open: bool) 
         .backdrop_color(palette.backdrop)
         .frame(modal_frame(palette))
         .show(ctx, |ui| {
-            let max_w = (ctx.content_rect().width() - 48.0).clamp(360.0, 540.0);
+            let max_w = (ctx.content_rect().width() - 24.0).clamp(296.0, 540.0);
             ui.set_width(max_w);
 
             ui.horizontal(|ui| {

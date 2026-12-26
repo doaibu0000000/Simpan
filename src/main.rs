@@ -19,7 +19,10 @@ fn main() {
     std::process::exit(0);
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+fn main() {}
+
+#[cfg(all(not(windows), not(target_os = "android")))]
 fn main() -> eframe::Result {
     use std::sync::Arc;
 

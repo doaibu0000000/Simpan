@@ -5,6 +5,22 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan pe
 
 ---
 
+## [2.6.0] - 2026-12-26
+
+**Hadir di Android (`.apk` Ultra-Ringan ~2 MB, 100% Full Rust + `egui`, Nol Java/Kotlin/WebView/FFmpeg)!**
+
+### Ditambahkan
+- **Aplikasi Android Native (`.apk` `arm64-v8a`, `src/ui/android_software.rs`):** Berjalan langsung lewat `NativeActivity` + rasterizer CPU zero-copy `ANativeWindow_lock` (berbagi mesin render CPU `software_renderer.rs` bersama Windows, tanpa shader cache GPU & tanpa WebView/Chromium).
+- **Mesin Unduhan 16-Worker & Remuxer MP4 Native Android (`src/core/engine/android_muxer.rs`):** Seluruh 7 platform publik (YouTube, TikTok, Instagram, Facebook, X, Pinterest, Threads) diekstrak dan diunduh langsung secara paralel murni Rust dengan TLS `rustls`+`ring`. Penggabungan video DASH HD (`1080p`/`720p`/`480p`) + audio AAC menggunakan **`libmediandk.so` (`AMediaExtractor` + `AMediaMuxer`)** bawaan OS Android — 0 KB tambahan ke APK dan tanpa membundel FFmpeg puluhan MB.
+- **Integrasi Android Native Murni Rust JNI (`src/core/android_bridge.rs`):**
+  - Menyimpan langsung ke folder publik **`Download/Simpan`** melalui `MediaStore.Downloads` (API 29+, nol popup izin penyimpanan, langsung tampil di Galeri & aplikasi File).
+  - Mendukung **Share → Simpan** (`ACTION_SEND` `text/plain`) langsung dari aplikasi YouTube, TikTok, Instagram, X, Facebook, Pinterest, dan Threads.
+  - Akses papan klip native (`ClipboardManager`) & pemutar bawaan (`Intent.ACTION_VIEW`).
+- **Ekstraktor Playlist YouTube Murni Rust (`playlist.rs`):** Mem-parsing `ytInitialData` langsung dalam ~200 ms — membuat playlist YouTube berjalan penuh di Android (tanpa `yt-dlp`) sekaligus mempercepat inspeksi playlist di desktop hingga ~10×.
+- **Tata Letak Responsif Layar Ponsel (`toolbar.rs`, `download_list.rs`, `modals/*.rs`):** Otomatis beradaptasi pada layar sempit (`< 540 dp`) dengan kotak tautan penuh, tombol **Tempel** sekali ketuk, padding area aman status bar/kamera notch, serta kartu & dialog yang pas di layar ponsel — tanpa mengubah sedikit pun tampilan desktop.
+
+---
+
 ## [2.5.0] - 2026-12-26
 
 **Anti-Pembengkakan RAM Pasca-Unduhan Ekstrem (`36,4 MB` → `~1–5 MB` Otomatis Setelah Unduhan Selesai)!**

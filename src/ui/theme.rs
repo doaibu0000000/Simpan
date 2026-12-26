@@ -208,7 +208,29 @@ pub fn install_system_fonts(ctx: &Context) {
         ],
     );
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    let (prop_candidates, symbol_candidates, mono_candidates): (
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+    ) = (
+        vec![
+            PathBuf::from("/system/fonts/Roboto-Regular.ttf"),
+            PathBuf::from("/system/fonts/NotoSans-Regular.ttf"),
+            PathBuf::from("/system/fonts/DroidSans.ttf"),
+        ],
+        Vec::new(),
+        vec![
+            PathBuf::from("/system/fonts/DroidSansMono.ttf"),
+            PathBuf::from("/system/fonts/RobotoMono-Regular.ttf"),
+        ],
+    );
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "android")
+    ))]
     let (prop_candidates, symbol_candidates, mono_candidates): (
         Vec<PathBuf>,
         Vec<PathBuf>,

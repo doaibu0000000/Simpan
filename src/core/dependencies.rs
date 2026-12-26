@@ -112,19 +112,39 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Memeriksa seluruh dependensi eksternal utama Simpan (`yt-dlp` dan `ffmpeg`).
 pub fn check_all_dependencies() -> Vec<DependencyStatus> {
-    let yt = detect_yt_dlp();
-    let ff = detect_ffmpeg();
-    if let Ok(mut guard) = binary_path_cache().write() {
-        guard.insert(
-            YT_DLP_BINARY.to_string(),
-            yt.path.as_deref().map(PathBuf::from),
-        );
-        guard.insert(
-            FFMPEG_BINARY.to_string(),
-            ff.path.as_deref().map(PathBuf::from),
-        );
+    #[cfg(target_os = "android")]
+    {
+        vec![
+            DependencyStatus {
+                name: "Simpan Rust Engine".to_string(),
+                installed: true,
+                version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                path: Some("built-in".to_string()),
+            },
+            DependencyStatus {
+                name: "Android MediaMuxer".to_string(),
+                installed: true,
+                version: Some("libmediandk".to_string()),
+                path: Some("/system/lib64/libmediandk.so".to_string()),
+            },
+        ]
     }
-    vec![yt, ff]
+    #[cfg(not(target_os = "android"))]
+    {
+        let yt = detect_yt_dlp();
+        let ff = detect_ffmpeg();
+        if let Ok(mut guard) = binary_path_cache().write() {
+            guard.insert(
+                YT_DLP_BINARY.to_string(),
+                yt.path.as_deref().map(PathBuf::from),
+            );
+            guard.insert(
+                FFMPEG_BINARY.to_string(),
+                ff.path.as_deref().map(PathBuf::from),
+            );
+        }
+        vec![yt, ff]
+    }
 }
 
 /// Mendeteksi keberadaan, path, dan versi `yt-dlp` di sistem.

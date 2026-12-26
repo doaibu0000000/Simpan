@@ -234,6 +234,8 @@ pub struct SimpanApp {
     hydration_channels: HashMap<String, tokio::sync::watch::Receiver<HydrationState>>,
     // Penanda permintaan pemangkasan RAM OS setelah unduhan selesai / daftar dibersihkan
     memory_trim_requested: bool,
+    // Area aman layar Android [atas, bawah, kiri, kanan] dalam logical dp (0 pada desktop)
+    safe_insets: [f32; 4],
 
     // State modal & toast
     download_options: DownloadOptionsState,
@@ -248,7 +250,7 @@ pub struct SimpanApp {
 }
 
 impl SimpanApp {
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "android")))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self::new_with_context(cc.egui_ctx.clone())
     }
@@ -303,7 +305,7 @@ impl SimpanApp {
             url_text: String::new(),
             url_error: None,
             is_inspecting: false,
-            focus_url_requested: true,
+            focus_url_requested: !cfg!(target_os = "android"),
             tasks: Vec::new(),
             postprocessors: HashMap::new(),
             last_notified_status: HashMap::new(),
@@ -319,6 +321,7 @@ impl SimpanApp {
             pending_playlist_url: None,
             hydration_channels: HashMap::new(),
             memory_trim_requested: false,
+            safe_insets: [0.0; 4],
             download_options: DownloadOptionsState::default(),
             history_modal: HistoryModalState::default(),
             toolbar_rect: None,
@@ -330,6 +333,7 @@ impl SimpanApp {
             toasts: ToastManager::default(),
         };
 
+        #[cfg(not(target_os = "android"))]
         app.spawn_dependency_check();
         if app
             .settings
@@ -560,61 +564,70 @@ impl SimpanApp {
         normalized_url: &str,
         media: &crate::core::models::MediaInfo,
     ) {
-        if Self::media_has_direct_urls(media) {
-            return;
+        #[cfg(target_os = "android")]
+        {
+            let _ = (normalized_url, media);
         }
-        if let Some(existing) = self.hydration_channels.get(normalized_url) {
-            if !matches!(*existing.borrow(), HydrationState::Failed) {
+        #[cfg(not(target_os = "android"))]
+        {
+            if Self::media_has_direct_urls(media) {
                 return;
             }
-        }
-        let (tx_watch, rx_watch) = tokio::sync::watch::channel(HydrationState::InFlight);
-        self.hydration_channels
-            .insert(normalized_url.to_string(), rx_watch);
-
-        let url = normalized_url.to_string();
-        let settings = self.settings.clone();
-        let ui_tx = self.tx.clone();
-        let ctx = self.ctx.clone();
-        let proxy = settings.proxy_url.clone();
-
-        self.runtime.spawn(async move {
-            match hydrate_media_formats_with_ytdlp(&url, &settings).await {
-                Some(formats) => {
-                    // Panaskan 4 soket Keep-Alive CDN segera setelah URL stream tiba
-                    if let Some(fmt) = formats
-                        .iter()
-                        .find(|f| !f.is_audio_only && f.is_direct_http && f.stream_url.is_some())
-                        .or_else(|| {
-                            formats
-                                .iter()
-                                .find(|f| f.is_direct_http && f.stream_url.is_some())
-                        })
-                    {
-                        if let Some(u) = fmt.stream_url.clone() {
-                            let h: Vec<(String, String)> = fmt
-                                .http_headers
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect();
-                            let p = proxy.clone();
-                            tokio::task::spawn_blocking(move || {
-                                prewarm_cdn_connections(&u, &h, p.as_deref());
-                            });
-                        }
-                    }
-                    let _ = tx_watch.send(HydrationState::Ready(formats.clone()));
-                    let _ = ui_tx.send(AppEvent::StreamUrlsHydrated {
-                        normalized_url: url,
-                        formats,
-                    });
-                    ctx.request_repaint();
-                }
-                None => {
-                    let _ = tx_watch.send(HydrationState::Failed);
+            if let Some(existing) = self.hydration_channels.get(normalized_url) {
+                if !matches!(*existing.borrow(), HydrationState::Failed) {
+                    return;
                 }
             }
-        });
+            let (tx_watch, rx_watch) = tokio::sync::watch::channel(HydrationState::InFlight);
+            self.hydration_channels
+                .insert(normalized_url.to_string(), rx_watch);
+
+            let url = normalized_url.to_string();
+            let settings = self.settings.clone();
+            let ui_tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            let proxy = settings.proxy_url.clone();
+
+            self.runtime.spawn(async move {
+                match hydrate_media_formats_with_ytdlp(&url, &settings).await {
+                    Some(formats) => {
+                        // Panaskan 4 soket Keep-Alive CDN segera setelah URL stream tiba
+                        if let Some(fmt) = formats
+                            .iter()
+                            .find(|f| {
+                                !f.is_audio_only && f.is_direct_http && f.stream_url.is_some()
+                            })
+                            .or_else(|| {
+                                formats
+                                    .iter()
+                                    .find(|f| f.is_direct_http && f.stream_url.is_some())
+                            })
+                        {
+                            if let Some(u) = fmt.stream_url.clone() {
+                                let h: Vec<(String, String)> = fmt
+                                    .http_headers
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect();
+                                let p = proxy.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    prewarm_cdn_connections(&u, &h, p.as_deref());
+                                });
+                            }
+                        }
+                        let _ = tx_watch.send(HydrationState::Ready(formats.clone()));
+                        let _ = ui_tx.send(AppEvent::StreamUrlsHydrated {
+                            normalized_url: url,
+                            formats,
+                        });
+                        ctx.request_repaint();
+                    }
+                    None => {
+                        let _ = tx_watch.send(HydrationState::Failed);
+                    }
+                }
+            });
+        }
     }
 
     fn open_media_response(&mut self, resp: FetchMediaInfoResponse) {
@@ -1204,48 +1217,80 @@ impl SimpanApp {
     }
 
     fn pick_download_folder_async(&self) {
-        let current = self.download_dir.clone();
-        let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
+        #[cfg(target_os = "android")]
+        {
+            let _ = self;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let current = self.download_dir.clone();
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
 
-        self.runtime.spawn_blocking(move || {
-            let mut dialog = rfd::FileDialog::new().set_title("Pilih Folder Tujuan Unduhan");
-            if !current.trim().is_empty() {
-                let p = PathBuf::from(&current);
-                if p.is_dir() {
-                    dialog = dialog.set_directory(p);
+            self.runtime.spawn_blocking(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Pilih Folder Tujuan Unduhan");
+                if !current.trim().is_empty() {
+                    let p = PathBuf::from(&current);
+                    if p.is_dir() {
+                        dialog = dialog.set_directory(p);
+                    }
                 }
-            }
-            if let Some(selected) = dialog.pick_folder() {
-                let _ = tx.send(AppEvent::DownloadDirPicked(selected));
-                ctx.request_repaint();
-            }
-        });
+                if let Some(selected) = dialog.pick_folder() {
+                    let _ = tx.send(AppEvent::DownloadDirPicked(selected));
+                    ctx.request_repaint();
+                }
+            });
+        }
     }
 
     fn pick_cookies_file_async(&self) {
-        let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
+        #[cfg(target_os = "android")]
+        {
+            let _ = self;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
 
-        self.runtime.spawn_blocking(move || {
-            let dialog = rfd::FileDialog::new()
-                .set_title("Pilih Berkas Netscape cookies.txt")
-                .add_filter("Cookies Text", &["txt"]);
-            if let Some(selected) = dialog.pick_file() {
-                let _ = tx.send(AppEvent::CookiesFilePicked(selected));
-                ctx.request_repaint();
-            }
-        });
+            self.runtime.spawn_blocking(move || {
+                let dialog = rfd::FileDialog::new()
+                    .set_title("Pilih Berkas Netscape cookies.txt")
+                    .add_filter("Cookies Text", &["txt"]);
+                if let Some(selected) = dialog.pick_file() {
+                    let _ = tx.send(AppEvent::CookiesFilePicked(selected));
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    fn read_clipboard_text(&self) -> Option<String> {
+        #[cfg(target_os = "android")]
+        {
+            crate::core::android_bridge::android_clipboard_get()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            arboard::Clipboard::new().ok()?.get_text().ok()
+        }
     }
 
     fn copy_to_clipboard(&mut self, text: &str) -> bool {
-        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.to_string())) {
+        #[cfg(target_os = "android")]
+        let res = crate::core::android_bridge::android_clipboard_set(text);
+        #[cfg(not(target_os = "android"))]
+        let res = arboard::Clipboard::new()
+            .and_then(|mut cb| cb.set_text(text.to_string()))
+            .map_err(|e| e.to_string());
+
+        match res {
             Ok(()) => true,
             Err(err) => {
                 self.toasts.push(
                     ToastTone::Error,
                     "Gagal menyalin ke clipboard",
-                    Some(err.to_string()),
+                    Some(err),
                     None,
                 );
                 false
@@ -1266,10 +1311,7 @@ impl SimpanApp {
         }
         self.last_clipboard_poll = Instant::now();
 
-        let Ok(mut cb) = arboard::Clipboard::new() else {
-            return;
-        };
-        let Ok(text) = cb.get_text() else {
+        let Some(text) = self.read_clipboard_text() else {
             return;
         };
         let trimmed = text.trim();
@@ -1679,6 +1721,24 @@ impl Drop for SimpanApp {
 }
 
 impl SimpanApp {
+    /// Menyetel padding area aman layar ponsel (status bar / notch / bilah navigasi Android).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn set_safe_area_insets(&mut self, top: f32, bottom: f32, left: f32, right: f32) {
+        self.safe_insets = [top.max(0.0), bottom.max(0.0), left.max(0.0), right.max(0.0)];
+    }
+
+    /// Menangani tautan eksternal yang dikirim lewat **Share → Simpan** di Android.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn handle_external_shared_url(&mut self, raw_url: String) {
+        let trimmed = raw_url.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.url_text = trimmed.clone();
+        self.url_error = None;
+        self.inspect_url_and_open_options(trimmed);
+    }
+
     /// Menunjukkan apakah masih ada unduhan/inspeksi/pemasangan aktif yang sedang berjalan.
     pub fn has_active_work(&self) -> bool {
         self.is_inspecting
@@ -1794,11 +1854,22 @@ impl SimpanApp {
         let mut toolbar_action = ToolbarAction::None;
         let mut pill_action = StatusPillAction::None;
 
+        let [safe_top, safe_bottom, safe_left, safe_right] = self.safe_insets;
+        let pad_h = if ctx.content_rect().width() < 540.0 {
+            10
+        } else {
+            16
+        };
+        let pad_left = pad_h + safe_left.round() as i8;
+        let pad_right = pad_h + safe_right.round() as i8;
+        let pad_top = 16_i8.saturating_add(safe_top.round().min(96.0) as i8);
+        let pad_bottom = 14_i8.saturating_add(safe_bottom.round().min(96.0) as i8);
+
         egui::TopBottomPanel::top("simpan_top_panel")
             .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
-                left: 16,
-                right: 16,
-                top: 16,
+                left: pad_left,
+                right: pad_right,
+                top: pad_top,
                 bottom: 6,
             }))
             .show_separator_line(false)
@@ -1924,10 +1995,10 @@ impl SimpanApp {
         let mut save_bar_action = SaveBarAction::None;
         egui::TopBottomPanel::bottom("simpan_bottom_panel")
             .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
-                left: 16,
-                right: 16,
+                left: pad_left,
+                right: pad_right,
                 top: 6,
-                bottom: 14,
+                bottom: pad_bottom,
             }))
             .show_separator_line(false)
             .show(ctx, |ui| {
@@ -1937,11 +2008,12 @@ impl SimpanApp {
         // 3. Panel tengah: Empty State atau Daftar Kartu Unduhan
         let mut row_action = DownloadRowAction::None;
         egui::CentralPanel::default()
-            .frame(
-                Frame::NONE
-                    .fill(palette.bg_canvas)
-                    .inner_margin(Margin::symmetric(16, 4)),
-            )
+            .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
+                left: pad_left,
+                right: pad_right,
+                top: 4,
+                bottom: 4,
+            }))
             .show(ctx, |ui| {
                 row_action = show_download_stage(
                     ui,
@@ -1960,6 +2032,37 @@ impl SimpanApp {
             ToolbarAction::InspectUrl => {
                 let url = self.url_text.clone();
                 self.inspect_url_and_open_options(url);
+            }
+            ToolbarAction::PasteClipboard => {
+                if let Some(clip) = self.read_clipboard_text() {
+                    let trimmed = clip.trim().to_string();
+                    if trimmed.is_empty() {
+                        self.toasts.push(
+                            ToastTone::Info,
+                            "Clipboard kosong",
+                            Some(
+                                "Salin tautan video terlebih dahulu lalu ketuk Tempel.".to_string(),
+                            ),
+                            None,
+                        );
+                    } else if has_multiple_url_lines(&trimmed) {
+                        self.batch_modal.open_with_text(trimmed);
+                    } else {
+                        let extracted =
+                            crate::core::android_bridge::extract_first_http_url(&trimmed)
+                                .unwrap_or(trimmed);
+                        self.url_text = extracted.clone();
+                        self.url_error = None;
+                        self.inspect_url_and_open_options(extracted);
+                    }
+                } else {
+                    self.toasts.push(
+                        ToastTone::Info,
+                        "Clipboard kosong",
+                        Some("Salin tautan video terlebih dahulu lalu ketuk Tempel.".to_string()),
+                        None,
+                    );
+                }
             }
             ToolbarAction::OpenBatchWithText(text) => {
                 self.batch_modal.open_with_text(text);
@@ -2120,13 +2223,14 @@ impl SimpanApp {
                 self.memory_trim_requested = true;
             }
             DownloadOptionsAction::WatchInBrowser(url) => {
-                if let Err(err) = opener::open_browser(&url) {
-                    self.toasts.push(
-                        ToastTone::Error,
-                        "Gagal membuka browser",
-                        Some(err.to_string()),
-                        None,
-                    );
+                #[cfg(target_os = "android")]
+                let open_res =
+                    crate::core::android_bridge::android_open_uri(&url, None).map(|_| ());
+                #[cfg(not(target_os = "android"))]
+                let open_res = opener::open_browser(&url).map_err(|e| e.to_string());
+                if let Err(err) = open_res {
+                    self.toasts
+                        .push(ToastTone::Error, "Gagal membuka browser", Some(err), None);
                 }
             }
             DownloadOptionsAction::LoadFullPlaylist => self.load_playlist_from_modal(),
@@ -2270,7 +2374,7 @@ impl SimpanApp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "android")))]
 impl eframe::App for SimpanApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);

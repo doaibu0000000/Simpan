@@ -60,7 +60,7 @@ pub fn show_history_modal(
     let mut action = HistoryAction::None;
 
     let screen = ctx.content_rect();
-    let flyout_w = (screen.width() - 28.0).clamp(300.0, 396.0);
+    let flyout_w = (screen.width() - 24.0).clamp(280.0, 396.0);
     let anchor_right = toolbar_rect
         .map(|r| r.right())
         .unwrap_or(screen.right() - 16.0);

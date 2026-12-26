@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag rilis opsional (mis. v2.5.0)"
+        description: "Tag rilis opsional (mis. v2.6.0)"
         required: false
-        default: "v2.5.0"
+        default: "v2.6.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -426,9 +426,140 @@ jobs:
           name: simpan-${{ matrix.artifact_suffix }}
           path: release-out/Simpan-*
 
+  bangun-android:
+    name: Bangun APK (Android arm64)
+    needs: verifikasi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: aarch64-linux-android
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64
+
+      - name: Kompilasi & kemas Android APK Ultra-Ringan (100% Full Rust + MediaMuxer)
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG_NAME#v}"
+          IFS='.' read -r V_MAJ V_MIN V_PAT <<< "${VER%%-*}"
+          VER_CODE=$(( V_MAJ * 10000 + V_MIN * 100 + V_PAT ))
+
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1)}}"
+          NDK_BIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)"
+          PLATFORM_JAR="$(ls -d "$ANDROID_HOME/platforms/android-"*/android.jar | sort -V | tail -n 1)"
+
+          echo "NDK_ROOT=$NDK_ROOT"
+          echo "BUILD_TOOLS=$BUILD_TOOLS"
+          echo "PLATFORM_JAR=$PLATFORM_JAR"
+
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          export RUSTFLAGS="-Z unstable-options -C panic=immediate-abort -Z location-detail=none -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,-z,max-page-size=16384"
+
+          cargo rustc --lib --crate-type cdylib --release \
+            -Z build-std=std,panic_abort \
+            -Z build-std-features=optimize_for_size \
+            --target aarch64-linux-android
+
+          SO_PATH="target/aarch64-linux-android/release/libsimpan.so"
+          "$NDK_BIN/llvm-strip" --strip-unneeded "$SO_PATH"
+          ls -lh "$SO_PATH"
+
+          APK_STAGE="$RUNNER_TEMP/simpan-apk"
+          rm -rf "$APK_STAGE"
+          mkdir -p "$APK_STAGE/res/mipmap-xxxhdpi" "$APK_STAGE/payload/lib/arm64-v8a" release-out
+          cp assets/icon.png "$APK_STAGE/res/mipmap-xxxhdpi/ic_launcher.png"
+          cp "$SO_PATH" "$APK_STAGE/payload/lib/arm64-v8a/libsimpan.so"
+
+          cat > "$APK_STAGE/AndroidManifest.xml" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="id.simpan.app"
+              android:versionCode="${VER_CODE}"
+              android:versionName="${VER}">
+              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+              <application
+                  android:label="Simpan"
+                  android:icon="@mipmap/ic_launcher"
+                  android:hasCode="false"
+                  android:extractNativeLibs="true"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name="android.app.NativeActivity"
+                      android:label="Simpan"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+                      android:windowSoftInputMode="adjustResize">
+                      <meta-data android:name="android.app.lib_name" android:value="simpan" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/plain" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          "$BUILD_TOOLS/aapt2" compile --dir "$APK_STAGE/res" -o "$APK_STAGE/res.zip"
+          "$BUILD_TOOLS/aapt2" link \
+            -I "$PLATFORM_JAR" \
+            --manifest "$APK_STAGE/AndroidManifest.xml" \
+            -o "$APK_STAGE/unsigned.apk" \
+            "$APK_STAGE/res.zip"
+
+          (cd "$APK_STAGE/payload" && zip -9 -r "$APK_STAGE/unsigned.apk" lib)
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_STAGE/unsigned.apk" "$APK_STAGE/aligned.apk"
+
+          keytool -genkeypair -noprompt \
+            -keystore "$APK_STAGE/simpan-release.jks" \
+            -alias simpan \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass simpan2026 -keypass simpan2026 \
+            -dname "CN=Simpan, OU=Doa Ibu dan Dev Vis, O=Simpan, L=Indonesia, C=ID"
+
+          OUT_APK="release-out/Simpan-${TAG_NAME}-android-arm64.apk"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$APK_STAGE/simpan-release.jks" \
+            --ks-key-alias simpan \
+            --ks-pass pass:simpan2026 \
+            --key-pass pass:simpan2026 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$OUT_APK" \
+            "$APK_STAGE/aligned.apk"
+
+          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
+          ls -lh "$OUT_APK"
+
+      - name: Unggah artefak Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpan-android-arm64
+          path: release-out/Simpan-*.apk
+
   publikasi-rilis:
     name: Publikasikan Rilis GitHub
-    needs: bangun-rilis
+    needs: [bangun-rilis, bangun-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -442,11 +573,12 @@ jobs:
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
           cat > release-notes.md <<EOF
-          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan (**~4 MB RAM** & **~2,3 MB terpasang**), **nol ketergantungan VC++ Runtime**, dan **otomatis memasang \`yt-dlp\` & \`FFmpeg\`** bila belum terpasang di komputer Anda!
+          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — kini tersedia untuk **Windows, Android (`.apk`), macOS, dan Linux**! Super cepat ekstrem & super ringan ekstrem di desktop maupun ponsel!
 
           ### Cara Pasang Langsung (Cukup Klik & Pakai!)
-          - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Lanjut** → **Instal** (installer NSIS ultra-ringan tanpa hak Admin — otomatis memeriksa & memasang \`yt-dlp\` serta \`FFmpeg\` jika belum ada!).
-          - **macOS (Apple Silicon):** Buka **\`Simpan-${TAG_NAME}-macos-arm64.dmg\`** lalu tarik **Simpan** ke folder **Applications** (otomatis memasang \`yt-dlp\` & \`FFmpeg\` saat pertama dibuka).
+          - **Android (ARM64 `.apk`):** Unduh & pasang **\`Simpan-${TAG_NAME}-android-arm64.apk\`** (~2 MB, 100% Full Rust, tanpa WebView/FFmpeg puluhan MB, simpan otomatis ke \`Download/Simpan\` via MediaStore, dukung **Share → Simpan** & **16-worker paralel**!).
+          - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** (~1,1 MB, otomatis memasang \`yt-dlp\` & \`FFmpeg\` bila belum ada, nol ketergantungan VC++ Runtime, RAM ~1–5 MB!).
+          - **macOS (Apple Silicon):** Buka **\`Simpan-${TAG_NAME}-macos-arm64.dmg\`** lalu tarik **Simpan** ke folder **Applications**.
           - **Linux (Ubuntu / Debian x64):** Klik dua kali **\`Simpan-${TAG_NAME}-linux-x64.deb\`** (atau \`sudo apt install ./Simpan-${TAG_NAME}-linux-x64.deb\`).
 
           Lihat [CHANGELOG.md](CHANGELOG.md) untuk daftar lengkap peningkatan versi ini.

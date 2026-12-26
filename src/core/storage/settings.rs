@@ -145,6 +145,12 @@ pub fn resolve_app_config_dir(preferred: Option<PathBuf>) -> PathBuf {
         }
     }
 
+    #[cfg(target_os = "android")]
+    {
+        return crate::core::android_bridge::android_config_dir();
+    }
+
+    #[cfg(not(target_os = "android"))]
     if let Some(config_dir) = dirs::config_dir() {
         if !config_dir.as_os_str().is_empty() {
             return config_dir.join("Simpan");

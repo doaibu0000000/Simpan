@@ -14,13 +14,31 @@ use crate::core::storage::settings::validate_proxy_url;
 /// User-Agent ringkas dan wajar untuk permintaan HTTP publik.
 const USER_AGENT: &str = "Simpan/2.0 (Rust; Desktop)";
 
-/// Membangun `ureq::Agent` dengan TLS bawaan OS (Schannel/Security/OpenSSL), batas waktu,
-/// batas redirect aman, dan dukungan proxy opsional.
+/// Membangun konfigurasi TLS optimal sesuai sistem operasi:
+/// - Desktop (Windows/macOS/Linux): TLS bawaan OS (`NativeTls` + `PlatformVerifier`).
+/// - Android: `Rustls` murni Rust + `WebPki` tanpa dependensi `libssl.so` eksternal.
+pub(crate) fn build_platform_tls_config() -> TlsConfig {
+    #[cfg(target_os = "android")]
+    {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        TlsConfig::builder()
+            .provider(TlsProvider::Rustls)
+            .root_certs(RootCerts::WebPki)
+            .build()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build()
+    }
+}
+
+/// Membangun `ureq::Agent` dengan TLS optimal, batas waktu, batas redirect aman,
+/// dan dukungan proxy opsional.
 pub fn build_http_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
+    let tls = build_platform_tls_config();
 
     let mut builder = ureq::Agent::config_builder()
         .tls_config(tls)
@@ -46,10 +64,7 @@ pub fn build_http_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::Age
 /// Membangun `ureq::Agent` throughput ekstrem untuk mesin unduhan paralel (16 koneksi Keep-Alive
 /// per host CDN, `TCP_NODELAY`, timeout per-read agar berkas besar tidak terputus).
 pub fn build_high_throughput_agent(proxy_url: Option<&str>) -> ureq::Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
+    let tls = build_platform_tls_config();
 
     let mut builder = ureq::Agent::config_builder()
         .tls_config(tls)
