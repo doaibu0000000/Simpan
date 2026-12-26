@@ -223,6 +223,86 @@ mod imp {
         "Download/Simpan".to_string()
     }
 
+    /// Membaca timestamp perubahan teks clipboard Android lewat `getPrimaryClipDescription()`
+    /// tanpa memanggil `getPrimaryClip()`, sehingga tidak memicu notifikasi privasi sistem
+    /// Android 12+ selama isi papan klip belum berubah.
+    pub fn android_clipboard_timestamp() -> Option<i64> {
+        let rt = ANDROID_RUNTIME.get()?;
+        if rt.api_level < 26 {
+            return None;
+        }
+        let mut env = rt.vm.attach_current_thread().ok()?;
+        ensure_thread_looper(&mut env);
+
+        let svc_name = env.new_string("clipboard").ok()?;
+        let cm = env
+            .call_method(
+                rt.activity.as_obj(),
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[JValue::Object(&svc_name)],
+            )
+            .and_then(|v| v.l())
+            .ok()?;
+        if cm.is_null() {
+            clear_exc(&mut env);
+            return None;
+        }
+
+        let desc = env
+            .call_method(
+                &cm,
+                "getPrimaryClipDescription",
+                "()Landroid/content/ClipDescription;",
+                &[],
+            )
+            .and_then(|v| v.l())
+            .ok()?;
+        if desc.is_null() {
+            clear_exc(&mut env);
+            return None;
+        }
+
+        let mime_plain = env.new_string("text/plain").ok()?;
+        let has_plain = env
+            .call_method(
+                &desc,
+                "hasMimeType",
+                "(Ljava/lang/String;)Z",
+                &[JValue::Object(&mime_plain)],
+            )
+            .and_then(|v| v.z())
+            .unwrap_or(false);
+        clear_exc(&mut env);
+
+        let has_text = if has_plain {
+            true
+        } else {
+            let mime_html = env.new_string("text/html").ok()?;
+            let ok = env
+                .call_method(
+                    &desc,
+                    "hasMimeType",
+                    "(Ljava/lang/String;)Z",
+                    &[JValue::Object(&mime_html)],
+                )
+                .and_then(|v| v.z())
+                .unwrap_or(false);
+            clear_exc(&mut env);
+            ok
+        };
+        if !has_text {
+            return None;
+        }
+
+        let ts = env
+            .call_method(&desc, "getTimestamp", "()J", &[])
+            .and_then(|v| v.j())
+            .ok();
+        clear_exc(&mut env);
+        ts.filter(|&v| v > 0)
+    }
+
     /// Membaca teks tautan dari papan klip Android melalui `ClipboardManager`.
     pub fn android_clipboard_get() -> Option<String> {
         let rt = ANDROID_RUNTIME.get()?;

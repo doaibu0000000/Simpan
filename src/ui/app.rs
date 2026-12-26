@@ -237,6 +237,8 @@ pub struct SimpanApp {
     // Area aman layar Android [atas, bawah, kiri, kanan] dalam logical dp (0 pada desktop)
     safe_insets: [f32; 4],
     #[cfg(target_os = "android")]
+    last_android_clip_ts: Option<i64>,
+    #[cfg(target_os = "android")]
     android_ui_state: crate::ui::android_ui::AndroidVisualState,
 
     // State modal & toast
@@ -328,6 +330,8 @@ impl SimpanApp {
             hydration_channels: HashMap::new(),
             memory_trim_requested: false,
             safe_insets: [0.0; 4],
+            #[cfg(target_os = "android")]
+            last_android_clip_ts: None,
             #[cfg(target_os = "android")]
             android_ui_state: crate::ui::android_ui::AndroidVisualState::default(),
             download_options: DownloadOptionsState::default(),
@@ -1320,6 +1324,17 @@ impl SimpanApp {
         if !self.settings.clipboard_watcher_enabled {
             return;
         }
+        // Jangan pernah membaca clipboard saat modal/Bottom Sheet terbuka agar tidak mengganggu
+        // (dan mencegah notifikasi privasi sistem Android muncul di atas pilihan kualitas).
+        let any_modal_open = self.download_options.open
+            || self.history_modal.open
+            || self.batch_modal.open
+            || self.platforms_open
+            || self.settings_modal.open
+            || self.dependency_guide.open;
+        if any_modal_open {
+            return;
+        }
         let focused = self.ctx.input(|i| i.focused);
         if !focused {
             return;
@@ -1328,6 +1343,19 @@ impl SimpanApp {
             return;
         }
         self.last_clipboard_poll = Instant::now();
+
+        // Pada Android 12+, cek dulu timestamp deskripsi clipboard (tidak memicu popup sistem)
+        // sehingga `getPrimaryClip()` hanya dipanggil 1 kali saat pengguna benar-benar menyalin teks baru.
+        #[cfg(target_os = "android")]
+        {
+            let Some(ts) = crate::core::android_bridge::android_clipboard_timestamp() else {
+                return;
+            };
+            if self.last_android_clip_ts == Some(ts) {
+                return;
+            }
+            self.last_android_clip_ts = Some(ts);
+        }
 
         let Some(text) = self.read_clipboard_text() else {
             return;
@@ -2225,6 +2253,11 @@ impl SimpanApp {
                 self.inspect_url_and_open_options(url);
             }
             ToolbarAction::PasteClipboard => {
+                #[cfg(target_os = "android")]
+                {
+                    self.last_android_clip_ts =
+                        crate::core::android_bridge::android_clipboard_timestamp();
+                }
                 if let Some(clip) = self.read_clipboard_text() {
                     let trimmed = clip.trim().to_string();
                     if trimmed.is_empty() {

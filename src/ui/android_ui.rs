@@ -182,7 +182,10 @@ pub struct AndroidVisualState {
     orbit_paused_secs: f64,
     url_input_id: Option<Id>,
     selected_platform: Option<Platform>,
-    top_menu_open: bool,
+    edge_dock_open: bool,
+    edge_dock_progress: f32,
+    edge_dock_last_tick: Instant,
+    edge_dock_dragging: bool,
 }
 
 impl Default for AndroidVisualState {
@@ -198,17 +201,21 @@ impl Default for AndroidVisualState {
             orbit_paused_secs: 0.0,
             url_input_id: None,
             selected_platform: None,
-            top_menu_open: false,
+            edge_dock_open: false,
+            edge_dock_progress: 0.0,
+            edge_dock_last_tick: Instant::now(),
+            edge_dock_dragging: false,
         }
     }
 }
 
 impl AndroidVisualState {
-    /// Menutup menu pojok kanan atas jika sedang terbuka (dipakai tombol Back Android).
+    /// Menutup bilah geser tepi kanan jika sedang terbuka (dipakai tombol Back Android).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn dismiss_top_menu(&mut self) -> bool {
-        if self.top_menu_open {
-            self.top_menu_open = false;
+        if self.edge_dock_open || self.edge_dock_progress > 0.05 {
+            self.edge_dock_open = false;
+            self.edge_dock_dragging = false;
             true
         } else {
             false
@@ -584,9 +591,13 @@ pub fn show_android_stage(
         ));
 
     if props.modal_blocking_orbit
-        || (visual.top_menu_open && ctx.input(|i| i.key_pressed(Key::Escape)))
+        || (visual.edge_dock_open && ctx.input(|i| i.key_pressed(Key::Escape)))
     {
-        visual.top_menu_open = false;
+        visual.edge_dock_open = false;
+        visual.edge_dock_dragging = false;
+        if props.modal_blocking_orbit {
+            visual.edge_dock_progress = 0.0;
+        }
     }
 
     let pad_l = (12.0 + safe_left).round().clamp(10.0, 64.0) as i8;
@@ -599,7 +610,7 @@ pub fn show_android_stage(
     // 2. Panel bawah mengambang: Banner error / status + Chip Platform + Kartu Input Bersih
     //    Menggunakan `add_space(safe_bottom + 14.0)` (f32 tanpa clamp 96 dp!) agar saat keyboard
     //    lunak Android terbuka, bilah input naik mulus tepat di atas keyboard tanpa pernah tertutup.
-    egui::TopBottomPanel::bottom("simpan_android_bottom_composer")
+    let bottom_panel_resp = egui::TopBottomPanel::bottom("simpan_android_bottom_composer")
         .frame(Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(Margin {
             left: pad_l,
             right: pad_r,
@@ -641,6 +652,8 @@ pub fn show_android_stage(
             ui.add_space(bottom_clearance);
         });
 
+    let composer_top_y = bottom_panel_resp.response.rect.top();
+
     // 3. Stage tengah: Orbit 7 kelopak berputar (saat kosong) ATAU Daftar Kartu Unduhan ringkas
     let top_inset_pad = (safe_top + 8.0).round().clamp(12.0, 96.0) as i8;
     egui::CentralPanel::default()
@@ -658,7 +671,7 @@ pub fn show_android_stage(
                     visual,
                     &colors,
                     props.is_inspecting,
-                    props.modal_blocking_orbit || visual.top_menu_open,
+                    props.modal_blocking_orbit || visual.edge_dock_open,
                 );
             } else {
                 show_android_downloads_stage(
@@ -679,20 +692,22 @@ pub fn show_android_stage(
             }
         });
 
-    // 4. Tombol Pengaturan tunggal di pojok kanan atas & menu ringkas terpadu
-    //    Menampung Riwayat, Unduh massal, dan Pengaturan tanpa duplikasi dengan isi Pengaturan.
-    //    Disembunyikan saat modal penuh aktif agar tidak mengintip di belakang sheet modal.
+    // 4. Bilah geser tepi kanan bergaya `See` (pegangan tipis saat tertutup, meluncur keluar
+    //    menampilkan kapsul vertikal Riwayat, Unduh massal, Folder, Pengaturan, serta tombol
+    //    Bersihkan terpisah di atasnya saat ada unduhan selesai).
     if !props.modal_blocking_orbit {
-        show_android_top_right_menu(
+        show_android_right_edge_dock(
             ctx,
             screen,
-            f32::from(pad_r),
-            f32::from(top_inset_pad) + 4.0,
-            props.theme_mode,
+            safe_top,
+            safe_right,
+            composer_top_y,
             &colors,
             visual,
             props.history_open,
+            props.finished_count,
             &mut toolbar_action,
+            &mut save_bar_action,
         );
     }
 
@@ -703,195 +718,372 @@ pub fn show_android_stage(
     }
 }
 
-/// Tombol Pengaturan tunggal di pojok kanan atas layar Android yang membuka menu ringkas
-/// (`Riwayat`, `Unduh massal`, dan `Pengaturan`) tanpa mengulang item yang ada di Pengaturan.
+/// Bilah geser tepi kanan bergaya `See`:
+/// - Tertutup: pegangan pil vertikal tipis transparan di tepi kanan di atas chip platform.
+/// - Digeser ke kiri (atau diketuk): kapsul mengambang gelap meluncur halus 60 FPS berisi
+///   `Riwayat`, `Unduh massal`, `Buka folder`, pemisah tipis, dan `Pengaturan` di bawah,
+///   ditambah tombol bulat `Bersihkan` terpisah di atas kapsul bila ada unduhan selesai.
 #[allow(clippy::too_many_arguments)]
-fn show_android_top_right_menu(
+fn show_android_right_edge_dock(
     ctx: &Context,
     screen: Rect,
-    pad_r: f32,
-    top_y: f32,
-    theme_mode: ThemeMode,
+    safe_top: f32,
+    safe_right: f32,
+    composer_top_y: f32,
     colors: &AndroidColors,
     visual: &mut AndroidVisualState,
     history_open: bool,
+    finished_count: usize,
     toolbar_action: &mut ToolbarAction,
+    save_bar_action: &mut SaveBarAction,
 ) {
-    let btn_size = 44.0_f32;
-    let btn_pos = pos2((screen.right() - pad_r - btn_size).max(8.0), top_y);
+    let now = Instant::now();
+    let dt = now
+        .saturating_duration_since(visual.edge_dock_last_tick)
+        .as_secs_f32()
+        .clamp(0.001, 0.05);
+    visual.edge_dock_last_tick = now;
 
-    // Lapisan peredup latar saat menu terbuka: ketuk di mana saja di luar kartu untuk menutup
-    if visual.top_menu_open {
-        let scrim = match theme_mode {
-            ThemeMode::Dark => Color32::from_black_alpha(96),
-            ThemeMode::Light => Color32::from_black_alpha(44),
-        };
-        Area::new(Id::new("simpan_android_top_menu_scrim"))
+    if !visual.edge_dock_dragging {
+        let target = if visual.edge_dock_open { 1.0 } else { 0.0 };
+        let diff = target - visual.edge_dock_progress;
+        if diff.abs() <= 0.006 {
+            visual.edge_dock_progress = target;
+        } else {
+            let alpha = 1.0 - (-dt * 24.0).exp();
+            visual.edge_dock_progress = (visual.edge_dock_progress + diff * alpha).clamp(0.0, 1.0);
+            ctx.request_repaint();
+        }
+    }
+
+    let progress = visual.edge_dock_progress;
+    let dock_bottom_y = (composer_top_y - 12.0)
+        .max(safe_top + 260.0)
+        .min(screen.bottom() - 160.0);
+
+    // 1. Lapisan ketuk/geser-tutup latar belakang saat bilah terbuka
+    if progress > 0.05 {
+        let scrim_alpha = (38.0 * progress).round() as u8;
+        Area::new(Id::new("simpan_android_edge_dock_scrim"))
             .order(Order::Middle)
             .fixed_pos(screen.min)
             .interactable(true)
             .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter().rect_filled(rect, CornerRadius::ZERO, scrim);
-                if resp.clicked() {
-                    visual.top_menu_open = false;
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::ZERO,
+                    Color32::from_black_alpha(scrim_alpha),
+                );
+                if resp.drag_started() {
+                    visual.edge_dock_dragging = true;
+                }
+                if resp.dragged() {
+                    let dx = resp.drag_delta().x;
+                    if dx > 0.0 || visual.edge_dock_progress < 0.99 {
+                        visual.edge_dock_progress =
+                            (visual.edge_dock_progress - dx / 64.0).clamp(0.0, 1.0);
+                        ctx.request_repaint();
+                    }
+                }
+                if resp.drag_stopped() {
+                    visual.edge_dock_dragging = false;
+                    visual.edge_dock_open = visual.edge_dock_progress >= 0.72;
+                    ctx.request_repaint();
+                } else if resp.clicked() {
+                    visual.edge_dock_open = false;
+                    visual.edge_dock_dragging = false;
+                    ctx.request_repaint();
                 }
             });
     }
 
-    // Tombol tunggal pojok kanan atas (naik ke Foreground saat menu terbuka agar tetap tajam)
-    let trigger_order = if visual.top_menu_open {
-        Order::Foreground
-    } else {
-        Order::Middle
-    };
-    Area::new(Id::new("simpan_android_top_menu_trigger"))
-        .order(trigger_order)
-        .fixed_pos(btn_pos)
-        .show(ctx, |ui| {
-            let (hit_rect, resp) = ui.allocate_exact_size(vec2(btn_size, btn_size), Sense::click());
-            if ui.is_rect_visible(hit_rect) {
-                let center = hit_rect.center();
-                let radius = 20.0_f32;
-                let fill = if visual.top_menu_open {
-                    colors.chip_active_bg
-                } else if resp.is_pointer_button_down_on() {
-                    colors.circle_pressed
-                } else {
-                    colors.composer_bg
-                };
-                let border = if visual.top_menu_open {
-                    Stroke::new(1.4_f32, colors.chip_active_border)
-                } else {
-                    Stroke::new(1.0_f32, colors.composer_border)
-                };
-                let icon_color = if visual.top_menu_open {
-                    colors.chip_active_fg
-                } else {
-                    colors.text_primary
-                };
+    // 2. Pegangan pil tipis di tepi kanan (tampil halus saat bilah tertutup / hampir tertutup)
+    if progress < 0.85 {
+        let handle_zone_w = 34.0_f32;
+        let handle_zone_h = 160.0_f32;
+        let handle_center_y = (dock_bottom_y - 96.0).clamp(
+            safe_top + 110.0,
+            (screen.bottom() - 190.0).max(safe_top + 110.0),
+        );
+        let zone_pos = pos2(
+            screen.right() - handle_zone_w,
+            handle_center_y - handle_zone_h * 0.5,
+        );
 
-                ui.painter().circle(center, radius, fill, border);
-                let icon_rect = Rect::from_center_size(center, vec2(19.0, 19.0));
-                paint_icon(ui.painter(), icon_rect, IconKind::Settings, icon_color);
-            }
+        Area::new(Id::new("simpan_android_edge_handle"))
+            .order(Order::Foreground)
+            .fixed_pos(zone_pos)
+            .show(ctx, |ui| {
+                let (zone_rect, resp) = ui.allocate_exact_size(
+                    vec2(handle_zone_w, handle_zone_h),
+                    Sense::click_and_drag(),
+                );
 
-            if resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(if visual.top_menu_open {
-                    "Tutup menu"
-                } else {
-                    "Buka menu"
-                })
-                .clicked()
-            {
-                visual.top_menu_open = !visual.top_menu_open;
-                if visual.top_menu_open {
+                if resp.drag_started() {
+                    visual.edge_dock_dragging = true;
                     if let Some(input_id) = visual.url_input_id {
                         ctx.memory_mut(|m| m.surrender_focus(input_id));
                     }
                 }
-            }
-        });
+                if resp.dragged() {
+                    let dx = resp.drag_delta().x;
+                    visual.edge_dock_progress =
+                        (visual.edge_dock_progress - dx / 64.0).clamp(0.0, 1.0);
+                    ctx.request_repaint();
+                }
+                if resp.drag_stopped() {
+                    visual.edge_dock_dragging = false;
+                    visual.edge_dock_open = visual.edge_dock_progress >= 0.22;
+                    ctx.request_repaint();
+                } else if resp.clicked() {
+                    visual.edge_dock_dragging = false;
+                    visual.edge_dock_open = true;
+                    if let Some(input_id) = visual.url_input_id {
+                        ctx.memory_mut(|m| m.surrender_focus(input_id));
+                    }
+                    ctx.request_repaint();
+                }
 
-    if !visual.top_menu_open {
-        return;
+                // Gambar pil tipis vertikal di tepi kanan persis gaya `See`
+                let fade = (1.0 - progress * 1.4).clamp(0.0, 1.0);
+                if fade > 0.02 {
+                    let pill_w = 4.5_f32;
+                    let pill_h = 72.0_f32;
+                    let pill_rect = Rect::from_center_size(
+                        pos2(zone_rect.right() - 6.0, zone_rect.center().y),
+                        vec2(pill_w, pill_h),
+                    );
+                    let base_alpha = if resp.is_pointer_button_down_on() || resp.dragged() {
+                        215.0
+                    } else {
+                        128.0
+                    };
+                    let pill_col = Color32::from_rgba_unmultiplied(
+                        0xC4,
+                        0xCC,
+                        0xDA,
+                        (base_alpha * fade).round() as u8,
+                    );
+                    ui.painter()
+                        .rect_filled(pill_rect, CornerRadius::same(3), pill_col);
+                }
+            });
     }
 
-    // Kartu menu melayang ringkas tanpa duplikasi (Riwayat, Unduh massal, Pengaturan)
-    let menu_w = 216.0_f32.min((screen.width() - 24.0).max(188.0));
-    let menu_pos = pos2(
-        (screen.right() - pad_r - menu_w).max(12.0),
-        btn_pos.y + btn_size + 8.0,
-    );
+    // 3. Kapsul vertikal mengambang tepi kanan (meluncur mulus dari kanan saat digeser)
+    if progress > 0.01 {
+        let dock_w = 54.0_f32;
+        let has_clear = finished_count > 0;
+        let capsule_h = 224.0_f32;
+        let top_btn_extra = if has_clear { 60.0 } else { 0.0 };
+        let total_h = capsule_h + top_btn_extra;
 
-    Area::new(Id::new("simpan_android_top_menu_popover"))
-        .order(Order::Foreground)
-        .fixed_pos(menu_pos)
-        .show(ctx, |ui| {
-            Frame::NONE
-                .fill(Color32::from_rgb(0x16, 0x1A, 0x22))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5E, 0x68, 0x7C)))
-                .corner_radius(CornerRadius::same(18))
-                .inner_margin(Margin::symmetric(8, 8))
-                .show(ui, |ui| {
-                    ui.set_width(menu_w - 16.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
+        let x_shown = screen.right() - (10.0 + safe_right) - dock_w;
+        let x_hidden = screen.right() + 6.0;
+        let dock_x = x_hidden + (x_shown - x_hidden) * progress;
+        let dock_y = (dock_bottom_y - total_h).max(safe_top + 14.0);
 
-                    if android_menu_row(ui, colors, IconKind::History, "Riwayat", history_open)
-                        .clicked()
-                    {
-                        visual.top_menu_open = false;
-                        *toolbar_action = ToolbarAction::ToggleHistory;
+        Area::new(Id::new("simpan_android_edge_dock_panel"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2(dock_x, dock_y))
+            .show(ctx, |ui| {
+                ui.set_width(dock_w);
+                ui.spacing_mut().item_spacing.y = 8.0;
+
+                // Tombol bulat terpisah di atas kapsul: `Bersihkan` (muncul saat ada unduhan selesai)
+                let mut dock_drag_started = false;
+                let mut dock_drag_dx = 0.0_f32;
+                let mut dock_drag_stopped = false;
+                if has_clear {
+                    let (outer_rect, clear_resp) =
+                        ui.allocate_exact_size(vec2(dock_w, 52.0), Sense::click_and_drag());
+                    dock_drag_started |= clear_resp.drag_started();
+                    if clear_resp.dragged() {
+                        dock_drag_dx += clear_resp.drag_delta().x;
                     }
-
-                    if android_menu_row(ui, colors, IconKind::BatchList, "Unduh massal", false)
-                        .clicked()
-                    {
-                        visual.top_menu_open = false;
-                        *toolbar_action = ToolbarAction::OpenBatch;
-                    }
-
-                    ui.add_space(4.0);
-                    let (div_rect, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                    ui.painter().rect_filled(
-                        div_rect,
-                        CornerRadius::ZERO,
-                        Color32::from_rgb(0x2A, 0x30, 0x3D),
-                    );
-                    ui.add_space(4.0);
-
-                    if android_menu_row(ui, colors, IconKind::Settings, "Pengaturan", false)
-                        .clicked()
-                    {
-                        visual.top_menu_open = false;
-                        *toolbar_action = ToolbarAction::OpenSettings {
-                            expand_advanced: false,
+                    dock_drag_stopped |= clear_resp.drag_stopped();
+                    if ui.is_rect_visible(outer_rect) {
+                        let center = outer_rect.center();
+                        ui.painter().circle(
+                            center,
+                            25.0,
+                            Color32::from_rgb(0x16, 0x1A, 0x22),
+                            Stroke::new(1.0_f32, Color32::from_rgb(0x2F, 0x36, 0x45)),
+                        );
+                        let inner_fill = if clear_resp.is_pointer_button_down_on() {
+                            Color32::from_rgb(0x34, 0x3C, 0x4C)
+                        } else {
+                            Color32::from_rgb(0x23, 0x28, 0x33)
                         };
+                        ui.painter().circle_filled(center, 19.0, inner_fill);
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(center, vec2(18.0, 18.0)),
+                            IconKind::Trash,
+                            Color32::from_rgb(0xFB, 0x71, 0x85),
+                        );
                     }
-                });
-        });
+                    if clear_resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Bersihkan unduhan selesai")
+                        .clicked()
+                    {
+                        visual.edge_dock_open = false;
+                        *toolbar_action = ToolbarAction::ClearFinished;
+                    }
+                }
+
+                // Kapsul utama vertikal gelap bergaya `See`
+                Frame::NONE
+                    .fill(Color32::from_rgb(0x16, 0x1A, 0x22))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x2F, 0x36, 0x45)))
+                    .corner_radius(CornerRadius::same(27))
+                    .inner_margin(Margin::symmetric(5, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(dock_w - 10.0);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+
+                        let r = android_dock_circle_btn(
+                            ui,
+                            colors,
+                            IconKind::History,
+                            "Riwayat unduhan",
+                            history_open,
+                        );
+                        dock_drag_started |= r.drag_started();
+                        if r.dragged() {
+                            dock_drag_dx += r.drag_delta().x;
+                        }
+                        dock_drag_stopped |= r.drag_stopped();
+                        if r.clicked() {
+                            visual.edge_dock_open = false;
+                            *toolbar_action = ToolbarAction::ToggleHistory;
+                        }
+
+                        let r = android_dock_circle_btn(
+                            ui,
+                            colors,
+                            IconKind::BatchList,
+                            "Unduh massal",
+                            false,
+                        );
+                        dock_drag_started |= r.drag_started();
+                        if r.dragged() {
+                            dock_drag_dx += r.drag_delta().x;
+                        }
+                        dock_drag_stopped |= r.drag_stopped();
+                        if r.clicked() {
+                            visual.edge_dock_open = false;
+                            *toolbar_action = ToolbarAction::OpenBatch;
+                        }
+
+                        let r = android_dock_circle_btn(
+                            ui,
+                            colors,
+                            IconKind::FolderSolid,
+                            "Buka folder Download/Simpan",
+                            false,
+                        );
+                        dock_drag_started |= r.drag_started();
+                        if r.dragged() {
+                            dock_drag_dx += r.drag_delta().x;
+                        }
+                        dock_drag_stopped |= r.drag_stopped();
+                        if r.clicked() {
+                            visual.edge_dock_open = false;
+                            *save_bar_action = SaveBarAction::OpenFolder;
+                        }
+
+                        // Garis pemisah tipis persis kapsul `See` sebelum tombol Pengaturan
+                        let (div_rect, _) =
+                            ui.allocate_exact_size(vec2(dock_w - 10.0, 4.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                pos2(div_rect.left() + 8.0, div_rect.center().y),
+                                pos2(div_rect.right() - 8.0, div_rect.center().y),
+                            ],
+                            Stroke::new(1.0_f32, Color32::from_rgb(0x2C, 0x33, 0x42)),
+                        );
+
+                        let r = android_dock_circle_btn(
+                            ui,
+                            colors,
+                            IconKind::Settings,
+                            "Pengaturan",
+                            false,
+                        );
+                        dock_drag_started |= r.drag_started();
+                        if r.dragged() {
+                            dock_drag_dx += r.drag_delta().x;
+                        }
+                        dock_drag_stopped |= r.drag_stopped();
+                        if r.clicked() {
+                            visual.edge_dock_open = false;
+                            *toolbar_action = ToolbarAction::OpenSettings {
+                                expand_advanced: false,
+                            };
+                        }
+                    });
+
+                if dock_drag_started {
+                    visual.edge_dock_dragging = true;
+                }
+                if dock_drag_dx.abs() > 0.0 {
+                    visual.edge_dock_progress =
+                        (visual.edge_dock_progress - dock_drag_dx / 64.0).clamp(0.0, 1.0);
+                    ctx.request_repaint();
+                }
+                if dock_drag_stopped {
+                    visual.edge_dock_dragging = false;
+                    visual.edge_dock_open = visual.edge_dock_progress >= 0.72;
+                    ctx.request_repaint();
+                }
+            });
+    }
 }
 
-/// Satu baris item menu terpadu (tinggi sentuh 46 dp >= 44 dp, ikon kiri + label kontras AA).
-fn android_menu_row(
+/// Tombol ikon bundar 44x44 dp di dalam kapsul geser tepi kanan bergaya `See`.
+fn android_dock_circle_btn(
     ui: &mut Ui,
     colors: &AndroidColors,
     icon: IconKind,
-    label: &str,
+    tooltip: &str,
     active: bool,
 ) -> egui::Response {
-    let row_w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 46.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let fill = if resp.is_pointer_button_down_on() || resp.hovered() {
-            colors.circle_pressed
+    let (hit_rect, resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click_and_drag());
+    if ui.is_rect_visible(hit_rect) {
+        let center = hit_rect.center();
+        let radius = 19.0_f32;
+        let fill = if resp.is_pointer_button_down_on() {
+            Color32::from_rgb(0x34, 0x3C, 0x4C)
         } else if active {
             colors.chip_active_bg
         } else {
-            Color32::TRANSPARENT
+            Color32::from_rgb(0x23, 0x28, 0x33)
         };
-        if fill != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+        ui.painter().circle_filled(center, radius, fill);
+        if active {
+            ui.painter().circle_stroke(
+                center,
+                radius,
+                Stroke::new(1.4_f32, colors.chip_active_border),
+            );
         }
-        let fg = if active {
+        let icon_fg = if active {
             colors.chip_active_fg
         } else {
             colors.text_primary
         };
-        let icon_rect =
-            Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
-        paint_icon(ui.painter(), icon_rect, icon, fg);
-        ui.painter().text(
-            pos2(icon_rect.right() + 12.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(14.5),
-            fg,
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(center, vec2(18.0, 18.0)),
+            icon,
+            icon_fg,
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
 }
 
 /// Tombol ikon bundar 36 dp dengan kotak sentuh penuh `44x44 dp` (ramah ibu jari, WCAG R-03).
@@ -1607,71 +1799,43 @@ fn show_android_downloads_stage(
         ),
     };
 
-    // Header ringkas melayang: sisakan 52 dp di kanan agar sejajar bersih di samping tombol
-    // Pengaturan tunggal pojok kanan atas tanpa pernah bertabrakan.
-    let header_w = (ui.available_width() - 52.0).max(160.0);
+    // Header ringkas layar penuh tanpa tombol berjejal (aksi Folder, Bersihkan & Pengaturan
+    // kini rapi di bilah geser tepi kanan).
+    let active_count = tasks.len().saturating_sub(finished_count);
+    let status_summary = if active_count > 0 && finished_count > 0 {
+        format!("{active_count} berjalan · {finished_count} selesai")
+    } else if active_count > 0 {
+        format!("{active_count} berjalan")
+    } else if finished_count > 0 {
+        format!("{finished_count} selesai")
+    } else {
+        String::new()
+    };
+
+    let _ = (toolbar_action, save_bar_action);
     Frame::NONE
         .fill(colors.card_bg)
         .stroke(Stroke::new(1.0_f32, colors.card_border))
         .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin {
-            left: 14,
-            right: 8,
-            top: 4,
-            bottom: 4,
-        })
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.set_width((header_w - 22.0).max(138.0));
-            ui.set_height(44.0);
-            ui.horizontal_centered(|ui| {
+            ui.set_width((ui.available_width() - 28.0).max(160.0));
+            ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(header_title)
                         .size(15.0)
                         .strong()
                         .color(colors.text_primary),
                 );
-
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 44.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-
-                        if finished_count > 0 {
-                            let clear_btn = egui::Button::new(
-                                RichText::new("Bersihkan")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(colors.text_primary),
-                            )
-                            .fill(colors.circle_bg)
-                            .stroke(Stroke::new(1.0_f32, colors.composer_border))
-                            .corner_radius(CornerRadius::same(10))
-                            .min_size(vec2(82.0, 36.0));
-                            if ui
-                                .add(clear_btn)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                *toolbar_action = ToolbarAction::ClearFinished;
-                            }
-                        }
-
-                        if android_circle_button(
-                            ui,
-                            colors,
-                            IconKind::FolderSolid,
-                            "Buka folder Download/Simpan",
-                            false,
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            *save_bar_action = SaveBarAction::OpenFolder;
-                        }
-                    },
-                );
+                if !status_summary.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(status_summary)
+                                .size(12.5)
+                                .color(colors.text_secondary),
+                        );
+                    });
+                }
             });
         });
 
