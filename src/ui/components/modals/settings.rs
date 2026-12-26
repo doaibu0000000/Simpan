@@ -406,7 +406,7 @@ pub fn show_settings_modal(
                                 }
                             });
 
-                            // Grup 3: Folder, Platform & Lanjutan
+                            // Grup 3: Folder & Lanjutan (tanpa duplikasi daftar Platform)
                             android_sheet_group(ui, group_bg, |ui| {
                                 if android_link_row(
                                     ui,
@@ -417,17 +417,6 @@ pub fn show_settings_modal(
                                     tonal_pressed,
                                 ) {
                                     action = SettingsAction::OpenFolder;
-                                }
-                                paint_settings_divider(ui, divider_col);
-                                if android_link_row(
-                                    ui,
-                                    "Platform",
-                                    "7 didukung",
-                                    text_primary,
-                                    accent_link,
-                                    tonal_pressed,
-                                ) {
-                                    action = SettingsAction::OpenPlatforms;
                                 }
                                 paint_settings_divider(ui, divider_col);
 

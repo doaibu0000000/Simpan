@@ -48,6 +48,11 @@ const WALLPAPER_RAW_LEN: usize = WALLPAPER_ROW_BYTES * WALLPAPER_H;
 /// Data ubin pola doodle gelap (`chat_wallpaper.zbin`, 23 KB).
 static WALLPAPER_ZBIN: &[u8] = include_bytes!("../../assets/chat_wallpaper.zbin");
 
+/// Atlas 7 logo brand resmi resolusi tinggi (`448x64` RGBA, 7 slot `64x64`:
+/// TikTok, YouTube, Facebook, Instagram, Threads, X, Pinterest).
+static PLATFORM_LOGOS_PNG: &[u8] = include_bytes!("../../assets/platform_logos.png");
+const PLATFORM_LOGO_SLOTS: usize = 7;
+
 /// Ukuran buffer animasi orbit 7 kelopak (`186x186` px = 1.5x dari ukuran tampil `124x124` dp).
 const ORBIT_TEX_DIM: usize = 186;
 const ORBIT_DISPLAY_DP: f32 = 124.0;
@@ -169,6 +174,7 @@ pub fn android_canvas_rgb(mode: ThemeMode) -> [u8; 3] {
 pub struct AndroidVisualState {
     wallpaper_tex: Option<TextureHandle>,
     wallpaper_theme: Option<ThemeMode>,
+    platform_logos_tex: Option<TextureHandle>,
     orbit_tex: Option<TextureHandle>,
     orbit_pixels: Vec<Color32>,
     orbit_started_at: Instant,
@@ -184,6 +190,7 @@ impl Default for AndroidVisualState {
         Self {
             wallpaper_tex: None,
             wallpaper_theme: None,
+            platform_logos_tex: None,
             orbit_tex: None,
             orbit_pixels: Vec::new(),
             orbit_started_at: Instant::now(),
@@ -218,6 +225,24 @@ impl AndroidVisualState {
         self.wallpaper_tex
             .as_ref()
             .expect("tekstur wallpaper selalu terinisialisasi")
+    }
+
+    fn ensure_platform_logos(&mut self, ctx: &Context) -> egui::TextureId {
+        if self.platform_logos_tex.is_none() {
+            let img = decode_platform_logos_atlas();
+            let opts = TextureOptions {
+                magnification: TextureFilter::Linear,
+                minification: TextureFilter::Linear,
+                wrap_mode: TextureWrapMode::ClampToEdge,
+                mipmap_mode: Some(TextureFilter::Linear),
+            };
+            self.platform_logos_tex =
+                Some(ctx.load_texture("simpan_android_platform_logos", img, opts));
+        }
+        self.platform_logos_tex
+            .as_ref()
+            .expect("atlas logo platform selalu terinisialisasi")
+            .id()
     }
 
     fn current_orbit_time(&self) -> f32 {
@@ -973,120 +998,48 @@ fn paint_link_icon(painter: &Painter, rect: Rect, color: Color32) {
     painter.line_segment([p(0.36, 0.64), p(0.64, 0.36)], stroke);
 }
 
-/// Menggambar ikon vektor tajam khusus masing-masing chip platform (`Auto` + 7 platform Simpan).
-fn paint_platform_chip_icon(
-    painter: &Painter,
-    rect: Rect,
-    platform: Option<Platform>,
-    color: Color32,
-) {
-    let s = rect.width().min(rect.height());
-    let stroke = Stroke::new((s * 0.115).clamp(1.2, 1.75), color);
+/// Mendekode atlas PNG 7 logo resmi brand (`448x64`) menjadi `ColorImage` premultiplied
+/// tajam untuk bilah chip platform Android.
+pub fn decode_platform_logos_atlas() -> ColorImage {
+    match crate::ui::image_decode::decode_rgba_image(PLATFORM_LOGOS_PNG, None) {
+        Ok((w, h, rgba)) => ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+        Err(_) => ColorImage::filled([PLATFORM_LOGO_SLOTS, 1], Color32::TRANSPARENT),
+    }
+}
+
+/// Indeks slot atlas (`0..7`) pada `assets/platform_logos.png` untuk tiap platform.
+const fn platform_logo_slot(platform: Platform) -> usize {
+    match platform {
+        Platform::TikTok => 0,
+        Platform::YouTube => 1,
+        Platform::Facebook => 2,
+        Platform::Instagram => 3,
+        Platform::Threads => 4,
+        Platform::X => 5,
+        Platform::Pinterest => 6,
+    }
+}
+
+/// Menggambar ikon petir geometris khusus chip `Auto`.
+fn paint_auto_bolt_icon(painter: &Painter, rect: Rect, color: Color32) {
     let p = |nx: f32, ny: f32| {
         pos2(
             rect.left() + nx * rect.width(),
             rect.top() + ny * rect.height(),
         )
     };
-    match platform {
-        None => {
-            // Ikon petir geometris `Auto` mengikuti referensi pengguna
-            let upper = vec![p(0.58, 0.08), p(0.20, 0.54), p(0.52, 0.54)];
-            let lower = vec![p(0.48, 0.46), p(0.80, 0.46), p(0.42, 0.92)];
-            painter.add(egui::Shape::convex_polygon(upper, color, Stroke::NONE));
-            painter.add(egui::Shape::convex_polygon(lower, color, Stroke::NONE));
-        }
-        Some(Platform::TikTok) => {
-            // Not musik khas TikTok: batang tegak, lengkungan bendera kanan atas, lingkar bawah kiri
-            painter.line_segment([p(0.54, 0.16), p(0.54, 0.70)], stroke);
-            let flag = vec![p(0.54, 0.18), p(0.64, 0.30), p(0.80, 0.34)];
-            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
-                flag, stroke,
-            )));
-            let hook = vec![
-                p(0.54, 0.70),
-                p(0.50, 0.82),
-                p(0.38, 0.86),
-                p(0.26, 0.80),
-                p(0.24, 0.68),
-                p(0.32, 0.58),
-                p(0.43, 0.58),
-            ];
-            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
-                hook, stroke,
-            )));
-        }
-        Some(Platform::YouTube) => {
-            // Bingkai layar membulat + segitiga play tengah
-            let box_rect = Rect::from_min_max(p(0.08, 0.20), p(0.92, 0.80));
-            painter.rect_stroke(box_rect, CornerRadius::same(3), stroke, StrokeKind::Inside);
-            let tri = vec![p(0.42, 0.36), p(0.67, 0.50), p(0.42, 0.64)];
-            painter.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
-        }
-        Some(Platform::Facebook) => {
-            // Lingkaran + huruf f geometris rapi
-            painter.circle_stroke(rect.center(), s * 0.43, stroke);
-            let stem = vec![p(0.52, 0.88), p(0.52, 0.34), p(0.58, 0.26), p(0.68, 0.26)];
-            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
-                stem, stroke,
-            )));
-            painter.line_segment([p(0.40, 0.52), p(0.64, 0.52)], stroke);
-        }
-        Some(Platform::Instagram) => {
-            // Kamera persegi membulat ramping + lensa berongga jelas + titik jendela bidik
-            let cam_stroke = Stroke::new((s * 0.088).clamp(1.1, 1.35), color);
-            let body = Rect::from_min_max(p(0.10, 0.10), p(0.90, 0.90));
-            painter.rect_stroke(body, CornerRadius::same(3), cam_stroke, StrokeKind::Inside);
-            painter.circle_stroke(rect.center(), s * 0.19, cam_stroke);
-            painter.circle_filled(p(0.73, 0.27), (s * 0.055).max(0.9), color);
-        }
-        Some(Platform::Threads) => {
-            // Spiral @ khas Threads
-            painter.circle_stroke(rect.center(), s * 0.16, stroke);
-            let steps = 16;
-            let r = s * 0.39;
-            let start = -0.35_f32;
-            let end = 5.25_f32;
-            let mut prev = pos2(
-                rect.center().x + start.cos() * r,
-                rect.center().y + start.sin() * r,
-            );
-            for i in 1..=steps {
-                let a = start + (end - start) * (i as f32 / steps as f32);
-                let next = pos2(rect.center().x + a.cos() * r, rect.center().y + a.sin() * r);
-                painter.line_segment([prev, next], stroke);
-                prev = next;
-            }
-            painter.line_segment([p(0.66, 0.34), p(0.66, 0.60)], stroke);
-        }
-        Some(Platform::X) => {
-            let x_stroke = Stroke::new((s * 0.14).clamp(1.5, 2.1), color);
-            painter.line_segment([p(0.20, 0.18), p(0.80, 0.82)], x_stroke);
-            painter.line_segment([p(0.80, 0.18), p(0.20, 0.82)], x_stroke);
-        }
-        Some(Platform::Pinterest) => {
-            painter.circle_stroke(rect.center(), s * 0.43, stroke);
-            painter.line_segment([p(0.44, 0.84), p(0.44, 0.26)], stroke);
-            let loop_pts = vec![
-                p(0.44, 0.26),
-                p(0.62, 0.26),
-                p(0.70, 0.36),
-                p(0.68, 0.50),
-                p(0.58, 0.58),
-                p(0.44, 0.56),
-            ];
-            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
-                loop_pts, stroke,
-            )));
-        }
-    }
+    let upper = vec![p(0.58, 0.08), p(0.20, 0.54), p(0.52, 0.54)];
+    let lower = vec![p(0.48, 0.46), p(0.80, 0.46), p(0.42, 0.92)];
+    painter.add(egui::Shape::convex_polygon(upper, color, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(lower, color, Stroke::NONE));
 }
 
-/// Bilah gulir horizontal pemilih platform (`Auto`, `TikTok`, `YouTube`, `Facebook`,
-/// `Instagram`, `Threads`, `X`, `Pinterest`) dengan target sentuh 44 dp tinggi.
+/// Bilah gulir horizontal pemilih platform (`Auto` + 7 logo resmi berwarna asli)
+/// dengan target sentuh 44 dp tinggi.
 fn show_platform_chip_strip(
     ui: &mut Ui,
     colors: &AndroidColors,
+    logos_tex_id: egui::TextureId,
     selected_platform: &mut Option<Platform>,
     live_detected: Option<&ParsedPlatformUrl>,
 ) {
@@ -1109,7 +1062,8 @@ fn show_platform_chip_strip(
                         colors.chip_fg
                     };
                     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-                    let pill_w = 11.0 + 14.0 + 6.0 + galley.size().x + 12.0;
+                    let icon_dim = if platform_opt.is_some() { 16.0 } else { 14.0 };
+                    let pill_w = 11.0 + icon_dim + 6.0 + galley.size().x + 12.0;
 
                     // Target sentuh 44 dp penuh secara vertikal, pil visual ramping 36 dp di tengah
                     let (hit_rect, resp) =
@@ -1138,10 +1092,32 @@ fn show_platform_chip_strip(
                         );
 
                         let icon_rect = Rect::from_center_size(
-                            pos2(pill_rect.left() + 18.0, pill_rect.center().y),
-                            vec2(14.0, 14.0),
+                            pos2(
+                                pill_rect.left() + 11.0 + icon_dim * 0.5,
+                                pill_rect.center().y,
+                            ),
+                            vec2(icon_dim, icon_dim),
                         );
-                        paint_platform_chip_icon(ui.painter(), icon_rect, platform_opt, fg);
+                        match platform_opt {
+                            None => paint_auto_bolt_icon(ui.painter(), icon_rect, fg),
+                            Some(platform) => {
+                                let slot = platform_logo_slot(platform) as f32;
+                                let step = 1.0 / PLATFORM_LOGO_SLOTS as f32;
+                                let pad_u = 0.0015;
+                                let uv = Rect::from_min_max(
+                                    pos2(slot * step + pad_u, 0.0),
+                                    pos2((slot + 1.0) * step - pad_u, 1.0),
+                                );
+                                ui.painter().add(egui::Shape::Rect(
+                                    RectShape::filled(
+                                        icon_rect,
+                                        CornerRadius::ZERO,
+                                        Color32::WHITE,
+                                    )
+                                    .with_texture(logos_tex_id, uv),
+                                ));
+                            }
+                        }
 
                         let text_pos = pos2(
                             icon_rect.right() + 6.0,
@@ -1188,7 +1164,14 @@ fn show_persistent_composer(
     toolbar_action: &mut ToolbarAction,
 ) {
     // 1. Bilah chip pemilih platform terpisah mengambang di atas kotak input
-    show_platform_chip_strip(ui, colors, &mut visual.selected_platform, live_detected);
+    let logos_tex_id = visual.ensure_platform_logos(ui.ctx());
+    show_platform_chip_strip(
+        ui,
+        colors,
+        logos_tex_id,
+        &mut visual.selected_platform,
+        live_detected,
+    );
 
     let input_focused = visual
         .url_input_id
@@ -2360,5 +2343,27 @@ mod tests {
             Platform::YouTube,
             Some(Platform::TikTok)
         ));
+    }
+
+    #[test]
+    fn official_platform_logos_atlas_decodes_all_seven_brand_slots() {
+        let atlas = decode_platform_logos_atlas();
+        assert_eq!(atlas.size, [448, 64]);
+        assert_eq!(atlas.pixels[0].a(), 0, "latar atlas harus transparan");
+        for slot in 0..PLATFORM_LOGO_SLOTS {
+            let x0 = slot * 64;
+            let mut opaque = 0usize;
+            for y in 0..64 {
+                for x in x0..x0 + 64 {
+                    if atlas.pixels[y * 448 + x].a() > 200 {
+                        opaque += 1;
+                    }
+                }
+            }
+            assert!(
+                opaque > 400,
+                "slot logo brand #{slot} harus berisi piksel logo yang jelas"
+            );
+        }
     }
 }
