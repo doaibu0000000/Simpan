@@ -92,19 +92,22 @@ mod imp {
         let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr.cast()) }) else {
             return;
         };
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return;
-        };
-        let activity_local = unsafe { JObject::from_raw(activity_ptr.cast()) };
-        let Ok(activity_global) = env.new_global_ref(&activity_local) else {
-            return;
-        };
+        let (activity_global, api_level) = {
+            let Ok(mut env) = vm.attach_current_thread() else {
+                return;
+            };
+            let activity_local = unsafe { JObject::from_raw(activity_ptr.cast()) };
+            let Ok(activity_global) = env.new_global_ref(&activity_local) else {
+                return;
+            };
 
-        let api_level = env
-            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
-            .and_then(|v| v.i())
-            .unwrap_or(29);
-        clear_exc(&mut env);
+            let api_level = env
+                .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+                .and_then(|v| v.i())
+                .unwrap_or(29);
+            clear_exc(&mut env);
+            (activity_global, api_level)
+        };
 
         let base_internal = internal_data_path.unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
         let config_dir = base_internal.join("Simpan");

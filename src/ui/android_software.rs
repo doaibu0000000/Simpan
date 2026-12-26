@@ -132,12 +132,15 @@ impl AndroidSoftwareHost {
         }
     }
 
-    fn sync_safe_area_insets(&mut self, screen_w: u32, screen_h: u32, native_scale: f32) {
-        let Some(app) = self.app.as_mut() else {
-            return;
-        };
+    fn apply_safe_area_insets(
+        android_app: &AndroidApp,
+        app: &mut SimpanApp,
+        screen_w: u32,
+        screen_h: u32,
+        native_scale: f32,
+    ) {
         let scale = native_scale.max(1.0);
-        let content = self.android_app.content_rect();
+        let content = android_app.content_rect();
         let top_px = content.top.max(0) as f32;
         let bottom_px = if content.bottom > 0 && (content.bottom as u32) <= screen_h {
             (screen_h as i32 - content.bottom).max(0) as f32
@@ -206,7 +209,13 @@ impl AndroidSoftwareHost {
             self.last_geometry = (buf_w, buf_h);
         }
 
-        self.sync_safe_area_insets(size.width, size.height, native_scale);
+        Self::apply_safe_area_insets(
+            &self.android_app,
+            app,
+            size.width,
+            size.height,
+            native_scale,
+        );
 
         let raw_input = egui_state.take_egui_input(window);
         let full_output = self.egui_ctx.run(raw_input, |ctx| {

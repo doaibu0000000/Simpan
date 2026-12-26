@@ -436,6 +436,7 @@ struct YtDlpStagingGuard {
     dir: PathBuf,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Drop for YtDlpStagingGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
