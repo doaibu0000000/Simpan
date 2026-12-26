@@ -61,7 +61,6 @@ pub struct AndroidColors {
     pub composer_bg: Color32,
     pub composer_border: Color32,
     pub composer_border_focus: Color32,
-    pub input_bg: Color32,
     pub chip_bg: Color32,
     pub chip_border: Color32,
     pub chip_fg: Color32,
@@ -98,7 +97,6 @@ impl AndroidColors {
                 composer_bg: Color32::from_rgb(0x20, 0x1F, 0x21),
                 composer_border: Color32::from_rgb(0x66, 0x65, 0x6C),
                 composer_border_focus: Color32::from_rgb(0x78, 0x77, 0x80),
-                input_bg: Color32::from_rgb(0x15, 0x17, 0x1D),
                 chip_bg: Color32::from_rgb(0x16, 0x1A, 0x20),
                 chip_border: Color32::from_rgb(0x5E, 0x65, 0x73),
                 chip_fg: Color32::from_rgb(0xC6, 0xCD, 0xD6),
@@ -131,8 +129,7 @@ impl AndroidColors {
                 composer_bg: Color32::WHITE,
                 composer_border: Color32::from_rgb(0x71, 0x71, 0x7A),
                 composer_border_focus: Color32::from_rgb(0x00, 0x7A, 0x82),
-                input_bg: Color32::from_rgb(0xF4, 0xF5, 0xF7),
-                chip_bg: Color32::from_rgb(0xF5, 0xF6, 0xF8),
+                chip_bg: Color32::WHITE,
                 chip_border: Color32::from_rgb(0x71, 0x71, 0x7A),
                 chip_fg: Color32::from_rgb(0x27, 0x27, 0x2A),
                 chip_active_bg: Color32::from_rgb(0xE2, 0xF4, 0xF6),
@@ -951,12 +948,11 @@ fn show_platform_chip_strip(
         });
 }
 
-/// Bilah input bawah permanen (selalu terbuka tetap tanpa mengecil):
-/// baris 1 pemilih platform gulir horizontal (`Auto`, `TikTok`, `YouTube`, `Facebook`,
-/// `Instagram`, `Threads`, `X`, `Pinterest`),
-/// baris 2 kotak tautan berikon rantai + bersihkan saat terisi,
-/// baris 3 tombol cepat `Tempel`, 3 ikon utilitas (`Riwayat`, `Massal`, `Pengaturan`),
-/// dan tombol aksi utama `Unduh` aksen Cyan.
+/// Bilah input bawah permanen dengan dua blok terpisah:
+/// 1) Baris chip pemilih platform (`Auto`, `TikTok`, `YouTube`, `Facebook`, `Instagram`,
+///    `Threads`, `X`, `Pinterest`) mengambang lepas di atas latar doodle.
+/// 2) Kartu kotak input permanen terpisah di bawahnya (ikon tautan + input `16 px` +
+///    tombol `Tempel`, `Riwayat`, `Massal`, `Pengaturan`, dan `Unduh`).
 #[allow(clippy::too_many_arguments)]
 fn show_persistent_composer(
     ui: &mut Ui,
@@ -970,6 +966,9 @@ fn show_persistent_composer(
     playlist_preview_count: Option<usize>,
     toolbar_action: &mut ToolbarAction,
 ) {
+    // 1. Bilah chip pemilih platform terpisah mengambang di atas kotak input
+    show_platform_chip_strip(ui, colors, &mut visual.selected_platform, live_detected);
+
     let input_focused = visual
         .url_input_id
         .is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
@@ -979,99 +978,71 @@ fn show_persistent_composer(
         Stroke::new(1.0_f32, colors.composer_border)
     };
 
+    // 2. Kartu composer permanen terpisah di bawah chip platform
     Frame::NONE
         .fill(colors.composer_bg)
         .stroke(border_stroke)
         .corner_radius(CornerRadius::same(22))
         .inner_margin(Margin {
-            left: 12,
+            left: 14,
             right: 10,
-            top: 8,
+            top: 10,
             bottom: 10,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.0;
 
-            // Baris 1: Bilah chip pemilih platform (referensi pengguna)
-            show_platform_chip_strip(ui, colors, &mut visual.selected_platform, live_detected);
-
-            // Baris 2: Kotak input tautan berikon rantai (font 16 px) + tombol bersihkan `x` 44x44
+            // Baris 1 kartu: Ikon rantai + input tautan (font 16 px) + tombol bersihkan `x` 44x44
             let hint_str = platform_placeholder(visual.selected_platform);
-            Frame::NONE
-                .fill(colors.input_bg)
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if input_focused {
-                        colors.composer_border_focus
-                    } else {
-                        colors.card_divider
-                    },
-                ))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin {
-                    left: 10,
-                    right: 4,
-                    top: 1,
-                    bottom: 1,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (link_rect, _) =
-                            ui.allocate_exact_size(vec2(18.0, 44.0), Sense::hover());
-                        paint_link_icon(
-                            ui.painter(),
-                            Rect::from_center_size(link_rect.center(), vec2(16.0, 16.0)),
-                            colors.placeholder,
-                        );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (link_rect, _) = ui.allocate_exact_size(vec2(18.0, 44.0), Sense::hover());
+                paint_link_icon(
+                    ui.painter(),
+                    Rect::from_center_size(link_rect.center(), vec2(16.0, 16.0)),
+                    colors.placeholder,
+                );
 
-                        let clear_reserve = if url_text.is_empty() { 4.0 } else { 50.0 };
-                        let edit_w = (ui.available_width() - clear_reserve).max(110.0);
-                        let resp = ui.add(
-                            TextEdit::singleline(url_text)
-                                .id_salt("simpan_android_url_input")
-                                .font(FontId::proportional(16.0))
-                                .text_color(colors.text_primary)
-                                .hint_text(
-                                    RichText::new(hint_str).size(16.0).color(colors.placeholder),
-                                )
-                                .frame(false)
-                                .vertical_align(Align::Center)
-                                .min_size(vec2(edit_w, 44.0))
-                                .desired_width(edit_w),
-                        );
-                        visual.url_input_id = Some(resp.id);
+                let clear_reserve = if url_text.is_empty() { 4.0 } else { 50.0 };
+                let edit_w = (ui.available_width() - clear_reserve).max(110.0);
+                let resp = ui.add(
+                    TextEdit::singleline(url_text)
+                        .id_salt("simpan_android_url_input")
+                        .font(FontId::proportional(16.0))
+                        .text_color(colors.text_primary)
+                        .hint_text(RichText::new(hint_str).size(16.0).color(colors.placeholder))
+                        .frame(false)
+                        .vertical_align(Align::Center)
+                        .min_size(vec2(edit_w, 44.0))
+                        .desired_width(edit_w),
+                );
+                visual.url_input_id = Some(resp.id);
 
-                        if resp.changed() && has_multiple_url_lines(url_text) {
-                            let captured = std::mem::take(url_text);
-                            *toolbar_action = ToolbarAction::OpenBatchWithText(captured);
-                        }
+                if resp.changed() && has_multiple_url_lines(url_text) {
+                    let captured = std::mem::take(url_text);
+                    *toolbar_action = ToolbarAction::OpenBatchWithText(captured);
+                }
 
-                        if resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(Key::Enter))
-                            && !is_inspecting
-                        {
-                            *toolbar_action = ToolbarAction::InspectUrl;
-                        }
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !is_inspecting {
+                    *toolbar_action = ToolbarAction::InspectUrl;
+                }
 
-                        if !url_text.is_empty()
-                            && android_circle_button(
-                                ui,
-                                colors,
-                                IconKind::Close,
-                                "Bersihkan tautan",
-                                false,
-                                true,
-                                false,
-                            )
-                            .clicked()
-                        {
-                            *toolbar_action = ToolbarAction::ClearUrl;
-                        }
-                    });
-                });
+                if !url_text.is_empty()
+                    && android_circle_button(
+                        ui,
+                        colors,
+                        IconKind::Close,
+                        "Bersihkan tautan",
+                        false,
+                        true,
+                        false,
+                    )
+                    .clicked()
+                {
+                    *toolbar_action = ToolbarAction::ClearUrl;
+                }
+            });
 
             // Info platform terdeteksi langsung (jika tautan valid)
             if let Some(parsed) = live_detected {
