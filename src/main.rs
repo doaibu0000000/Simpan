@@ -8,15 +8,15 @@
 use std::sync::Arc;
 
 use egui::{IconData, ViewportBuilder};
+use simpan::ui::image_decode::decode_rgba_image;
 use simpan::ui::SimpanApp;
 
-const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon_window.png");
 
 fn load_app_icon() -> Option<IconData> {
-    let img = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
-    let (width, height) = img.dimensions();
+    let (width, height, rgba) = decode_rgba_image(APP_ICON_PNG, None).ok()?;
     Some(IconData {
-        rgba: img.into_raw(),
+        rgba,
         width,
         height,
     })

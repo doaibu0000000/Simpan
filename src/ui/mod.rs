@@ -3,6 +3,7 @@
 pub mod app;
 pub mod components;
 pub mod icons;
+pub mod image_decode;
 pub mod theme;
 pub mod thumbnails;
 

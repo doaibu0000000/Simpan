@@ -262,7 +262,7 @@ fn show_download_row_card(
                     .as_deref()
                     .and_then(|url| thumbnails.get_or_request(url, proxy_url, runtime, ui.ctx()));
                 if let Some(handle) = tex {
-                    let uv = cover_uv_rect(handle.resolution(), THUMB_W, THUMB_H);
+                    let uv = cover_uv_rect(handle.size(), THUMB_W, THUMB_H);
                     ui.painter().add(egui::Shape::Rect(
                         RectShape::filled(thumb_rect, CornerRadius::same(8), Color32::WHITE)
                             .with_texture(handle.id(), uv),

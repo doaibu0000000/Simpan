@@ -102,7 +102,7 @@ impl ToastManager {
         let mut triggered_action = None;
         let mut dismiss_id = None;
 
-        Area::new(Id::unique("simpan_toast_stack"))
+        Area::new(Id::new("simpan_toast_stack"))
             .order(Order::Tooltip)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -76.0))
             .show(ctx, |ui| {
@@ -119,7 +119,7 @@ impl ToastManager {
 
                     Frame::NONE
                         .fill(palette.surface)
-                        .stroke(Stroke::new(1.0, tone_color.gamma_multiply(0.55)))
+                        .stroke(Stroke::new(1.0_f32, tone_color.gamma_multiply(0.55)))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::symmetric(12, 10))
                         .shadow(Shadow {

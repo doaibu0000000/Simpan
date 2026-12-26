@@ -8,10 +8,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use egui::{pos2, ColorImage, Context, Rect, TextureFilter, TextureHandle, TextureOptions};
-use image::imageops::FilterType;
-use image::DynamicImage;
 
 use crate::core::http::fetch_bytes_blocking;
+use crate::ui::image_decode::decode_rgba_image;
 
 const MAX_CACHED_TEXTURES: usize = 64;
 const MAX_THUMBNAIL_BYTES: usize = 4 * 1024 * 1024;
@@ -153,50 +152,36 @@ impl ThumbnailCache {
     }
 }
 
-/// Menyesuaikan resolusi thumbnail secara proporsional hanya jika sisi terpanjang melebihi
-/// `THUMB_MAX_EDGE` (720 px) dengan filter `Lanczos3` agar gambar potret maupun lanskap
-/// selalu tampil super tajam tanpa buram.
-fn resize_thumbnail_preserving_sharpness(decoded: DynamicImage) -> DynamicImage {
-    if decoded.width() <= THUMB_MAX_EDGE && decoded.height() <= THUMB_MAX_EDGE {
-        decoded
-    } else {
-        decoded.resize(THUMB_MAX_EDGE, THUMB_MAX_EDGE, FilterType::Lanczos3)
-    }
-}
-
 fn fetch_and_decode_thumbnail(url: &str, proxy_url: Option<&str>) -> Result<ColorImage, String> {
     let bytes = fetch_bytes_blocking(url, proxy_url, THUMBNAIL_TIMEOUT, MAX_THUMBNAIL_BYTES)?;
-    let decoded = image::load_from_memory(&bytes)
-        .map_err(|err| format!("Gagal mendekode gambar thumbnail: {err}"))?;
-    let resized = resize_thumbnail_preserving_sharpness(decoded);
-    let rgba = resized.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    Ok(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+    let (width, height, rgba) = decode_rgba_image(&bytes, Some(THUMB_MAX_EDGE))?;
+    Ok(ColorImage::from_rgba_unmultiplied(
+        [width as usize, height as usize],
+        &rgba,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::RgbaImage;
+    use crate::ui::image_decode::compute_thumbnail_dimensions;
 
     #[test]
     fn portrait_thumbnail_preserves_hd_width_instead_of_crushing_to_76px() {
-        let img = DynamicImage::ImageRgba8(RgbaImage::new(576, 1024));
-        let resized = resize_thumbnail_preserving_sharpness(img);
-        assert_eq!(resized.width(), 405);
-        assert_eq!(resized.height(), 720);
+        let (w, h) = compute_thumbnail_dimensions(576, 1024, THUMB_MAX_EDGE);
+        assert_eq!(w, 405);
+        assert_eq!(h, 720);
     }
 
     #[test]
     fn landscape_and_small_thumbnails_never_upscale_or_over_shrink() {
-        let hd = DynamicImage::ImageRgba8(RgbaImage::new(1280, 720));
-        let resized_hd = resize_thumbnail_preserving_sharpness(hd);
-        assert_eq!(resized_hd.width(), 720);
-        assert_eq!(resized_hd.height(), 405);
-
-        let medium = DynamicImage::ImageRgba8(RgbaImage::new(480, 360));
-        let resized_medium = resize_thumbnail_preserving_sharpness(medium);
-        assert_eq!(resized_medium.width(), 480);
-        assert_eq!(resized_medium.height(), 360);
+        assert_eq!(
+            compute_thumbnail_dimensions(1280, 720, THUMB_MAX_EDGE),
+            (720, 405)
+        );
+        assert_eq!(
+            compute_thumbnail_dimensions(480, 360, THUMB_MAX_EDGE),
+            (480, 360)
+        );
     }
 }

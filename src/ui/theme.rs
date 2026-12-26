@@ -3,9 +3,12 @@
 //! Palet Gelap: Canvas `#1C1C1C`, Panel `#262626`, Elevated `#303030`, Aksen Cyan `#00C1CD`.
 //! Palet Terang: Canvas `#F4F5F7`, Panel `#FFFFFF`, Elevated `#F9FAFB`, Aksen Cyan `#00A5B0`.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use egui::{
-    Color32, Context, CornerRadius, FontId, Frame, Margin, Shadow, Stroke, Style, TextStyle,
-    Visuals,
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
+    Shadow, Stroke, Style, TextStyle, Visuals,
 };
 
 use crate::core::models::Platform;
@@ -156,6 +159,138 @@ impl SimpanPalette {
     }
 }
 
+/// Memuat font native sistem operasi langsung dari disk (0 byte tertanam di biner)
+/// agar aplikasi super ramping dan tetap menampilkan tipografi asli OS yang tajam.
+pub fn install_system_fonts(ctx: &Context) {
+    let mut fonts = FontDefinitions::empty();
+
+    #[cfg(target_os = "windows")]
+    let (prop_candidates, symbol_candidates, mono_candidates): (
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+    ) = {
+        let fonts_dir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("Fonts");
+        (
+            vec![
+                fonts_dir.join("segoeui.ttf"),
+                fonts_dir.join("arial.ttf"),
+                fonts_dir.join("tahoma.ttf"),
+            ],
+            vec![fonts_dir.join("seguisym.ttf")],
+            vec![fonts_dir.join("consola.ttf"), fonts_dir.join("lucon.ttf")],
+        )
+    };
+
+    #[cfg(target_os = "macos")]
+    let (prop_candidates, symbol_candidates, mono_candidates): (
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+    ) = (
+        vec![
+            PathBuf::from("/System/Library/Fonts/SFNS.ttf"),
+            PathBuf::from("/System/Library/Fonts/Supplemental/Arial.ttf"),
+            PathBuf::from("/System/Library/Fonts/Supplemental/Verdana.ttf"),
+        ],
+        vec![PathBuf::from(
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        )],
+        vec![
+            PathBuf::from("/System/Library/Fonts/SFNSMono.ttf"),
+            PathBuf::from("/System/Library/Fonts/Supplemental/Courier New.ttf"),
+        ],
+    );
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let (prop_candidates, symbol_candidates, mono_candidates): (
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+    ) = (
+        vec![
+            PathBuf::from("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+            PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+        ],
+        vec![PathBuf::from(
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+        )],
+        vec![
+            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf"),
+            PathBuf::from("/usr/share/fonts/TTF/DejaVuSansMono.ttf"),
+        ],
+    );
+
+    if let Some(bytes) = prop_candidates
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+    {
+        fonts
+            .font_data
+            .insert("sys_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .push("sys_ui".to_owned());
+    }
+
+    if let Some(bytes) = symbol_candidates
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+    {
+        fonts
+            .font_data
+            .insert("sys_sym".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .push("sys_sym".to_owned());
+    }
+
+    if let Some(bytes) = mono_candidates
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+    {
+        fonts
+            .font_data
+            .insert("sys_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("sys_mono".to_owned());
+    }
+
+    // Pastikan Monospace selalu punya fallback ke font UI utama & simbol
+    if fonts.font_data.contains_key("sys_ui") {
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("sys_ui".to_owned());
+    }
+    if fonts.font_data.contains_key("sys_sym") {
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("sys_sym".to_owned());
+    }
+
+    ctx.set_fonts(fonts);
+}
+
 /// Menerapkan palet & tipografi Simpan ke `egui::Context`.
 pub fn apply_simpan_theme(ctx: &Context, mode: ThemeMode) -> SimpanPalette {
     let p = SimpanPalette::for_mode(mode);
@@ -179,11 +314,11 @@ pub fn apply_simpan_theme(ctx: &Context, mode: ThemeMode) -> SimpanPalette {
     v.error_fg_color = p.danger;
 
     v.selection.bg_fill = p.accent_soft;
-    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(10);
-    v.window_stroke = Stroke::new(1.0, p.border);
+    v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_shadow = Shadow {
         offset: [0, 12],
         blur: 32,
@@ -194,34 +329,34 @@ pub fn apply_simpan_theme(ctx: &Context, mode: ThemeMode) -> SimpanPalette {
     // Gaya widget modern dengan sudut membulat lembut
     v.widgets.noninteractive.bg_fill = p.surface;
     v.widgets.noninteractive.weak_bg_fill = p.surface_subtle;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
     v.widgets.inactive.bg_fill = p.surface_subtle;
     v.widgets.inactive.weak_bg_fill = p.surface_subtle;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_input);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_input);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.inactive.corner_radius = CornerRadius::same(8);
 
     v.widgets.hovered.bg_fill = p.surface_hover;
     v.widgets.hovered.weak_bg_fill = p.surface_hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.hovered.corner_radius = CornerRadius::same(8);
     v.widgets.hovered.expansion = 0.0;
 
     v.widgets.active.bg_fill = p.surface_active;
     v.widgets.active.weak_bg_fill = p.surface_active;
-    v.widgets.active.bg_stroke = Stroke::new(1.2, p.accent);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.active.bg_stroke = Stroke::new(1.2_f32, p.accent);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.active.corner_radius = CornerRadius::same(8);
     v.widgets.active.expansion = 0.0;
 
     v.widgets.open.bg_fill = p.surface_hover;
     v.widgets.open.weak_bg_fill = p.surface_hover;
-    v.widgets.open.bg_stroke = Stroke::new(1.0, p.accent);
-    v.widgets.open.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.open.corner_radius = CornerRadius::same(8);
 
     // Tipografi bersih dan proporsional
@@ -260,7 +395,7 @@ pub fn apply_simpan_theme(ctx: &Context, mode: ThemeMode) -> SimpanPalette {
 pub fn card_frame(p: &SimpanPalette) -> Frame {
     Frame::NONE
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(12, 10))
 }
@@ -275,7 +410,7 @@ pub fn pill_frame(p: &SimpanPalette, is_warning: bool) -> Frame {
     };
     Frame::NONE
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, border))
+        .stroke(Stroke::new(1.0_f32, border))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::symmetric(12, 6))
 }
@@ -284,7 +419,7 @@ pub fn pill_frame(p: &SimpanPalette, is_warning: bool) -> Frame {
 pub fn modal_frame(p: &SimpanPalette) -> Frame {
     Frame::NONE
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(18))
         .shadow(Shadow {
@@ -299,7 +434,7 @@ pub fn modal_frame(p: &SimpanPalette) -> Frame {
 pub fn subtle_box_frame(p: &SimpanPalette) -> Frame {
     Frame::NONE
         .fill(p.surface_subtle)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(10))
 }

@@ -60,7 +60,7 @@ pub fn show_batch_modal(
     let mut action = BatchAction::None;
     let report = parse_batch_urls(&state.raw_text);
 
-    let modal_resp = Modal::new(Id::unique("simpan_batch_modal"))
+    let modal_resp = Modal::new(Id::new("simpan_batch_modal"))
         .backdrop_color(palette.backdrop)
         .frame(modal_frame(palette))
         .show(ctx, |ui| {

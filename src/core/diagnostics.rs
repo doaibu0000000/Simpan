@@ -80,10 +80,24 @@ pub fn build_diagnostics_report(
                 .age_days
                 .map(|d| format!(", ~{d} hari"))
                 .unwrap_or_default();
-            format!(
-                "Terpasang (v{ver}, status: {:?}{age}, metode: {:?})",
-                status.freshness, status.install_method
-            )
+            let freshness_str = match status.freshness {
+                crate::core::engine::updater::YtDlpFreshness::NotInstalled => "NotInstalled",
+                crate::core::engine::updater::YtDlpFreshness::Current => "Current",
+                crate::core::engine::updater::YtDlpFreshness::Aging => "Aging",
+                crate::core::engine::updater::YtDlpFreshness::Outdated => "Outdated",
+                crate::core::engine::updater::YtDlpFreshness::Unknown => "Unknown",
+            };
+            let method_str = match status.install_method {
+                crate::core::engine::updater::YtDlpInstallMethod::Standalone => "Standalone",
+                crate::core::engine::updater::YtDlpInstallMethod::Winget => "Winget",
+                crate::core::engine::updater::YtDlpInstallMethod::Scoop => "Scoop",
+                crate::core::engine::updater::YtDlpInstallMethod::Homebrew => "Homebrew",
+                crate::core::engine::updater::YtDlpInstallMethod::Pipx => "Pipx",
+                crate::core::engine::updater::YtDlpInstallMethod::Pip => "Pip",
+                crate::core::engine::updater::YtDlpInstallMethod::SystemPackage => "SystemPackage",
+                crate::core::engine::updater::YtDlpInstallMethod::Unknown => "Unknown",
+            };
+            format!("Terpasang (v{ver}, status: {freshness_str}{age}, metode: {method_str})")
         } else {
             "Belum terpasang".to_string()
         }

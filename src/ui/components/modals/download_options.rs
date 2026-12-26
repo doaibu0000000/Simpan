@@ -464,7 +464,7 @@ pub fn show_download_options_modal(
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::ZERO);
 
-    let modal_resp = Modal::new(Id::unique("simpan_download_options_modal"))
+    let modal_resp = Modal::new(Id::new("simpan_download_options_modal"))
         .backdrop_color(palette.backdrop)
         .frame(frame)
         .show(ctx, |ui| {
@@ -534,7 +534,7 @@ fn paint_full_divider(ui: &mut Ui, width: f32, color: egui::Color32) {
             pos2(rect.left(), rect.center().y),
             pos2(rect.right(), rect.center().y),
         ],
-        Stroke::new(1.0, color),
+        Stroke::new(1.0_f32, color),
     );
 }
 
@@ -573,7 +573,7 @@ fn show_clean_media_header(
         if let Some(handle) =
             thumb_url.and_then(|url| thumbnails.get_or_request(url, proxy_url, runtime, ui.ctx()))
         {
-            let uv = cover_uv_rect(handle.resolution(), THUMB_W, THUMB_H);
+            let uv = cover_uv_rect(handle.size(), THUMB_W, THUMB_H);
             ui.painter().add(egui::Shape::Rect(
                 RectShape::filled(thumb_rect, CornerRadius::same(6), egui::Color32::WHITE)
                     .with_texture(handle.id(), uv),
@@ -589,7 +589,7 @@ fn show_clean_media_header(
         ui.painter().rect_stroke(
             thumb_rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, palette.border),
+            Stroke::new(1.0_f32, palette.border),
             StrokeKind::Inside,
         );
 
@@ -732,7 +732,7 @@ fn show_clean_media_header(
 fn info_chip(ui: &mut Ui, palette: &SimpanPalette, icon: IconKind, label: &str) {
     Frame::NONE
         .fill(palette.surface_subtle)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -759,7 +759,7 @@ fn clickable_chip(
 ) -> egui::Response {
     let resp = Frame::NONE
         .fill(palette.surface_subtle)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
@@ -784,7 +784,7 @@ fn clickable_chip(
         ui.painter().rect_stroke(
             resp.rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, palette.accent),
+            Stroke::new(1.0_f32, palette.accent),
             StrokeKind::Inside,
         );
     }
@@ -800,7 +800,7 @@ fn show_single_media_structured_view(
     action: &mut DownloadOptionsAction,
 ) {
     // Navigasi keyboard halus (ArrowUp / ArrowDown / Enter) saat kotak pencarian tidak fokus
-    let no_text_focus = !ui.ctx().egui_wants_keyboard_input();
+    let no_text_focus = !ui.ctx().wants_keyboard_input();
     if no_text_focus {
         let keys = state.visible_keys();
         if !keys.is_empty() {
@@ -860,7 +860,7 @@ fn show_single_media_structured_view(
                 ui.painter().rect_stroke(
                     sum_rect,
                     CornerRadius::same(8),
-                    Stroke::new(1.0, palette.border_input),
+                    Stroke::new(1.0_f32, palette.border_input),
                     StrokeKind::Inside,
                 );
 
@@ -945,7 +945,7 @@ fn show_single_media_structured_view(
 
             Frame::NONE
                 .fill(list_bg)
-                .stroke(Stroke::new(1.0, palette.border))
+                .stroke(Stroke::new(1.0_f32, palette.border))
                 .corner_radius(CornerRadius::same(9))
                 .inner_margin(Margin::symmetric(8, 8))
                 .show(ui, |ui| {
@@ -1291,7 +1291,7 @@ fn paint_section_divider(ui: &mut Ui, width: f32, color: egui::Color32) {
                 pos2(rect.left() + 8.0, rect.center().y),
                 pos2(rect.right() - 8.0, rect.center().y),
             ],
-            Stroke::new(1.0, color.gamma_multiply(0.85)),
+            Stroke::new(1.0_f32, color.gamma_multiply(0.85)),
         );
     }
 }

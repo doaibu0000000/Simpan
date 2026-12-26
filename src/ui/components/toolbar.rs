@@ -76,7 +76,7 @@ pub fn show_toolbar(
 
                 Frame::NONE
                     .fill(palette.surface_subtle)
-                    .stroke(Stroke::new(1.0, input_border))
+                    .stroke(Stroke::new(1.0_f32, input_border))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(12, 0))
                     .show(ui, |ui| {
@@ -90,8 +90,8 @@ pub fn show_toolbar(
                                     RichText::new("Tempel tautan video di sini...")
                                         .color(palette.text_muted),
                                 )
-                                .frame(Frame::NONE)
-                                .align(egui::Align2::LEFT_CENTER)
+                                .frame(false)
+                                .vertical_align(egui::Align::Center)
                                 .min_size(vec2(text_edit_w, 32.0))
                                 .desired_width(text_edit_w);
                             let resp = ui.add(edit);
@@ -167,7 +167,7 @@ pub fn show_toolbar(
                         egui::pos2(sep_rect.center().x, sep_rect.top()),
                         egui::pos2(sep_rect.center().x, sep_rect.bottom()),
                     ],
-                    Stroke::new(1.0, palette.border),
+                    Stroke::new(1.0_f32, palette.border),
                 );
 
                 // 4 tombol ikon kanan: Riwayat, Bersihkan, Massal, Pengaturan
@@ -252,7 +252,7 @@ pub fn show_toolbar(
         );
         Frame::NONE
             .fill(palette.surface)
-            .stroke(Stroke::new(1.0, err_border))
+            .stroke(Stroke::new(1.0_f32, err_border))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(12, 9))
             .show(ui, |ui| {

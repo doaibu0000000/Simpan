@@ -65,7 +65,7 @@ pub fn show_platforms_modal(ctx: &Context, palette: &SimpanPalette, open: bool) 
 
     let mut action = PlatformsAction::None;
 
-    let modal_resp = Modal::new(Id::unique("simpan_platforms_modal"))
+    let modal_resp = Modal::new(Id::new("simpan_platforms_modal"))
         .backdrop_color(palette.backdrop)
         .frame(modal_frame(palette))
         .show(ctx, |ui| {

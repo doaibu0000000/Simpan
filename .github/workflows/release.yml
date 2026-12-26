@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag rilis opsional (mis. v2.1.0)"
+        description: "Tag rilis opsional (mis. v2.2.0)"
         required: false
-        default: "v2.1.0"
+        default: "v2.2.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -46,14 +46,17 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_suffix: windows-x64
+            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -Z fmt-debug=none -C link-arg=/OPT:REF -C link-arg=/OPT:ICF"
           - label: Linux x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact_suffix: linux-x64
+            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -Z fmt-debug=none -C link-arg=-Wl,--gc-sections"
           - label: macOS Apple Silicon
             os: macos-15
             target: aarch64-apple-darwin
             artifact_suffix: macos-arm64
+            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -Z fmt-debug=none -C link-arg=-Wl,-dead_strip"
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -65,16 +68,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libssl-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@nightly
         with:
           targets: ${{ matrix.target }}
+          components: rust-src
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Kompilasi biner rilis optimal
-        run: cargo build --release --target ${{ matrix.target }}
+      - name: Kompilasi biner rilis super ramping (build-std + panic=immediate-abort)
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: >
+          cargo build --release
+          -Z build-std=std,panic_abort
+          -Z build-std-features=optimize_for_size
+          --target ${{ matrix.target }}
 
-      - name: Kemas Windows Setup.exe (Inno Setup)
+      - name: Kemas Windows Setup.exe Ultra-Ringan (NSIS)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -86,66 +96,135 @@ jobs:
           $icoSrc = (Resolve-Path "assets\icon.ico").Path
           $licSrc = (Resolve-Path "LICENSE").Path
 
+          Write-Output ("Ukuran biner simpan.exe MSVC: {0:F2} MB ({1} bytes)" -f ((Get-Item $exeSrc).Length / 1MB), (Get-Item $exeSrc).Length)
+
           New-Item -ItemType Directory -Force -Path release-out | Out-Null
           $outDir = (Resolve-Path "release-out").Path
 
-          # Installer Windows native (.exe Setup) via Inno Setup 6
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($cmd) { $makensis = $cmd.Source }
           }
-          if (-not (Test-Path $iscc)) {
-            $iscc = (Get-Command iscc -ErrorAction Stop).Source
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+          }
+          if (-not (Test-Path $makensis)) {
+            $makensis = (Get-Command makensis -ErrorAction Stop).Source
           }
 
-          $issContent = @"
-          [Setup]
-          AppId={{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}}
-          AppName=Simpan
-          AppVersion=$ver
-          AppVerName=Simpan $tag
-          AppPublisher=Doa Ibu & Dev Vis
-          AppPublisherURL=https://github.com/doaibu0000000/simpan
-          AppSupportURL=https://github.com/doaibu0000000/simpan/issues
-          DefaultDirName={localappdata}\Simpan
-          DefaultGroupName=Simpan
-          DisableProgramGroupPage=yes
-          PrivilegesRequired=lowest
-          LicenseFile=$licSrc
-          SetupIconFile=$icoSrc
-          UninstallDisplayIcon={app}\simpan.exe
-          UninstallDisplayName=Simpan $tag
-          OutputDir=$outDir
-          OutputBaseFilename=Simpan-$tag-windows-x64-Setup
-          Compression=lzma2/ultra64
-          SolidCompression=yes
-          WizardStyle=modern
-          ArchitecturesAllowed=x64compatible
-          ArchitecturesInstallIn64BitMode=x64compatible
-          CloseApplications=force
-          CloseApplicationsFilter=simpan.exe
+          $nsiTemplate = @'
+          Unicode true
+          !include "MUI2.nsh"
+          !include "FileFunc.nsh"
 
-          [Languages]
-          Name: "default"; MessagesFile: "compiler:Default.isl"
+          Name "Simpan __TAG__"
+          OutFile "__OUTDIR__\Simpan-__TAG__-windows-x64-Setup.exe"
+          InstallDir "$LOCALAPPDATA\Simpan"
+          InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "InstallLocation"
+          RequestExecutionLevel user
+          SetCompressor /SOLID lzma
+          SetCompressorDictSize 32
 
-          [Tasks]
-          Name: "desktopicon"; Description: "Buat pintasan Simpan di Desktop"; GroupDescription: "Pintasan Tambahan:"
+          !define MUI_ICON "__ICO__"
+          !define MUI_UNICON "__ICO__"
+          !define MUI_ABORTWARNING
+          !define MUI_FINISHPAGE_RUN "$INSTDIR\simpan.exe"
+          !define MUI_FINISHPAGE_RUN_TEXT "Jalankan Simpan sekarang"
 
-          [Files]
-          Source: "$exeSrc"; DestDir: "{app}"; Flags: ignoreversion
-          Source: "$licSrc"; DestDir: "{app}"; Flags: ignoreversion
+          !insertmacro MUI_PAGE_WELCOME
+          !insertmacro MUI_PAGE_DIRECTORY
+          !insertmacro MUI_PAGE_COMPONENTS
+          !insertmacro MUI_PAGE_INSTFILES
+          !insertmacro MUI_PAGE_FINISH
 
-          [Icons]
-          Name: "{autoprograms}\Simpan"; Filename: "{app}\simpan.exe"; IconFilename: "{app}\simpan.exe"
-          Name: "{autodesktop}\Simpan"; Filename: "{app}\simpan.exe"; IconFilename: "{app}\simpan.exe"; Tasks: desktopicon
+          !insertmacro MUI_UNPAGE_CONFIRM
+          !insertmacro MUI_UNPAGE_INSTFILES
 
-          [Run]
-          Filename: "{app}\simpan.exe"; Description: "Jalankan Simpan sekarang"; Flags: nowait postinstall skipifsilent
-          "@
+          !insertmacro MUI_LANGUAGE "Indonesian"
 
-          $issPath = Join-Path $env:RUNNER_TEMP "simpan-installer.iss"
-          Set-Content -Path $issPath -Value $issContent -Encoding UTF8
-          & $iscc $issPath
+          Section "!Simpan (Wajib)" SecMain
+            SectionIn RO
+
+            ; Tutup instance Simpan yang sedang berjalan agar pembaruan mulus
+            nsExec::Exec 'taskkill /IM simpan.exe'
+            Sleep 400
+            nsExec::Exec 'taskkill /F /IM simpan.exe'
+            Sleep 200
+
+            SetOutPath "$INSTDIR"
+
+            ; Bersihkan sisa uninstaller Inno Setup versi lama (4,27 MB) jika ada
+            Delete "$INSTDIR\unins000.exe"
+            Delete "$INSTDIR\unins000.dat"
+            DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}_is1"
+            Delete "$SMPROGRAMS\Simpan\Simpan.lnk"
+            Delete "$SMPROGRAMS\Simpan\Copot Simpan.lnk"
+            RMDir "$SMPROGRAMS\Simpan"
+
+            File "/oname=simpan.exe" "__EXE__"
+            File "/oname=LICENSE" "__LIC__"
+
+            WriteUninstaller "$INSTDIR\Uninstall.exe"
+
+            CreateShortcut "$SMPROGRAMS\Simpan.lnk" "$INSTDIR\simpan.exe" "" "$INSTDIR\simpan.exe" 0
+
+            ; Hitung ukuran riil seluruh folder instalasi (KB) secara presisi
+            ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+            IntFmt $0 "0x%08X" $0
+
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "DisplayName" "Simpan __TAG__"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "DisplayVersion" "__VER__"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "Publisher" "Doa Ibu & Dev Vis"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "URLInfoAbout" "https://github.com/doaibu0000000/simpan"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "DisplayIcon" "$INSTDIR\simpan.exe"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "InstallLocation" "$INSTDIR"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+            WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "EstimatedSize" "$0"
+            WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "NoModify" 1
+            WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan" "NoRepair" 1
+          SectionEnd
+
+          Section "Pintasan di Desktop" SecDesktop
+            CreateShortcut "$DESKTOP\Simpan.lnk" "$INSTDIR\simpan.exe" "" "$INSTDIR\simpan.exe" 0
+          SectionEnd
+
+          Section "Uninstall"
+            nsExec::Exec 'taskkill /IM simpan.exe'
+            Sleep 400
+            nsExec::Exec 'taskkill /F /IM simpan.exe'
+            Sleep 200
+
+            Delete "$INSTDIR\simpan.exe"
+            Delete "$INSTDIR\LICENSE"
+            Delete "$INSTDIR\Uninstall.exe"
+            Delete "$INSTDIR\unins000.exe"
+            Delete "$INSTDIR\unins000.dat"
+            RMDir "$INSTDIR"
+
+            Delete "$DESKTOP\Simpan.lnk"
+            Delete "$SMPROGRAMS\Simpan.lnk"
+            Delete "$SMPROGRAMS\Simpan\Simpan.lnk"
+            Delete "$SMPROGRAMS\Simpan\Copot Simpan.lnk"
+            RMDir "$SMPROGRAMS\Simpan"
+
+            DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan"
+            DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}_is1"
+          SectionEnd
+          '@
+
+          $nsiContent = $nsiTemplate.
+            Replace('__TAG__', $tag).
+            Replace('__VER__', $ver).
+            Replace('__OUTDIR__', $outDir).
+            Replace('__EXE__', $exeSrc).
+            Replace('__ICO__', $icoSrc).
+            Replace('__LIC__', $licSrc)
+
+          $nsiPath = Join-Path $env:RUNNER_TEMP "simpan-installer.nsi"
+          [System.IO.File]::WriteAllText($nsiPath, $nsiContent, (New-Object System.Text.UTF8Encoding($false)))
+          & $makensis /V3 $nsiPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem release-out | Format-Table Name, Length -AutoSize
 
@@ -251,10 +330,10 @@ jobs:
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
           cat > release-notes.md <<EOF
-          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan, tanpa WebView, dan 100% lokal.
+          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan (**~2 MB terpasang**), tanpa WebView, dan 100% lokal.
 
           ### Cara Pasang Langsung (Tanpa Ekstrak ZIP)
-          - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Next** → **Install** (langsung pasang shortcut Desktop & Start Menu, tanpa perlu hak Admin).
+          - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Lanjut** → **Pasang** (installer NSIS ultra-ringan tanpa perlu hak Admin, otomatis buat shortcut Desktop & Start Menu).
           - **macOS (Apple Silicon):** Buka **\`Simpan-${TAG_NAME}-macos-arm64.dmg\`** lalu tarik **Simpan** ke folder **Applications**.
           - **Linux (Ubuntu / Debian x64):** Klik dua kali **\`Simpan-${TAG_NAME}-linux-x64.deb\`** (atau \`sudo apt install ./Simpan-${TAG_NAME}-linux-x64.deb\`).
 

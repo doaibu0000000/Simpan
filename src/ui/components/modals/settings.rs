@@ -151,7 +151,7 @@ pub fn show_settings_modal(
         || cookies_file_err.is_some()
         || template_err.is_some();
 
-    let modal_resp = Modal::new(Id::unique("simpan_settings_modal"))
+    let modal_resp = Modal::new(Id::new("simpan_settings_modal"))
         .backdrop_color(palette.backdrop)
         .frame(modal_frame(palette))
         .show(ctx, |ui| {

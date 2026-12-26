@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use egui::{Context, Frame, Key, Margin, Modifiers, Panel};
+use egui::{Context, Frame, Key, Margin, Modifiers};
 
 use crate::core::diagnostics::build_diagnostics_report;
 use crate::core::engine::carousel::CarouselMediaItem;
@@ -59,7 +59,7 @@ use crate::ui::components::toast::{ToastActionKind, ToastManager, ToastTone};
 use crate::ui::components::toolbar::{
     has_multiple_url_lines, show_toolbar, ToolbarAction, ToolbarProps,
 };
-use crate::ui::theme::{apply_simpan_theme, SimpanPalette, ThemeMode};
+use crate::ui::theme::{apply_simpan_theme, install_system_fonts, SimpanPalette, ThemeMode};
 use crate::ui::thumbnails::ThumbnailCache;
 
 /// Masa berlaku cache metadata & URL stream langsung hasil speculative prefetch (4 menit).
@@ -240,7 +240,7 @@ impl SimpanApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
-            .worker_threads(4)
+            .worker_threads(2)
             .max_blocking_threads(192)
             .thread_name("simpan-worker")
             .build()
@@ -257,6 +257,7 @@ impl SimpanApp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_os_download_dir().to_string_lossy().into_owned());
 
+        install_system_fonts(&cc.egui_ctx);
         let theme_mode = ThemeMode::from_setting(settings.theme.as_deref());
         let palette = apply_simpan_theme(&cc.egui_ctx, theme_mode);
 
@@ -1573,7 +1574,7 @@ impl Drop for SimpanApp {
 }
 
 impl eframe::App for SimpanApp {
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.begin_clean_shutdown();
             return;
@@ -1600,10 +1601,7 @@ impl eframe::App for SimpanApp {
         }
 
         self.handle_global_shortcuts();
-    }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
         let palette = self.palette;
 
         let finished_count = self
@@ -1623,7 +1621,7 @@ impl eframe::App for SimpanApp {
         let mut toolbar_action = ToolbarAction::None;
         let mut pill_action = StatusPillAction::None;
 
-        Panel::top("simpan_top_panel")
+        egui::TopBottomPanel::top("simpan_top_panel")
             .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
                 left: 16,
                 right: 16,
@@ -1631,7 +1629,7 @@ impl eframe::App for SimpanApp {
                 bottom: 6,
             }))
             .show_separator_line(false)
-            .show(ui, |ui| {
+            .show(ctx, |ui| {
                 // Jarak vertikal toolbar -> pil status tepat 8 px (MainPage.xbf Margin.Bottom=8)
                 ui.spacing_mut().item_spacing.y = 7.0;
                 let prev_url = self.url_text.clone();
@@ -1750,7 +1748,7 @@ impl eframe::App for SimpanApp {
 
         // 2. Panel bawah: Bilah "Simpan ke"
         let mut save_bar_action = SaveBarAction::None;
-        Panel::bottom("simpan_bottom_panel")
+        egui::TopBottomPanel::bottom("simpan_bottom_panel")
             .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
                 left: 16,
                 right: 16,
@@ -1758,7 +1756,7 @@ impl eframe::App for SimpanApp {
                 bottom: 14,
             }))
             .show_separator_line(false)
-            .show(ui, |ui| {
+            .show(ctx, |ui| {
                 save_bar_action = show_save_bar(ui, &palette, &self.download_dir);
             });
 
@@ -1770,7 +1768,7 @@ impl eframe::App for SimpanApp {
                     .fill(palette.bg_canvas)
                     .inner_margin(Margin::symmetric(16, 4)),
             )
-            .show(ui, |ui| {
+            .show(ctx, |ui| {
                 row_action = show_download_stage(
                     ui,
                     &palette,
@@ -1924,7 +1922,7 @@ impl eframe::App for SimpanApp {
 
         // 4. Render semua Modal aktif
         match show_download_options_modal(
-            &ctx,
+            ctx,
             &palette,
             &mut self.download_options,
             &mut self.thumbnails,
@@ -1960,7 +1958,7 @@ impl eframe::App for SimpanApp {
         if self.history_modal.open {
             let query_result = self.history_store.query(None);
             match show_history_modal(
-                &ctx,
+                ctx,
                 &palette,
                 &mut self.history_modal,
                 &query_result,
@@ -1987,7 +1985,7 @@ impl eframe::App for SimpanApp {
             }
         }
 
-        match show_batch_modal(&ctx, &palette, &mut self.batch_modal) {
+        match show_batch_modal(ctx, &palette, &mut self.batch_modal) {
             BatchAction::None => {}
             BatchAction::Close => self.batch_modal.close(),
             BatchAction::Submit { raw_text, preset } => {
@@ -1995,7 +1993,7 @@ impl eframe::App for SimpanApp {
             }
         }
 
-        match show_platforms_modal(&ctx, &palette, self.platforms_open) {
+        match show_platforms_modal(ctx, &palette, self.platforms_open) {
             PlatformsAction::None => {}
             PlatformsAction::Close => self.platforms_open = false,
             PlatformsAction::TryExample(url) => {
@@ -2006,7 +2004,7 @@ impl eframe::App for SimpanApp {
         }
 
         match show_settings_modal(
-            &ctx,
+            ctx,
             &palette,
             &mut self.settings_modal,
             self.dependencies.as_ref(),
@@ -2041,7 +2039,7 @@ impl eframe::App for SimpanApp {
             }
         }
 
-        match show_dependency_guide_modal(&ctx, &palette, &mut self.dependency_guide, &missing_deps)
+        match show_dependency_guide_modal(ctx, &palette, &mut self.dependency_guide, &missing_deps)
         {
             DependencyGuideAction::None => {}
             DependencyGuideAction::Close => self.dependency_guide.close(),
@@ -2058,7 +2056,7 @@ impl eframe::App for SimpanApp {
         }
 
         // 5. Render Toast melayang di lapisan paling atas
-        if let Some(toast_action) = self.toasts.show(&ctx, &palette) {
+        if let Some(toast_action) = self.toasts.show(ctx, &palette) {
             match toast_action {
                 ToastActionKind::RevealPath { path, fallback_dir } => {
                     if let Err(msg) = reveal_in_folder(path.as_deref(), Some(&fallback_dir)) {

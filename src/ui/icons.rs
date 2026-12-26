@@ -630,7 +630,7 @@ pub fn secondary_button(
         palette.text_muted
     }))
     .fill(palette.surface_subtle)
-    .stroke(Stroke::new(1.0, palette.border_input))
+    .stroke(Stroke::new(1.0_f32, palette.border_input))
     .corner_radius(CornerRadius::same(8))
     .min_size(vec2(0.0, 32.0));
 

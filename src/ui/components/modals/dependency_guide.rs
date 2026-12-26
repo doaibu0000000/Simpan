@@ -142,7 +142,7 @@ pub fn show_dependency_guide_modal(
 
     let mut action = DependencyGuideAction::None;
 
-    let modal_resp = Modal::new(Id::unique("simpan_dependency_guide_modal"))
+    let modal_resp = Modal::new(Id::new("simpan_dependency_guide_modal"))
         .backdrop_color(palette.backdrop)
         .frame(modal_frame(palette))
         .show(ctx, |ui| {
@@ -219,7 +219,7 @@ pub fn show_dependency_guide_modal(
 
                     let resp = Frame::NONE
                         .fill(fill)
-                        .stroke(Stroke::new(1.0, border))
+                        .stroke(Stroke::new(1.0_f32, border))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(14, 6))
                         .show(ui, |ui| {
@@ -276,7 +276,7 @@ pub fn show_dependency_guide_modal(
 
                         Frame::NONE
                             .fill(palette.bg_canvas)
-                            .stroke(Stroke::new(1.0, palette.border))
+                            .stroke(Stroke::new(1.0_f32, palette.border))
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(Margin::symmetric(10, 7))
                             .show(ui, |ui| {

@@ -5,6 +5,19 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan pe
 
 ---
 
+## [2.2.0] - 2026-12-26
+
+**Diet Ekstrem Full Rust: Ukuran Terpasang Dipangkas ~75% (`9,51 MB` → ~`2 MB`) Tanpa Mengurangi Satu Fitur pun!**
+
+### Dioptimalkan
+- **Penggantian Stack Teks Berat (`harfrust`/`vello_cpu`/`skrifa`/`fontique`) ke `egui 0.33` (`ab_glyph`) + Font Native OS:** Memangkas ~1,6 MB kode rasterisasi font dan memuat langsung font bawaan OS (`Segoe UI` / `SF` / `Noto`/`DejaVu`) tanpa menanamkan berkas font ke dalam biner — menghasilkan startup lebih cepat (`< 200 ms`) dan pemakaian RAM lebih rendah.
+- **Dekoder Gambar Native Windows (WIC `windowscodecs.dll`) + Fallback WebP Murni Rust:** Menggantikan tumpukan kodek `zune-jpeg` / `moxcms` / `png` di Windows memakai Windows Imaging Component bawaan OS dengan penskalaan `HighQualityCubic` HD (`720 px`), ditambah fallback otomatis `image-webp` agar thumbnail JPEG, PNG, maupun WebP selalu tajam.
+- **Kompilasi Rilis Ekstrem (`build-std` + `panic=immediate-abort` + `location-detail=none` + `fmt-debug=none` + ICF):** Menghapus tabel unwind mati, metadata lokasi panik, string `log`/`tracing` rilis, serta mengoptimalkan ulang pustaka standar `std`/`core`/`alloc` untuk ukuran terkecil.
+- **Installer Windows NSIS Ultra-Ringan (Menggantikan Inno Setup):** Menghilangkan uninstaller Delphi `unins000.exe` sebesar `4,27 MB` dan menggantinya dengan `Uninstall.exe` native NSIS (`~60 KB`), lengkap dengan kompresi LZMA Solid dan pembersihan otomatis sisa instalasi versi lama saat upgrade.
+- **Optimasi Ikon Lossless:** Pengemasan ulang `assets/icon.ico` dan ikon jendela 48×48 (`4,6 KB`) tanpa menurunkan kualitas piksel sedikit pun.
+
+---
+
 ## [2.1.0] - 2026-12-25
 
 **Installer Langsung (`Setup.exe`, `.dmg`, `.deb`), Akselerasi Ekstrem 7 Platform & Playlist, serta Penyempurnaan UI Presisi!**

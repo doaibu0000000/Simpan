@@ -83,7 +83,7 @@ pub fn show_history_modal(
 
     let flyout_frame = Frame::NONE
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(10))
         .shadow(Shadow {
             offset: [0, 8],
@@ -101,7 +101,7 @@ pub fn show_history_modal(
         })
         .inner_margin(Margin::ZERO);
 
-    let area_resp = Area::new(Id::unique("simpan_history_flyout"))
+    let area_resp = Area::new(Id::new("simpan_history_flyout"))
         .order(Order::Foreground)
         .fixed_pos(pos2(flyout_x, anchor_top))
         .show(ctx, |ui| {
@@ -133,7 +133,7 @@ pub fn show_history_modal(
                 let clear_enabled = data.total_count > 0;
                 let clear_resp = ui.interact(
                     clear_btn_rect,
-                    Id::unique("simpan_history_clear_all_btn"),
+                    Id::new("simpan_history_clear_all_btn"),
                     if clear_enabled {
                         Sense::click()
                     } else {
@@ -270,7 +270,7 @@ fn show_history_flyout_row(
     );
     let main_resp = ui.interact(
         main_rect,
-        Id::unique(("simpan_hist_row", entry.id.as_str())),
+        Id::new(("simpan_hist_row", entry.id.as_str())),
         Sense::click(),
     );
 
@@ -292,7 +292,7 @@ fn show_history_flyout_row(
         .as_deref()
         .and_then(|url| thumbnails.get_or_request(url, proxy_url, runtime, ui.ctx()));
     if let Some(handle) = tex {
-        let uv = cover_uv_rect(handle.resolution(), THUMB_W, THUMB_H);
+        let uv = cover_uv_rect(handle.size(), THUMB_W, THUMB_H);
         ui.painter().add(egui::Shape::Rect(
             RectShape::filled(thumb_rect, CornerRadius::same(4), Color32::WHITE)
                 .with_texture(handle.id(), uv),

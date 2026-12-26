@@ -16,7 +16,7 @@ Dibangun secara penuh menggunakan **Full Rust** + antarmuka grafis native **`egu
     <img src="https://img.shields.io/github/actions/workflow/status/doaibu0000000/Simpan/ci.yml?branch=main&style=flat-square&label=status%20CI" alt="Status CI" />
   </a>
   <img src="https://img.shields.io/badge/sistem-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Sistem Operasi" />
-  <img src="https://img.shields.io/badge/100%25%20Rust-egui%200.38-DEA584?style=flat-square&logo=rust&logoColor=111" alt="Full Rust dan egui" />
+  <img src="https://img.shields.io/badge/100%25%20Rust-egui%200.33-DEA584?style=flat-square&logo=rust&logoColor=111" alt="Full Rust dan egui" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/lisensi-MIT-10b981?style=flat-square" alt="Lisensi MIT" />
   </a>
