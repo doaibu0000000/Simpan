@@ -497,6 +497,14 @@ pub struct AndroidStageOutput {
     pub save_bar_action: SaveBarAction,
 }
 
+/// Membaca tinggi inset bawah Android terakhir (navigasi sistem atau keyboard IME)
+/// agar seluruh Bottom Sheet modal selalu terangkat rapi tepat di atas navigasi/Gboard.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn android_safe_bottom(ctx: &Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(Id::new("simpan_android_safe_bottom")))
+        .unwrap_or(24.0)
+}
+
 /// Merender seluruh layar utama Android: latar doodle penuh, stage tengah (orbit berputar
 /// atau daftar kartu unduhan ringkas), dan bilah input mengambang di bagian bawah.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -507,6 +515,7 @@ pub fn show_android_stage(
 ) -> AndroidStageOutput {
     let colors = AndroidColors::for_mode(props.theme_mode);
     let [safe_top, safe_bottom, safe_left, safe_right] = props.safe_insets;
+    ctx.data_mut(|d| d.insert_temp(Id::new("simpan_android_safe_bottom"), safe_bottom));
     let screen = ctx.content_rect();
 
     // 1. Lapisan 0: Latar belakang pola doodle tepi-ke-tepi (persis aplikasi `See`)
@@ -619,9 +628,9 @@ pub fn show_android_stage(
             }
         });
 
-    // 4. Tombol Pengaturan tunggal di pojok kanan atas & menu terpadu mengambang
-    //    Menampung Riwayat unduhan, Unduh massal, Buka folder, dan Pengaturan di satu pintu.
-    //    Disembunyikan saat modal penuh aktif agar tidak mengintip di belakang kartu modal.
+    // 4. Tombol Pengaturan tunggal di pojok kanan atas & menu ringkas terpadu
+    //    Menampung Riwayat, Unduh massal, dan Pengaturan tanpa duplikasi dengan isi Pengaturan.
+    //    Disembunyikan saat modal penuh aktif agar tidak mengintip di belakang sheet modal.
     if !props.modal_blocking_orbit {
         show_android_top_right_menu(
             ctx,
@@ -633,7 +642,6 @@ pub fn show_android_stage(
             visual,
             props.history_open,
             &mut toolbar_action,
-            &mut save_bar_action,
         );
     }
 
@@ -645,7 +653,7 @@ pub fn show_android_stage(
 }
 
 /// Tombol Pengaturan tunggal di pojok kanan atas layar Android yang membuka menu ringkas
-/// terpadu (`Riwayat unduhan`, `Unduh massal`, `Buka folder`, dan `Pengaturan`).
+/// (`Riwayat`, `Unduh massal`, dan `Pengaturan`) tanpa mengulang item yang ada di Pengaturan.
 #[allow(clippy::too_many_arguments)]
 fn show_android_top_right_menu(
     ctx: &Context,
@@ -657,7 +665,6 @@ fn show_android_top_right_menu(
     visual: &mut AndroidVisualState,
     history_open: bool,
     toolbar_action: &mut ToolbarAction,
-    save_bar_action: &mut SaveBarAction,
 ) {
     let btn_size = 44.0_f32;
     let btn_pos = pos2((screen.right() - pad_r - btn_size).max(8.0), top_y);
@@ -665,7 +672,7 @@ fn show_android_top_right_menu(
     // Lapisan peredup latar saat menu terbuka: ketuk di mana saja di luar kartu untuk menutup
     if visual.top_menu_open {
         let scrim = match theme_mode {
-            ThemeMode::Dark => Color32::from_black_alpha(72),
+            ThemeMode::Dark => Color32::from_black_alpha(96),
             ThemeMode::Light => Color32::from_black_alpha(44),
         };
         Area::new(Id::new("simpan_android_top_menu_scrim"))
@@ -721,9 +728,9 @@ fn show_android_top_right_menu(
             if resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(if visual.top_menu_open {
-                    "Tutup menu pengaturan"
+                    "Tutup menu"
                 } else {
-                    "Buka menu & pengaturan"
+                    "Buka menu"
                 })
                 .clicked()
             {
@@ -740,8 +747,8 @@ fn show_android_top_right_menu(
         return;
     }
 
-    // Kartu menu terpadu melayang tepat di bawah tombol pojok kanan atas
-    let menu_w = 228.0_f32.min((screen.width() - 24.0).max(196.0));
+    // Kartu menu melayang ringkas tanpa duplikasi (Riwayat, Unduh massal, Pengaturan)
+    let menu_w = 216.0_f32.min((screen.width() - 24.0).max(188.0));
     let menu_pos = pos2(
         (screen.right() - pad_r - menu_w).max(12.0),
         btn_pos.y + btn_size + 8.0,
@@ -752,22 +759,16 @@ fn show_android_top_right_menu(
         .fixed_pos(menu_pos)
         .show(ctx, |ui| {
             Frame::NONE
-                .fill(colors.card_bg)
-                .stroke(Stroke::new(1.0_f32, colors.card_border))
-                .corner_radius(CornerRadius::same(16))
+                .fill(Color32::from_rgb(0x16, 0x1A, 0x22))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5E, 0x68, 0x7C)))
+                .corner_radius(CornerRadius::same(18))
                 .inner_margin(Margin::symmetric(8, 8))
                 .show(ui, |ui| {
                     ui.set_width(menu_w - 16.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
 
-                    if android_menu_row(
-                        ui,
-                        colors,
-                        IconKind::History,
-                        "Riwayat unduhan",
-                        history_open,
-                    )
-                    .clicked()
+                    if android_menu_row(ui, colors, IconKind::History, "Riwayat", history_open)
+                        .clicked()
                     {
                         visual.top_menu_open = false;
                         *toolbar_action = ToolbarAction::ToggleHistory;
@@ -780,19 +781,14 @@ fn show_android_top_right_menu(
                         *toolbar_action = ToolbarAction::OpenBatch;
                     }
 
-                    if android_menu_row(ui, colors, IconKind::FolderSolid, "Buka folder", false)
-                        .clicked()
-                    {
-                        visual.top_menu_open = false;
-                        *save_bar_action = SaveBarAction::OpenFolder;
-                    }
-
-                    // Garis pemisah halus antara utilitas cepat dan Pengaturan utama
                     ui.add_space(4.0);
                     let (div_rect, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                    ui.painter()
-                        .rect_filled(div_rect, CornerRadius::ZERO, colors.card_divider);
+                    ui.painter().rect_filled(
+                        div_rect,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(0x2A, 0x30, 0x3D),
+                    );
                     ui.add_space(4.0);
 
                     if android_menu_row(ui, colors, IconKind::Settings, "Pengaturan", false)

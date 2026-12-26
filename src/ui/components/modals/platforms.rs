@@ -1,19 +1,23 @@
 //! Modal panduan 7 platform media sosial publik yang didukung Simpan beserta contoh tautan.
 
 #[cfg(not(target_os = "android"))]
-use egui::Margin;
-use egui::{vec2, Context, Id, Modal, RichText, ScrollArea};
+use egui::Modal;
+use egui::{vec2, Context, Id, Margin, RichText, ScrollArea};
 #[cfg(target_os = "android")]
-use egui::{Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke};
+use egui::{
+    Align, Align2, Area, Color32, CornerRadius, Frame, Key, Layout, Order, Rect, Sense, Stroke,
+};
 
 use crate::core::models::Platform;
+#[cfg(target_os = "android")]
+use crate::ui::android_ui::android_safe_bottom;
 #[cfg(not(target_os = "android"))]
 use crate::ui::icons::{icon_button, secondary_button, IconKind};
 #[cfg(target_os = "android")]
 use crate::ui::icons::{paint_icon, IconKind};
+use crate::ui::theme::SimpanPalette;
 #[cfg(not(target_os = "android"))]
-use crate::ui::theme::subtle_box_frame;
-use crate::ui::theme::{modal_frame, SimpanPalette};
+use crate::ui::theme::{modal_frame, subtle_box_frame};
 
 /// Aksi hasil interaksi pada modal 7 Platform Didukung.
 pub enum PlatformsAction {
@@ -80,7 +84,7 @@ fn android_platform_short_desc(platform: Platform) -> &'static str {
     }
 }
 
-/// Merender modal daftar 7 platform didukung (Android: ringkas gelap tanpa kotak bersarang).
+/// Merender Bottom Sheet daftar 7 platform didukung modern khusus Android.
 #[cfg(target_os = "android")]
 pub fn show_platforms_modal(ctx: &Context, palette: &SimpanPalette, open: bool) -> PlatformsAction {
     if !open {
@@ -88,133 +92,197 @@ pub fn show_platforms_modal(ctx: &Context, palette: &SimpanPalette, open: bool) 
     }
 
     let mut action = PlatformsAction::None;
-    let text_primary = Color32::from_rgb(0xF3, 0xF1, 0xEC);
-    let text_secondary = Color32::from_rgb(0xAE, 0xB6, 0xBE);
-    let divider_col = Color32::from_rgb(0x2A, 0x2F, 0x3A);
-    let control_bg = Color32::from_rgb(0x24, 0x28, 0x32);
-    let control_pressed = Color32::from_rgb(0x34, 0x3A, 0x48);
-    let control_border = Color32::from_rgb(0x5E, 0x65, 0x73);
+    let sheet_bg = Color32::from_rgb(0x13, 0x16, 0x1C);
+    let sheet_rim = Color32::from_rgb(0x5E, 0x68, 0x7C);
+    let group_bg = Color32::from_rgb(0x1C, 0x20, 0x29);
+    let tonal_bg = Color32::from_rgb(0x25, 0x2A, 0x35);
+    let tonal_pressed = Color32::from_rgb(0x32, 0x39, 0x48);
+    let divider_col = Color32::from_rgb(0x2A, 0x30, 0x3D);
+    let text_primary = Color32::from_rgb(0xF3, 0xF4, 0xF6);
+    let text_secondary = Color32::from_rgb(0xA1, 0xAB, 0xB8);
 
-    let modal_resp = Modal::new(Id::new("simpan_platforms_modal"))
-        .backdrop_color(Color32::from_black_alpha(150))
-        .frame(modal_frame(palette))
+    let screen = ctx.content_rect();
+    let safe_bottom = android_safe_bottom(ctx);
+
+    Area::new(Id::new("simpan_platforms_sheet_scrim"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(true)
         .show(ctx, |ui| {
-            let max_w = (ctx.content_rect().width() - 68.0).clamp(260.0, 404.0);
-            ui.set_width(max_w);
-            ui.spacing_mut().item_spacing.y = 0.0;
-
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Platform didukung")
-                        .size(17.0)
-                        .strong()
-                        .color(text_primary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (hit, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-                    if ui.is_rect_visible(hit) {
-                        let fill = if resp.is_pointer_button_down_on() || resp.hovered() {
-                            control_pressed
-                        } else {
-                            control_bg
-                        };
-                        ui.painter().circle_filled(hit.center(), 17.0, fill);
-                        paint_icon(
-                            ui.painter(),
-                            Rect::from_center_size(hit.center(), vec2(15.0, 15.0)),
-                            IconKind::Close,
-                            text_secondary,
-                        );
-                    }
-                    if resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        action = PlatformsAction::Close;
-                    }
-                });
-            });
-
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Video & audio publik langsung di perangkat.")
-                    .size(13.0)
-                    .color(text_secondary),
-            );
-            ui.add_space(10.0);
-
-            let (d, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(d, CornerRadius::ZERO, divider_col);
-
-            ScrollArea::vertical()
-                .max_height(380.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (idx, item) in PLATFORM_DETAILS.iter().enumerate() {
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(40.0);
-                            let left_w = (ui.available_width() - 82.0).max(150.0);
-                            ui.vertical(|ui| {
-                                ui.set_width(left_w);
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                    let (dot_r, _) =
-                                        ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                                    ui.painter().circle_filled(
-                                        dot_r.center(),
-                                        4.0,
-                                        palette.platform_color(item.platform),
-                                    );
-                                    ui.label(
-                                        RichText::new(item.platform.display_name())
-                                            .size(14.0)
-                                            .strong()
-                                            .color(text_primary),
-                                    );
-                                });
-                                ui.label(
-                                    RichText::new(android_platform_short_desc(item.platform))
-                                        .size(12.5)
-                                        .color(text_secondary),
-                                );
-                            });
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let btn = egui::Button::new(
-                                    RichText::new("Contoh").size(12.5).color(text_primary),
-                                )
-                                .fill(control_bg)
-                                .stroke(Stroke::new(1.0_f32, control_border))
-                                .corner_radius(CornerRadius::same(11))
-                                .min_size(vec2(68.0, 34.0));
-                                if ui
-                                    .add(btn)
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    action = PlatformsAction::TryExample(item.example.to_string());
-                                }
-                            });
-                        });
-                        ui.add_space(8.0);
-                        if idx + 1 < PLATFORM_DETAILS.len() {
-                            let (div, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 1.0),
-                                Sense::hover(),
-                            );
-                            ui.painter()
-                                .rect_filled(div, CornerRadius::ZERO, divider_col);
-                        }
-                    }
-                });
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(155));
+            if resp.clicked() {
+                action = PlatformsAction::Close;
+            }
         });
 
-    if modal_resp.should_close() && matches!(action, PlatformsAction::None) {
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
         action = PlatformsAction::Close;
     }
+
+    let sheet_w = screen.width().clamp(300.0, 520.0);
+    let inner_w = (sheet_w - 32.0).max(268.0);
+    let sheet_corners = CornerRadius {
+        nw: 26,
+        ne: 26,
+        sw: 0,
+        se: 0,
+    };
+
+    Area::new(Id::new("simpan_platforms_sheet"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(sheet_bg)
+                .stroke(Stroke::new(1.0_f32, sheet_rim))
+                .corner_radius(sheet_corners)
+                .inner_margin(Margin {
+                    left: 16,
+                    right: 16,
+                    top: 10,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    let (hr, _) = ui.allocate_exact_size(vec2(inner_w, 6.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(hr.center(), vec2(38.0, 4.0)),
+                        CornerRadius::same(2),
+                        Color32::from_rgb(0x52, 0x5A, 0x6C),
+                    );
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Platform didukung")
+                                .size(18.5)
+                                .strong()
+                                .color(text_primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (hit, resp) =
+                                ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                            if ui.is_rect_visible(hit) {
+                                let fill = if resp.is_pointer_button_down_on() || resp.hovered() {
+                                    tonal_pressed
+                                } else {
+                                    tonal_bg
+                                };
+                                ui.painter().circle_filled(hit.center(), 17.0, fill);
+                                paint_icon(
+                                    ui.painter(),
+                                    Rect::from_center_size(hit.center(), vec2(14.5, 14.5)),
+                                    IconKind::Close,
+                                    text_secondary,
+                                );
+                            }
+                            if resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = PlatformsAction::Close;
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    let max_scroll_h = (screen.height() - safe_bottom - 180.0).clamp(220.0, 460.0);
+                    ScrollArea::vertical()
+                        .max_height(max_scroll_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            Frame::NONE
+                                .fill(group_bg)
+                                .corner_radius(CornerRadius::same(16))
+                                .inner_margin(Margin::symmetric(14, 4))
+                                .show(ui, |ui| {
+                                    ui.set_width((inner_w - 28.0).max(200.0));
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    for (idx, item) in PLATFORM_DETAILS.iter().enumerate() {
+                                        ui.add_space(10.0);
+                                        ui.horizontal(|ui| {
+                                            ui.set_min_height(40.0);
+                                            let left_w = (ui.available_width() - 78.0).max(140.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_width(left_w);
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    let (dot_r, _) = ui.allocate_exact_size(
+                                                        vec2(8.0, 14.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().circle_filled(
+                                                        dot_r.center(),
+                                                        4.0,
+                                                        palette.platform_color(item.platform),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(item.platform.display_name())
+                                                            .size(14.5)
+                                                            .strong()
+                                                            .color(text_primary),
+                                                    );
+                                                });
+                                                ui.label(
+                                                    RichText::new(android_platform_short_desc(
+                                                        item.platform,
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(text_secondary),
+                                                );
+                                            });
+
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let btn = egui::Button::new(
+                                                        RichText::new("Coba")
+                                                            .size(13.0)
+                                                            .color(text_primary),
+                                                    )
+                                                    .fill(tonal_bg)
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(CornerRadius::same(14))
+                                                    .min_size(vec2(62.0, 34.0));
+                                                    if ui
+                                                        .add(btn)
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action = PlatformsAction::TryExample(
+                                                            item.example.to_string(),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(10.0);
+                                        if idx + 1 < PLATFORM_DETAILS.len() {
+                                            let (div, _) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 1.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                div,
+                                                CornerRadius::ZERO,
+                                                divider_col,
+                                            );
+                                        }
+                                    }
+                                });
+                        });
+
+                    ui.add_space((safe_bottom + 14.0).max(20.0));
+                });
+        });
 
     action
 }

@@ -446,15 +446,15 @@ pub fn modal_frame(p: &SimpanPalette) -> Frame {
     {
         let _ = p;
         return Frame::NONE
-            .fill(Color32::from_rgb(0x19, 0x1C, 0x22))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5E, 0x65, 0x73)))
-            .corner_radius(CornerRadius::same(20))
+            .fill(Color32::from_rgb(0x13, 0x16, 0x1C))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5E, 0x68, 0x7C)))
+            .corner_radius(CornerRadius::same(24))
             .inner_margin(Margin::same(18))
             .shadow(Shadow {
                 offset: [0, 14],
                 blur: 32,
                 spread: 0,
-                color: Color32::from_black_alpha(185),
+                color: Color32::from_black_alpha(190),
             });
     }
 
