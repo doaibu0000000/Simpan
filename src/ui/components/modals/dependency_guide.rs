@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, CornerRadius, Frame, Id, Margin, Modal, RichText, Stroke};
 
+use crate::core::engine::auto_install::AutoInstallProgress;
 use crate::ui::icons::{icon_button, primary_action_button, secondary_button, IconKind};
 use crate::ui::theme::{modal_frame, subtle_box_frame, SimpanPalette};
 
@@ -12,6 +13,7 @@ use crate::ui::theme::{modal_frame, subtle_box_frame, SimpanPalette};
 pub enum DependencyGuideAction {
     None,
     Close,
+    AutoInstall,
     CopyCommand {
         id: &'static str,
         command: &'static str,
@@ -126,6 +128,7 @@ pub fn show_dependency_guide_modal(
     palette: &SimpanPalette,
     state: &mut DependencyGuideState,
     missing: &[String],
+    auto_install_status: Option<&AutoInstallProgress>,
 ) -> DependencyGuideAction {
     if !state.open {
         return DependencyGuideAction::None;
@@ -184,16 +187,25 @@ pub fn show_dependency_guide_modal(
             });
 
             ui.add_space(4.0);
-            let desc = if missing.is_empty() {
+            let desc = if let Some(progress) = auto_install_status {
+                match progress.percent {
+                    Some(pct) => format!("{} ({pct}%)", progress.stage_label),
+                    None => progress.stage_label.clone(),
+                }
+            } else if missing.is_empty() {
                 "Seluruh dependensi (yt-dlp & FFmpeg) sudah terdeteksi siap pakai di sistem Anda."
                     .to_string()
             } else {
                 format!(
-                    "Belum ditemukan: {}. Pasang lewat terminal di bawah, lalu klik Periksa Ulang.",
+                    "Belum ditemukan: {}. Klik Pasang Otomatis di bawah atau pasang manual lewat terminal.",
                     missing.join(", ")
                 )
             };
-            ui.label(RichText::new(desc).size(12.5).color(palette.text_muted));
+            ui.label(RichText::new(desc).size(12.5).color(if auto_install_status.is_some() {
+                palette.accent
+            } else {
+                palette.text_muted
+            }));
 
             ui.add_space(10.0);
 
@@ -300,6 +312,28 @@ pub fn show_dependency_guide_modal(
             ui.add_space(12.0);
 
             ui.horizontal(|ui| {
+                if !missing.is_empty() {
+                    let busy = auto_install_status.is_some();
+                    let label = if busy {
+                        "Memasang..."
+                    } else {
+                        "Pasang Otomatis"
+                    };
+                    if primary_action_button(
+                        ui,
+                        palette,
+                        IconKind::DownloadTray,
+                        label,
+                        148.0,
+                        34.0,
+                        !busy,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        action = DependencyGuideAction::AutoInstall;
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if primary_action_button(
                         ui,
@@ -315,7 +349,14 @@ pub fn show_dependency_guide_modal(
                     {
                         action = DependencyGuideAction::Close;
                     }
-                    if secondary_button(ui, palette, "Periksa ulang", true).clicked() {
+                    if secondary_button(
+                        ui,
+                        palette,
+                        "Periksa ulang",
+                        auto_install_status.is_none(),
+                    )
+                    .clicked()
+                    {
                         action = DependencyGuideAction::Recheck;
                     }
                 });

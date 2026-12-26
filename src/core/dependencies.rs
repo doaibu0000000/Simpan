@@ -13,6 +13,78 @@ fn binary_path_cache() -> &'static RwLock<HashMap<String, Option<PathBuf>>> {
     BINARY_PATH_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+/// Menghapus cache path binary di RAM agar biner yang baru dipasang otomatis langsung terdeteksi.
+pub fn invalidate_binary_path_cache() {
+    if let Ok(mut guard) = binary_path_cache().write() {
+        guard.clear();
+    }
+}
+
+/// Direktori alat terkelola milik Simpan (tanpa butuh hak Admin/UAC dan terpisah dari folder
+/// instalasi utama sehingga ukuran aplikasi di Windows Settings tetap super kecil ~2,3 MB).
+pub fn managed_tools_dir() -> PathBuf {
+    dirs::config_dir()
+        .map(|d| d.join("Simpan").join("tools"))
+        .unwrap_or_else(|| env::temp_dir().join("SimpanTools"))
+}
+
+/// Direktori pencarian tambahan di luar `PATH` proses saat ini (folder alat terkelola Simpan,
+/// WinGet Links, Scoop shims, Homebrew macOS, dan `~/.local/bin` Linux) agar binary yang baru
+/// dipasang langsung ditemukan seketika tanpa perlu restart komputer.
+pub fn extra_tool_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![managed_tools_dir()];
+
+    #[cfg(windows)]
+    {
+        if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
+            dirs.push(
+                PathBuf::from(local_app_data)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links"),
+            );
+        }
+        if let Some(profile) = env::var_os("USERPROFILE") {
+            dirs.push(PathBuf::from(profile).join("scoop").join("shims"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join(".local").join("bin"));
+        }
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+
+    dirs
+}
+
+/// Menyusun nilai variabel `PATH` yang diperkaya dengan folder alat terkelola Simpan & WinGet Links
+/// sehingga subproses `yt-dlp` otomatis selalu menemukan `ffmpeg` / `ffprobe` yang terpasang lokal.
+pub fn augmented_process_path() -> Option<OsString> {
+    let mut dirs: Vec<PathBuf> = extra_tool_search_dirs()
+        .into_iter()
+        .filter(|d| d.is_dir())
+        .collect();
+
+    if let Some(existing) = env::var_os("PATH") {
+        for dir in env::split_paths(&existing) {
+            if !dirs.iter().any(|seen| seen == &dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+
+    env::join_paths(dirs).ok()
+}
+
 /// Mengambil path binary dari cache RAM (~0 ms) atau memindai `PATH` bila belum di-cache.
 /// Cache otomatis disegarkan setiap kali `check_all_dependencies()` dipanggil.
 pub fn cached_binary_in_path(binary_name: &str) -> Option<PathBuf> {
@@ -92,10 +164,16 @@ pub fn detect_binary(
     }
 }
 
-/// Mencari lokasi binary yang dapat dieksekusi pada variabel lingkungan `PATH`.
+/// Mencari lokasi binary yang dapat dieksekusi pada `PATH` sistem maupun folder terkelola Simpan.
 pub fn find_binary_in_path(binary_name: &str) -> Option<PathBuf> {
-    let path_var = env::var_os("PATH")?;
-    let dirs: Vec<PathBuf> = env::split_paths(&path_var).collect();
+    let mut dirs: Vec<PathBuf> = env::var_os("PATH")
+        .map(|p| env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for extra in extra_tool_search_dirs() {
+        if !dirs.iter().any(|seen| seen == &extra) {
+            dirs.push(extra);
+        }
+    }
     let pathext = env::var_os("PATHEXT");
     find_binary_in_dirs(binary_name, &dirs, pathext.as_deref())
 }

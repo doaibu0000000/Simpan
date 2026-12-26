@@ -5,6 +5,18 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan pe
 
 ---
 
+## [2.4.0] - 2026-12-26
+
+**Pemasangan Otomatis Penuh (`yt-dlp`, `FFmpeg`, `ffprobe`) & Nol Ketergantungan Runtime Windows (`+crt-static`)!**
+
+### Ditambahkan
+- **Pemasang Otomatis Murni Rust di Dalam Aplikasi (`src/core/engine/auto_install.rs`):** Ketika Simpan dibuka di komputer baru yang belum memiliki `yt-dlp` atau `FFmpeg`, Simpan otomatis mengunduh biner resmi (`yt-dlp`, `ffmpeg`, `ffprobe`) tanpa hak Admin/UAC ke `%APPDATA%\Simpan\tools` (dilengkapi ekstraktor ZIP murni Rust via `flate2` + fallback `winget`/`brew`), menampilkan progres langsung di pil status & modal Dokter Dependensi, lalu langsung mengaktifkannya tanpa perlu restart.
+- **Pemasangan Otomatis Saat Instalasi Windows (`Setup.exe`):** Wizard installer NSIS kini otomatis memeriksa apakah `yt-dlp` & `FFmpeg` sudah ada di komputer; bila sudah ada langsung dilewati instan, bila belum langsung dipasang otomatis tanpa membesarkan ukuran `Setup.exe` (~1,1 MB) maupun ukuran terpasang Simpan (~2,3 MB).
+- **Zero Visual C++ Runtime Dependency (`+crt-static`):** Biner Windows kini menautkan CRT secara statis sehingga tidak lagi membutuhkan `VCRUNTIME140.dll` — langsung berjalan di 100% komputer Windows 10/11 baru.
+- **Penemuan Otomatis Lintas Lokasi (`dependencies.rs`):** Otomatis memindai `PATH`, folder alat terkelola Simpan (`%APPDATA%\Simpan\tools`), `WinGet\Links`, `scoop\shims`, Homebrew macOS, dan `~/.local/bin` Linux serta meneruskannya ke seluruh subproses `yt-dlp` agar `ffmpeg` & `ffprobe` selalu ditemukan seketika tanpa reboot.
+
+---
+
 ## [2.3.0] - 2026-12-26
 
 **Diet RAM Ekstrem di Windows (`84,0 MB` → `~3,5–12 MB` di Task Manager) dengan Renderer 2D CPU Win32 GDI Murni Rust!**

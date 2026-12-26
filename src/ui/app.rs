@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use egui::{Context, Frame, Key, Margin, Modifiers};
 
 use crate::core::diagnostics::build_diagnostics_report;
+use crate::core::engine::auto_install::{
+    install_missing_dependencies, AutoInstallProgress, AutoInstallSummary,
+};
 use crate::core::engine::carousel::CarouselMediaItem;
 use crate::core::engine::fast_download::{
     prewarm_cdn_connections, FastDownloadMode, HydrationState, PendingHydration,
@@ -75,6 +78,8 @@ enum AppEvent {
         health: DependencyHealthReport,
         ytdlp: YtDlpUpdateStatus,
     },
+    AutoInstallProgress(AutoInstallProgress),
+    AutoInstallFinished(AutoInstallSummary),
     YtDlpUpdateFinished(YtDlpUpdateActionResult),
     MediaPrefetched {
         normalized_url: String,
@@ -197,6 +202,9 @@ pub struct SimpanApp {
     dependencies: Option<DependencyHealthReport>,
     yt_dlp_status: Option<YtDlpUpdateStatus>,
     is_updating_ytdlp: bool,
+    is_auto_installing_deps: bool,
+    auto_install_attempted: bool,
+    auto_install_status: Option<AutoInstallProgress>,
 
     // Input utama & daftar tugas unduhan
     url_text: String,
@@ -285,6 +293,9 @@ impl SimpanApp {
             dependencies: None,
             yt_dlp_status: None,
             is_updating_ytdlp: false,
+            is_auto_installing_deps: false,
+            auto_install_attempted: false,
+            auto_install_status: None,
             url_text: String::new(),
             url_error: None,
             is_inspecting: false,
@@ -351,6 +362,40 @@ impl SimpanApp {
             let health = check_dependencies_report();
             let ytdlp = check_current_ytdlp_status();
             let _ = tx.send(AppEvent::DependenciesChecked { health, ytdlp });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_auto_install_dependencies(&mut self, missing: Vec<String>) {
+        if self.is_auto_installing_deps || missing.is_empty() {
+            return;
+        }
+        self.is_auto_installing_deps = true;
+        self.auto_install_status = Some(AutoInstallProgress {
+            stage_label: format!("Menyiapkan {} otomatis...", missing.join(" & ")),
+            percent: Some(0),
+        });
+        self.toasts.push(
+            ToastTone::Info,
+            "Memasang komponen otomatis",
+            Some(format!(
+                "Sedang mengunduh & memasang {} di latar belakang...",
+                missing.join(" & ")
+            )),
+            None,
+        );
+
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let proxy = self.settings.proxy_url.clone();
+        self.runtime.spawn_blocking(move || {
+            let tx_prog = tx.clone();
+            let ctx_prog = ctx.clone();
+            let summary = install_missing_dependencies(&missing, proxy.as_deref(), move |prog| {
+                let _ = tx_prog.send(AppEvent::AutoInstallProgress(prog));
+                ctx_prog.request_repaint();
+            });
+            let _ = tx.send(AppEvent::AutoInstallFinished(summary));
             ctx.request_repaint();
         });
     }
@@ -1248,8 +1293,52 @@ impl SimpanApp {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 AppEvent::DependenciesChecked { health, ytdlp } => {
+                    let missing_to_install = if !health.all_ready
+                        && !self.auto_install_attempted
+                        && !self.is_auto_installing_deps
+                    {
+                        Some(health.missing.clone())
+                    } else {
+                        None
+                    };
                     self.dependencies = Some(health);
                     self.yt_dlp_status = Some(ytdlp);
+                    if let Some(missing) = missing_to_install {
+                        self.auto_install_attempted = true;
+                        self.spawn_auto_install_dependencies(missing);
+                    }
+                }
+                AppEvent::AutoInstallProgress(progress) => {
+                    self.auto_install_status = Some(progress);
+                }
+                AppEvent::AutoInstallFinished(summary) => {
+                    self.is_auto_installing_deps = false;
+                    self.auto_install_status = None;
+                    if summary.all_ready {
+                        self.toasts.push(
+                            ToastTone::Success,
+                            "Komponen siap dipakai",
+                            Some(
+                                "yt-dlp & FFmpeg berhasil dipasang otomatis di komputer Anda."
+                                    .to_string(),
+                            ),
+                            None,
+                        );
+                    } else if !summary.failed_items.is_empty() {
+                        let detail = summary
+                            .failed_items
+                            .iter()
+                            .map(|(k, v)| format!("{k}: {v}"))
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        self.toasts.push(
+                            ToastTone::Warning,
+                            "Pemasangan otomatis belum tuntas",
+                            Some(detail),
+                            None,
+                        );
+                    }
+                    self.spawn_dependency_check();
                 }
                 AppEvent::YtDlpUpdateFinished(res) => {
                     self.is_updating_ytdlp = false;
@@ -1758,6 +1847,7 @@ impl SimpanApp {
                         playlist_preview_count,
                         rate_limit: self.settings.download_rate_limit.as_deref(),
                         missing_deps: &missing_deps,
+                        auto_install_status: self.auto_install_status.as_ref(),
                         yt_dlp_status: self.yt_dlp_status.as_ref(),
                         is_updating_ytdlp: self.is_updating_ytdlp,
                         clipboard_suggestion: self.clipboard_suggestion.as_ref(),
@@ -1857,6 +1947,11 @@ impl SimpanApp {
                 self.save_settings(next);
             }
             StatusPillAction::OpenInstallGuide => self.dependency_guide.open(),
+            StatusPillAction::AutoInstallDeps => {
+                if !missing_deps.is_empty() {
+                    self.spawn_auto_install_dependencies(missing_deps.clone());
+                }
+            }
             StatusPillAction::UpdateYtDlp => self.spawn_ytdlp_update(),
             StatusPillAction::AcceptClipboard(url) => {
                 self.clipboard_dismissed_url = Some(url.clone());
@@ -2058,10 +2153,20 @@ impl SimpanApp {
             }
         }
 
-        match show_dependency_guide_modal(ctx, &palette, &mut self.dependency_guide, &missing_deps)
-        {
+        match show_dependency_guide_modal(
+            ctx,
+            &palette,
+            &mut self.dependency_guide,
+            &missing_deps,
+            self.auto_install_status.as_ref(),
+        ) {
             DependencyGuideAction::None => {}
             DependencyGuideAction::Close => self.dependency_guide.close(),
+            DependencyGuideAction::AutoInstall => {
+                if !missing_deps.is_empty() {
+                    self.spawn_auto_install_dependencies(missing_deps.clone());
+                }
+            }
             DependencyGuideAction::CopyCommand { id, command } => {
                 if self.copy_to_clipboard(command) {
                     self.dependency_guide.mark_copied(id);

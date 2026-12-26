@@ -638,6 +638,10 @@ async fn spawn_download_process(
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        if let Some(path_env) = crate::core::dependencies::augmented_process_path() {
+            command.env("PATH", path_env);
+        }
+
         #[cfg(windows)]
         {
             command.creation_flags(CREATE_NO_WINDOW);

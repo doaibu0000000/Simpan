@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag rilis opsional (mis. v2.3.0)"
+        description: "Tag rilis opsional (mis. v2.4.0)"
         required: false
-        default: "v2.3.0"
+        default: "v2.4.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -46,7 +46,7 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_suffix: windows-x64
-            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -C link-arg=/OPT:REF -C link-arg=/OPT:ICF"
+            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -C target-feature=+crt-static -C link-arg=/OPT:REF -C link-arg=/OPT:ICF"
           - label: Linux x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -84,7 +84,7 @@ jobs:
           -Z build-std-features=optimize_for_size
           --target ${{ matrix.target }}
 
-      - name: Kemas Windows Setup.exe Ultra-Ringan (NSIS)
+      - name: Kemas Windows Setup.exe Ultra-Ringan (NSIS + Auto-Install yt-dlp & FFmpeg)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -96,7 +96,7 @@ jobs:
           $icoSrc = (Resolve-Path "assets\icon.ico").Path
           $licSrc = (Resolve-Path "LICENSE").Path
 
-          Write-Output ("Ukuran biner simpan.exe MSVC: {0:F2} MB ({1} bytes)" -f ((Get-Item $exeSrc).Length / 1MB), (Get-Item $exeSrc).Length)
+          Write-Output ("Ukuran biner simpan.exe MSVC (+crt-static): {0:F2} MB ({1} bytes)" -f ((Get-Item $exeSrc).Length / 1MB), (Get-Item $exeSrc).Length)
 
           New-Item -ItemType Directory -Force -Path release-out | Out-Null
           $outDir = (Resolve-Path "release-out").Path
@@ -112,6 +112,101 @@ jobs:
           if (-not (Test-Path $makensis)) {
             $makensis = (Get-Command makensis -ErrorAction Stop).Source
           }
+
+          # Skrip bootstrap otomatis untuk memasang yt-dlp & FFmpeg HANYA jika belum ada di PC pengguna
+          $psBootstrap = @'
+          $ErrorActionPreference = 'SilentlyContinue'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+          $toolsDir = Join-Path $env:APPDATA 'Simpan\tools'
+          $wingetLinks = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
+          $scoopShims = Join-Path $env:USERPROFILE 'scoop\shims'
+
+          function Find-Tool([string]$name) {
+            if (Get-Command $name -ErrorAction SilentlyContinue) { return $true }
+            foreach ($dir in @($toolsDir, $wingetLinks, $scoopShims)) {
+              if ($dir -and (Test-Path (Join-Path $dir "$name.exe"))) { return $true }
+            }
+            return $false
+          }
+
+          $needYt = -not (Find-Tool 'yt-dlp')
+          $needFf = -not (Find-Tool 'ffmpeg')
+          if (-not $needYt -and -not $needFf) {
+            Write-Output 'yt-dlp & FFmpeg sudah terpasang di komputer ini.'
+            exit 0
+          }
+
+          New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+
+          if ($needYt) {
+            Write-Output 'Mengunduh yt-dlp terbaru secara otomatis...'
+            $ytDest = Join-Path $toolsDir 'yt-dlp.exe'
+            $ytPart = "$ytDest.part"
+            $ok = $false
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $ytPart -TimeoutSec 60
+              if ((Test-Path $ytPart) -and ((Get-Item $ytPart).Length -gt 1048576)) {
+                Move-Item -Force $ytPart $ytDest
+                $ok = $true
+                Write-Output 'yt-dlp berhasil dipasang otomatis.'
+              }
+            } catch {
+              Remove-Item -Force $ytPart -ErrorAction SilentlyContinue
+            }
+            if (-not $ok -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+              Write-Output 'Memasang yt-dlp melalui winget...'
+              & winget install -e --id yt-dlp.yt-dlp --accept-source-agreements --accept-package-agreements --silent | Out-Null
+            }
+          }
+
+          if ($needFf) {
+            Write-Output 'Mengunduh & memasang FFmpeg secara otomatis...'
+            $zipPath = Join-Path $env:TEMP ("simpan-ffmpeg-" + $PID + ".zip")
+            $ok = $false
+            foreach ($url in @(
+              'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+              'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+            )) {
+              try {
+                Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zipPath -TimeoutSec 180
+                if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 8388608)) {
+                  Add-Type -AssemblyName System.IO.Compression.FileSystem
+                  $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+                  try {
+                    foreach ($entry in $zip.Entries) {
+                      $base = [System.IO.Path]::GetFileName($entry.FullName)
+                      if ($base -ieq 'ffmpeg.exe' -or $base -ieq 'ffprobe.exe') {
+                        $outFile = Join-Path $toolsDir $base
+                        $partFile = "$outFile.part"
+                        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $partFile, $true)
+                        Move-Item -Force $partFile $outFile
+                      }
+                    }
+                  } finally {
+                    $zip.Dispose()
+                  }
+                  if (Test-Path (Join-Path $toolsDir 'ffmpeg.exe')) {
+                    $ok = $true
+                    Write-Output 'FFmpeg berhasil dipasang otomatis.'
+                    break
+                  }
+                }
+              } catch {
+              } finally {
+                Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+              }
+            }
+            if (-not $ok -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+              Write-Output 'Memasang FFmpeg melalui winget...'
+              & winget install -e --id Gyan.FFmpeg --accept-source-agreements --accept-package-agreements --silent | Out-Null
+            }
+          }
+          exit 0
+          '@
+          $bootstrapPath = Join-Path $env:RUNNER_TEMP "simpan-deps.ps1"
+          [System.IO.File]::WriteAllText($bootstrapPath, $psBootstrap, (New-Object System.Text.UTF8Encoding($false)))
 
           $nsiTemplate = @'
           Unicode true
@@ -129,6 +224,7 @@ jobs:
           !define MUI_ICON "__ICO__"
           !define MUI_UNICON "__ICO__"
           !define MUI_ABORTWARNING
+          !define MUI_COMPONENTSPAGE_TEXT_TOP "Beri tanda centang pada komponen yang ingin dipasang, lalu tekan tombol Instal untuk memulai."
           !define MUI_FINISHPAGE_RUN "$INSTDIR\simpan.exe"
           !define MUI_FINISHPAGE_RUN_TEXT "Jalankan Simpan sekarang"
 
@@ -191,6 +287,19 @@ jobs:
             CreateShortcut "$DESKTOP\Simpan.lnk" "$INSTDIR\simpan.exe" "" "$INSTDIR\simpan.exe" 0
           SectionEnd
 
+          Section "Pasang yt-dlp & FFmpeg otomatis" SecDeps
+            DetailPrint "Memeriksa & memasang yt-dlp serta FFmpeg jika belum terpasang..."
+            InitPluginsDir
+            File "/oname=$PLUGINSDIR\simpan-deps.ps1" "__BOOTSTRAP_PS1__"
+            nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\simpan-deps.ps1"'
+          SectionEnd
+
+          !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+            !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Aplikasi desktop Simpan berbasis 100% Full Rust (~2,3 MB, RAM ~4 MB, tanpa butuh VC++ Redistributable)."
+            !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Membuat ikon pintasan Simpan di Desktop agar mudah dibuka."
+            !insertmacro MUI_DESCRIPTION_TEXT ${SecDeps} "Memeriksa apakah yt-dlp & FFmpeg sudah ada di komputer. Jika belum ada, otomatis diunduh & dipasang tanpa hak Admin."
+          !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
           Section "Uninstall"
             nsExec::Exec 'taskkill /IM simpan.exe'
             Sleep 400
@@ -222,7 +331,8 @@ jobs:
             Replace('__OUTDIR__', $outDir).
             Replace('__EXE__', $exeSrc).
             Replace('__ICO__', $icoSrc).
-            Replace('__LIC__', $licSrc)
+            Replace('__LIC__', $licSrc).
+            Replace('__BOOTSTRAP_PS1__', $bootstrapPath)
 
           $nsiPath = Join-Path $env:RUNNER_TEMP "simpan-installer.nsi"
           [System.IO.File]::WriteAllText($nsiPath, $nsiContent, (New-Object System.Text.UTF8Encoding($false)))
@@ -332,11 +442,11 @@ jobs:
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
           cat > release-notes.md <<EOF
-          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan (**~4–12 MB RAM** di Task Manager & **~2,3 MB** terpasang di Windows), tanpa WebView, tanpa driver GPU 3D, dan 100% lokal.
+          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan (**~4 MB RAM** & **~2,3 MB terpasang**), **nol ketergantungan VC++ Runtime**, dan **otomatis memasang \`yt-dlp\` & \`FFmpeg\`** bila belum terpasang di komputer Anda!
 
-          ### Cara Pasang Langsung (Tanpa Ekstrak ZIP)
-          - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Lanjut** → **Pasang** (installer NSIS ultra-ringan tanpa perlu hak Admin, otomatis buat shortcut Desktop & Start Menu).
-          - **macOS (Apple Silicon):** Buka **\`Simpan-${TAG_NAME}-macos-arm64.dmg\`** lalu tarik **Simpan** ke folder **Applications**.
+          ### Cara Pasang Langsung (Cukup Klik & Pakai!)
+          - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Lanjut** → **Instal** (installer NSIS ultra-ringan tanpa hak Admin — otomatis memeriksa & memasang \`yt-dlp\` serta \`FFmpeg\` jika belum ada!).
+          - **macOS (Apple Silicon):** Buka **\`Simpan-${TAG_NAME}-macos-arm64.dmg\`** lalu tarik **Simpan** ke folder **Applications** (otomatis memasang \`yt-dlp\` & \`FFmpeg\` saat pertama dibuka).
           - **Linux (Ubuntu / Debian x64):** Klik dua kali **\`Simpan-${TAG_NAME}-linux-x64.deb\`** (atau \`sudo apt install ./Simpan-${TAG_NAME}-linux-x64.deb\`).
 
           Lihat [CHANGELOG.md](CHANGELOG.md) untuk daftar lengkap peningkatan versi ini.

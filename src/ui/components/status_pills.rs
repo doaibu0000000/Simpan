@@ -4,6 +4,7 @@
 
 use egui::{vec2, RichText, Ui};
 
+use crate::core::engine::auto_install::AutoInstallProgress;
 use crate::core::engine::updater::YtDlpUpdateStatus;
 use crate::core::models::MediaKind;
 use crate::core::platform::ParsedPlatformUrl;
@@ -17,6 +18,7 @@ pub enum StatusPillAction {
     OpenPlatforms,
     RemoveSpeedLimit,
     OpenInstallGuide,
+    AutoInstallDeps,
     UpdateYtDlp,
     AcceptClipboard(String),
     DismissClipboard,
@@ -38,6 +40,7 @@ pub struct StatusPillsProps<'a> {
     pub playlist_preview_count: Option<usize>,
     pub rate_limit: Option<&'a str>,
     pub missing_deps: &'a [String],
+    pub auto_install_status: Option<&'a AutoInstallProgress>,
     pub yt_dlp_status: Option<&'a YtDlpUpdateStatus>,
     pub is_updating_ytdlp: bool,
     pub clipboard_suggestion: Option<&'a ParsedPlatformUrl>,
@@ -183,8 +186,28 @@ pub fn show_status_pills(
             });
         }
 
-        // 3. Pil peringatan dependensi hilang (yt-dlp / ffmpeg)
-        if !props.missing_deps.is_empty() {
+        // 3. Pil pemasangan otomatis atau peringatan dependensi hilang (yt-dlp / ffmpeg)
+        if let Some(progress) = props.auto_install_status {
+            show_capsule_pill(ui, palette, false, |ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 14.0), egui::Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(icon_rect.center(), vec2(12.5, 12.5)),
+                    IconKind::DownloadTray,
+                    palette.accent,
+                );
+                let label = match progress.percent {
+                    Some(pct) => format!("{} ({pct}%)", progress.stage_label),
+                    None => progress.stage_label.clone(),
+                };
+                ui.label(
+                    RichText::new(label)
+                        .size(12.0)
+                        .strong()
+                        .color(palette.accent),
+                );
+            });
+        } else if !props.missing_deps.is_empty() {
             show_capsule_pill(ui, palette, true, |ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 14.0), egui::Sense::hover());
                 paint_icon(
@@ -201,7 +224,10 @@ pub fn show_status_pills(
                     .size(12.0)
                     .color(palette.text_secondary),
                 );
-                if accent_link_button(ui, palette, "Panduan pasang").clicked() {
+                if accent_link_button(ui, palette, "Pasang otomatis").clicked() {
+                    action = StatusPillAction::AutoInstallDeps;
+                }
+                if accent_link_button(ui, palette, "Panduan").clicked() {
                     action = StatusPillAction::OpenInstallGuide;
                 }
             });

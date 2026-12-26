@@ -466,6 +466,10 @@ async fn spawn_with_etxtbsy_retry(
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        if let Some(path_env) = crate::core::dependencies::augmented_process_path() {
+            command.env("PATH", path_env);
+        }
+
         #[cfg(windows)]
         {
             command.creation_flags(CREATE_NO_WINDOW);

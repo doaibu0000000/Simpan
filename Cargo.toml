@@ -1,6 +1,6 @@
 [package]
 name = "simpan"
-version = "2.3.0"
+version = "2.4.0"
 description = "Pengunduh video dan audio publik multi-platform yang super cepat, ringan, dan 100% lokal berbasis Full Rust, egui, dan yt-dlp"
 authors = ["Doa Ibu", "Dev Vis"]
 license = "MIT"
@@ -25,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip", "socks-proxy"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 rfd = "0.18"
 arboard = { version = "3", default-features = false }
 dirs = "7"

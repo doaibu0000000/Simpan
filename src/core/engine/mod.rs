@@ -1,6 +1,7 @@
 //! Media inspection, format normalization, download execution, and `yt-dlp` update engine.
 
 pub mod audio;
+pub mod auto_install;
 pub mod carousel;
 pub mod download;
 pub mod fast_download;

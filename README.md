@@ -98,9 +98,12 @@ Unduh berkas siap pasang terbaru melalui halaman [**Rilis GitHub**](https://gith
 | **macOS (Apple Silicon)** | `Simpan-*-macos-arm64.dmg` | Buka `.dmg` → tarik **Simpan** ke folder **Applications** |
 | **Linux (Ubuntu / Debian x64)** | `Simpan-*-linux-x64.deb` | Klik dua kali atau jalankan `sudo apt install ./Simpan-*-linux-x64.deb` |
 
-### 2. Pasang `yt-dlp` (Wajib) & `FFmpeg` (Disarankan)
+### 2. Dependensi `yt-dlp` & `FFmpeg` — Terpasang Otomatis!
 
-Simpan menggunakan binary `yt-dlp` (untuk ekstraksi media terbaru dari 7 platform) dan `FFmpeg` (digunakan `yt-dlp` saat menggabungkan video+audio HD atau mengekstrak MP3/M4A) yang tersedia di `PATH` sistem. Fitur **Dokter Dependensi** bawaan akan memeriksanya otomatis saat aplikasi dibuka.
+Anda **tidak perlu memasang `yt-dlp`, `FFmpeg`, maupun Visual C++ Redistributable secara manual**. Mulai versi **2.4.0**:
+- Saat memasang lewat **`Simpan-*-windows-x64-Setup.exe`** (maupun saat pertama kali membuka aplikasi Simpan di Windows, macOS, atau Linux), Simpan otomatis memeriksa apakah `yt-dlp` dan `FFmpeg` sudah tersedia di komputer.
+- Jika belum ada, Simpan otomatis mengunduh dan memasangnya di latar belakang tanpa hak Admin dan tanpa perlu restart — cukup pasang dan langsung pakai!
+- Jika ingin memasang secara manual (misalnya untuk lingkungan offline), perintah per sistem operasi tetap tersedia di bawah:
 
 <details open>
 <summary><strong>Windows (winget)</strong></summary>

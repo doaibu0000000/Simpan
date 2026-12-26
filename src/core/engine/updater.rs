@@ -487,6 +487,10 @@ async fn run_command_capture(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        if let Some(path_env) = crate::core::dependencies::augmented_process_path() {
+            cmd.env("PATH", path_env);
+        }
+
         #[cfg(windows)]
         {
             cmd.creation_flags(CREATE_NO_WINDOW);
