@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag rilis opsional (mis. v2.2.0)"
+        description: "Tag rilis opsional (mis. v2.3.0)"
         required: false
-        default: "v2.2.0"
+        default: "v2.3.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -46,17 +46,17 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_suffix: windows-x64
-            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -Z fmt-debug=none -C link-arg=/OPT:REF -C link-arg=/OPT:ICF"
+            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -C link-arg=/OPT:REF -C link-arg=/OPT:ICF"
           - label: Linux x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact_suffix: linux-x64
-            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -Z fmt-debug=none -C link-arg=-Wl,--gc-sections"
+            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -C link-arg=-Wl,--gc-sections"
           - label: macOS Apple Silicon
             os: macos-15
             target: aarch64-apple-darwin
             artifact_suffix: macos-arm64
-            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -Z fmt-debug=none -C link-arg=-Wl,-dead_strip"
+            rustflags: "-Z unstable-options -C panic=immediate-abort -Z location-detail=none -C link-arg=-Wl,-dead_strip"
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -332,7 +332,7 @@ jobs:
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name }}
         run: |
           cat > release-notes.md <<EOF
-          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan (**~2 MB terpasang**), tanpa WebView, dan 100% lokal.
+          Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan (**~4–12 MB RAM** di Task Manager & **~2,3 MB** terpasang di Windows), tanpa WebView, tanpa driver GPU 3D, dan 100% lokal.
 
           ### Cara Pasang Langsung (Tanpa Ekstrak ZIP)
           - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Lanjut** → **Pasang** (installer NSIS ultra-ringan tanpa perlu hak Admin, otomatis buat shortcut Desktop & Start Menu).

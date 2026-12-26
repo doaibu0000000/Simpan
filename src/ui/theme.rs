@@ -180,7 +180,10 @@ pub fn install_system_fonts(ctx: &Context) {
                 fonts_dir.join("arial.ttf"),
                 fonts_dir.join("tahoma.ttf"),
             ],
-            vec![fonts_dir.join("seguisym.ttf")],
+            // Seluruh ikon Simpan digambar vektor via `egui::Painter` dan semua karakter UI
+            // sudah tersedia di `segoeui.ttf` (0,92 MB), sehingga tidak perlu memuat
+            // `seguisym.ttf` (2,4 MB) yang membebani RAM.
+            Vec::new(),
             vec![fonts_dir.join("consola.ttf"), fonts_dir.join("lucon.ttf")],
         )
     };

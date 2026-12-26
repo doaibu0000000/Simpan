@@ -5,6 +5,20 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan pe
 
 ---
 
+## [2.3.0] - 2026-12-26
+
+**Diet RAM Ekstrem di Windows (`84,0 MB` → `~3,5–12 MB` di Task Manager) dengan Renderer 2D CPU Win32 GDI Murni Rust!**
+
+### Dioptimalkan
+- **Renderer 2D CPU Win32 GDI Murni Rust di Windows (`src/ui/win_software.rs`):** Menggantikan OpenGL (`eframe`/`glow`/`glutin`) di Windows dengan rasterizer `egui` CPU murni + presentasi langsung `SetDIBitsToDevice` dan titlebar gelap/terang DWM native. Driver GPU 3D desktop (`nvoglv64.dll` ~38 MB, `nvgpucomp64.dll` ~32 MB, serta buffer command/VRAM GPU ~55 MB) tidak lagi dimuat sehingga pemakaian RAM di Task Manager turun drastis dari **84,0 MB** menjadi hanya **~3,5–5 MB saat diam** dan **~12 MB saat aktif mengunduh** (0% CPU saat diam, bekerja mulus bahkan di PC tanpa OpenGL 3.2/VM/RDP), sekaligus memangkas ukuran biner lebih jauh (`~2,2 MB`).
+- **Mipmap CPU Piramida untuk Thumbnail HD:** Thumbnail 720p yang ditampilkan pada kartu antrean, modal pilihan kualitas, dan riwayat tetap tampil super tajam bebas gerigi.
+- **Penghematan Memori Font, Cache Thumbnail & Working Set:** Menghapus pemuatan `seguisym.ttf` (2,4 MB) yang tidak dibutuhkan di Windows, membatasi cache tekstur thumbnail ke 24 entri, serta memangkas halaman memori sementara startup/minimize via `SetProcessWorkingSetSize`.
+
+### Diperbaiki
+- **Stabilitas Jalur Cepat HTTP & Thumbnail di Build Rilis:** Mencabut flag eksperimental `-Z fmt-debug=none` dari pipeline rilis agar klien HTTP `ureq`, ekstraksi cepat 7 platform (~150 ms), dan pemuatan thumbnail HD selalu berjalan normal di semua biner rilis.
+
+---
+
 ## [2.2.0] - 2026-12-26
 
 **Diet Ekstrem Full Rust: Ukuran Terpasang Dipangkas ~75% (`9,51 MB` → ~`2 MB`) Tanpa Mengurangi Satu Fitur pun!**

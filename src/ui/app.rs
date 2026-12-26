@@ -237,7 +237,12 @@ pub struct SimpanApp {
 }
 
 impl SimpanApp {
+    #[cfg(not(windows))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::new_with_context(cc.egui_ctx.clone())
+    }
+
+    pub fn new_with_context(ctx: Context) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
@@ -257,9 +262,9 @@ impl SimpanApp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_os_download_dir().to_string_lossy().into_owned());
 
-        install_system_fonts(&cc.egui_ctx);
+        install_system_fonts(&ctx);
         let theme_mode = ThemeMode::from_setting(settings.theme.as_deref());
-        let palette = apply_simpan_theme(&cc.egui_ctx, theme_mode);
+        let palette = apply_simpan_theme(&ctx, theme_mode);
 
         let (tx, rx) = mpsc::channel();
 
@@ -271,7 +276,7 @@ impl SimpanApp {
             queue,
             tx,
             rx,
-            ctx: cc.egui_ctx.clone(),
+            ctx,
             theme_mode,
             palette,
             thumbnails: ThumbnailCache::new(),
@@ -1573,8 +1578,22 @@ impl Drop for SimpanApp {
     }
 }
 
-impl eframe::App for SimpanApp {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+impl SimpanApp {
+    pub fn is_dark_theme(&self) -> bool {
+        self.theme_mode == ThemeMode::Dark
+    }
+
+    pub fn bg_canvas_rgb(&self) -> [u8; 3] {
+        let c = self.palette.bg_canvas;
+        [c.r(), c.g(), c.b()]
+    }
+
+    pub fn shutdown(&mut self) {
+        self.begin_clean_shutdown();
+        self.runtime.shutdown_gracefully(Duration::from_millis(250));
+    }
+
+    pub fn render_ui(&mut self, ctx: &Context) {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.begin_clean_shutdown();
             return;
@@ -2067,9 +2086,15 @@ impl eframe::App for SimpanApp {
             }
         }
     }
+}
+
+#[cfg(not(windows))]
+impl eframe::App for SimpanApp {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.render_ui(ctx);
+    }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.begin_clean_shutdown();
-        self.runtime.shutdown_gracefully(Duration::from_millis(250));
+        self.shutdown();
     }
 }

@@ -12,7 +12,7 @@ use egui::{pos2, ColorImage, Context, Rect, TextureFilter, TextureHandle, Textur
 use crate::core::http::fetch_bytes_blocking;
 use crate::ui::image_decode::decode_rgba_image;
 
-const MAX_CACHED_TEXTURES: usize = 64;
+const MAX_CACHED_TEXTURES: usize = 24;
 const MAX_THUMBNAIL_BYTES: usize = 4 * 1024 * 1024;
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(8);
 /// Batas sisi terpanjang thumbnail HD (720 px): menjaga gambar potret 9:16 (TikTok/Reels/Shorts)
@@ -183,5 +183,23 @@ mod tests {
             compute_thumbnail_dimensions(480, 360, THUMB_MAX_EDGE),
             (480, 360)
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "verifikasi langsung unduh & dekode thumbnail YouTube via WIC"]
+    async fn live_verify_youtube_thumbnail_fetch_and_decode() {
+        let raw = crate::core::engine::youtube_fast::fetch_youtube_metadata_fast(
+            "kOsElFkZy1w",
+            "https://youtu.be/kOsElFkZy1w",
+            None,
+        )
+        .await
+        .expect("youtube_fast wajib berhasil");
+        let thumb_url = raw.thumbnail.expect("thumbnail URL wajib ada");
+        eprintln!("THUMB URL: {thumb_url}");
+        let img = fetch_and_decode_thumbnail(&thumb_url, None)
+            .expect("fetch_and_decode_thumbnail wajib berhasil");
+        eprintln!("DECODED THUMB: {}x{}", img.size[0], img.size[1]);
+        assert!(img.size[0] > 0 && img.size[1] > 0);
     }
 }
