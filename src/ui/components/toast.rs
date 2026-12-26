@@ -103,7 +103,7 @@ impl ToastManager {
         let mut dismiss_id = None;
 
         let (toast_anchor, toast_offset) = if cfg!(target_os = "android") {
-            (Align2::CENTER_TOP, vec2(0.0, 52.0))
+            (Align2::CENTER_TOP, vec2(0.0, 100.0))
         } else {
             (Align2::RIGHT_BOTTOM, vec2(-18.0, -76.0))
         };

@@ -17,9 +17,9 @@ use egui::epaint::RectShape;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    pos2, vec2, Align, Align2, Color32, ColorImage, Context, CornerRadius, FontId, Frame, Id, Key,
-    LayerId, Layout, Margin, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Ui,
+    pos2, vec2, Align, Align2, Area, Color32, ColorImage, Context, CornerRadius, FontId, Frame, Id,
+    Key, LayerId, Layout, Margin, Order, Painter, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Ui,
 };
 use flate2::read::ZlibDecoder;
 
@@ -176,6 +176,7 @@ pub struct AndroidVisualState {
     orbit_paused_secs: f64,
     url_input_id: Option<Id>,
     selected_platform: Option<Platform>,
+    top_menu_open: bool,
 }
 
 impl Default for AndroidVisualState {
@@ -190,6 +191,7 @@ impl Default for AndroidVisualState {
             orbit_paused_secs: 0.0,
             url_input_id: None,
             selected_platform: None,
+            top_menu_open: false,
         }
     }
 }
@@ -521,6 +523,12 @@ pub fn show_android_stage(
             RectShape::filled(screen, CornerRadius::ZERO, Color32::WHITE).with_texture(wp_id, uv),
         ));
 
+    if props.modal_blocking_orbit
+        || (visual.top_menu_open && ctx.input(|i| i.key_pressed(Key::Escape)))
+    {
+        visual.top_menu_open = false;
+    }
+
     let pad_l = (12.0 + safe_left).round().clamp(10.0, 64.0) as i8;
     let pad_r = (12.0 + safe_right).round().clamp(10.0, 64.0) as i8;
 
@@ -528,7 +536,7 @@ pub fn show_android_stage(
     let mut row_action = DownloadRowAction::None;
     let mut save_bar_action = SaveBarAction::None;
 
-    // 2. Panel bawah mengambang: Banner error / status + Bilah Composer bergaya `See`
+    // 2. Panel bawah mengambang: Banner error / status + Chip Platform + Kartu Input Bersih
     //    Menggunakan `add_space(safe_bottom + 14.0)` (f32 tanpa clamp 96 dp!) agar saat keyboard
     //    lunak Android terbuka, bilah input naik mulus tepat di atas keyboard tanpa pernah tertutup.
     egui::TopBottomPanel::bottom("simpan_android_bottom_composer")
@@ -555,14 +563,13 @@ pub fn show_android_stage(
                 show_android_loading_banner(ui, &colors);
             }
 
-            // Bilah Composer utama selalu terbuka tetap (tidak mengecil ke mode pil)
+            // Bilah Composer utama selalu terbuka tetap (bersih: input + Tempel + Unduh)
             show_persistent_composer(
                 ui,
                 &colors,
                 visual,
                 props.url_text,
                 props.is_inspecting,
-                props.history_open,
                 props.live_detected,
                 props.prefetch_state,
                 props.playlist_preview_count,
@@ -591,7 +598,7 @@ pub fn show_android_stage(
                     visual,
                     &colors,
                     props.is_inspecting,
-                    props.modal_blocking_orbit,
+                    props.modal_blocking_orbit || visual.top_menu_open,
                 );
             } else {
                 show_android_downloads_stage(
@@ -612,11 +619,232 @@ pub fn show_android_stage(
             }
         });
 
+    // 4. Tombol Pengaturan tunggal di pojok kanan atas & menu terpadu mengambang
+    //    Menampung Riwayat unduhan, Unduh massal, Buka folder, dan Pengaturan di satu pintu.
+    //    Disembunyikan saat modal penuh aktif agar tidak mengintip di belakang kartu modal.
+    if !props.modal_blocking_orbit {
+        show_android_top_right_menu(
+            ctx,
+            screen,
+            f32::from(pad_r),
+            f32::from(top_inset_pad) + 4.0,
+            props.theme_mode,
+            &colors,
+            visual,
+            props.history_open,
+            &mut toolbar_action,
+            &mut save_bar_action,
+        );
+    }
+
     AndroidStageOutput {
         toolbar_action,
         row_action,
         save_bar_action,
     }
+}
+
+/// Tombol Pengaturan tunggal di pojok kanan atas layar Android yang membuka menu ringkas
+/// terpadu (`Riwayat unduhan`, `Unduh massal`, `Buka folder`, dan `Pengaturan`).
+#[allow(clippy::too_many_arguments)]
+fn show_android_top_right_menu(
+    ctx: &Context,
+    screen: Rect,
+    pad_r: f32,
+    top_y: f32,
+    theme_mode: ThemeMode,
+    colors: &AndroidColors,
+    visual: &mut AndroidVisualState,
+    history_open: bool,
+    toolbar_action: &mut ToolbarAction,
+    save_bar_action: &mut SaveBarAction,
+) {
+    let btn_size = 44.0_f32;
+    let btn_pos = pos2((screen.right() - pad_r - btn_size).max(8.0), top_y);
+
+    // Lapisan peredup latar saat menu terbuka: ketuk di mana saja di luar kartu untuk menutup
+    if visual.top_menu_open {
+        let scrim = match theme_mode {
+            ThemeMode::Dark => Color32::from_black_alpha(72),
+            ThemeMode::Light => Color32::from_black_alpha(44),
+        };
+        Area::new(Id::new("simpan_android_top_menu_scrim"))
+            .order(Order::Middle)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, scrim);
+                if resp.clicked() {
+                    visual.top_menu_open = false;
+                }
+            });
+    }
+
+    // Tombol tunggal pojok kanan atas (naik ke Foreground saat menu terbuka agar tetap tajam)
+    let trigger_order = if visual.top_menu_open {
+        Order::Foreground
+    } else {
+        Order::Middle
+    };
+    Area::new(Id::new("simpan_android_top_menu_trigger"))
+        .order(trigger_order)
+        .fixed_pos(btn_pos)
+        .show(ctx, |ui| {
+            let (hit_rect, resp) = ui.allocate_exact_size(vec2(btn_size, btn_size), Sense::click());
+            if ui.is_rect_visible(hit_rect) {
+                let center = hit_rect.center();
+                let radius = 20.0_f32;
+                let fill = if visual.top_menu_open {
+                    colors.chip_active_bg
+                } else if resp.is_pointer_button_down_on() {
+                    colors.circle_pressed
+                } else {
+                    colors.composer_bg
+                };
+                let border = if visual.top_menu_open {
+                    Stroke::new(1.4_f32, colors.chip_active_border)
+                } else {
+                    Stroke::new(1.0_f32, colors.composer_border)
+                };
+                let icon_color = if visual.top_menu_open {
+                    colors.chip_active_fg
+                } else {
+                    colors.text_primary
+                };
+
+                ui.painter().circle(center, radius, fill, border);
+                let icon_rect = Rect::from_center_size(center, vec2(19.0, 19.0));
+                paint_icon(ui.painter(), icon_rect, IconKind::Settings, icon_color);
+            }
+
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if visual.top_menu_open {
+                    "Tutup menu pengaturan"
+                } else {
+                    "Buka menu & pengaturan"
+                })
+                .clicked()
+            {
+                visual.top_menu_open = !visual.top_menu_open;
+                if visual.top_menu_open {
+                    if let Some(input_id) = visual.url_input_id {
+                        ctx.memory_mut(|m| m.surrender_focus(input_id));
+                    }
+                }
+            }
+        });
+
+    if !visual.top_menu_open {
+        return;
+    }
+
+    // Kartu menu terpadu melayang tepat di bawah tombol pojok kanan atas
+    let menu_w = 228.0_f32.min((screen.width() - 24.0).max(196.0));
+    let menu_pos = pos2(
+        (screen.right() - pad_r - menu_w).max(12.0),
+        btn_pos.y + btn_size + 8.0,
+    );
+
+    Area::new(Id::new("simpan_android_top_menu_popover"))
+        .order(Order::Foreground)
+        .fixed_pos(menu_pos)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(colors.card_bg)
+                .stroke(Stroke::new(1.0_f32, colors.card_border))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::symmetric(8, 8))
+                .show(ui, |ui| {
+                    ui.set_width(menu_w - 16.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+
+                    if android_menu_row(
+                        ui,
+                        colors,
+                        IconKind::History,
+                        "Riwayat unduhan",
+                        history_open,
+                    )
+                    .clicked()
+                    {
+                        visual.top_menu_open = false;
+                        *toolbar_action = ToolbarAction::ToggleHistory;
+                    }
+
+                    if android_menu_row(ui, colors, IconKind::BatchList, "Unduh massal", false)
+                        .clicked()
+                    {
+                        visual.top_menu_open = false;
+                        *toolbar_action = ToolbarAction::OpenBatch;
+                    }
+
+                    if android_menu_row(ui, colors, IconKind::FolderSolid, "Buka folder", false)
+                        .clicked()
+                    {
+                        visual.top_menu_open = false;
+                        *save_bar_action = SaveBarAction::OpenFolder;
+                    }
+
+                    // Garis pemisah halus antara utilitas cepat dan Pengaturan utama
+                    ui.add_space(4.0);
+                    let (div_rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(div_rect, CornerRadius::ZERO, colors.card_divider);
+                    ui.add_space(4.0);
+
+                    if android_menu_row(ui, colors, IconKind::Settings, "Pengaturan", false)
+                        .clicked()
+                    {
+                        visual.top_menu_open = false;
+                        *toolbar_action = ToolbarAction::OpenSettings {
+                            expand_advanced: false,
+                        };
+                    }
+                });
+        });
+}
+
+/// Satu baris item menu terpadu (tinggi sentuh 46 dp >= 44 dp, ikon kiri + label kontras AA).
+fn android_menu_row(
+    ui: &mut Ui,
+    colors: &AndroidColors,
+    icon: IconKind,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let row_w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 46.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if resp.is_pointer_button_down_on() || resp.hovered() {
+            colors.circle_pressed
+        } else if active {
+            colors.chip_active_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+        }
+        let fg = if active {
+            colors.chip_active_fg
+        } else {
+            colors.text_primary
+        };
+        let icon_rect =
+            Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
+        paint_icon(ui.painter(), icon_rect, icon, fg);
+        ui.painter().text(
+            pos2(icon_rect.right() + 12.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(14.5),
+            fg,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Tombol ikon bundar 36 dp dengan kotak sentuh penuh `44x44 dp` (ramah ibu jari, WCAG R-03).
@@ -949,8 +1177,8 @@ fn show_platform_chip_strip(
 /// Bilah input bawah permanen dengan dua blok terpisah:
 /// 1) Baris chip pemilih platform (`Auto`, `TikTok`, `YouTube`, `Facebook`, `Instagram`,
 ///    `Threads`, `X`, `Pinterest`) mengambang lepas di atas latar doodle.
-/// 2) Kartu kotak input permanen terpisah di bawahnya (ikon tautan + input `16 px` +
-///    tombol `Tempel`, `Riwayat`, `Massal`, `Pengaturan`, dan `Unduh`).
+/// 2) Kartu kotak input permanen bersih di bawahnya (ikon tautan + input `16 px` +
+///    tombol `Tempel` di kiri dan tombol aksi utama `Unduh` di kanan).
 #[allow(clippy::too_many_arguments)]
 fn show_persistent_composer(
     ui: &mut Ui,
@@ -958,7 +1186,6 @@ fn show_persistent_composer(
     visual: &mut AndroidVisualState,
     url_text: &mut String,
     is_inspecting: bool,
-    history_open: bool,
     live_detected: Option<&ParsedPlatformUrl>,
     prefetch_state: PrefetchBadgeState,
     playlist_preview_count: Option<usize>,
@@ -1075,9 +1302,9 @@ fn show_persistent_composer(
                 );
             }
 
-            // Baris 2: Tempel (kiri) + Riwayat, Unduh Massal, Pengaturan + Unduh Cyan (kanan)
+            // Baris 2: Bersih & lega (Tempel di kiri, tombol primer Unduh Cyan di kanan)
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
 
                 // Tombol Tempel 1-ketuk (tinggi 44 dp)
                 let paste_btn = egui::Button::new(
@@ -1089,7 +1316,7 @@ fn show_persistent_composer(
                 .fill(colors.circle_bg)
                 .stroke(Stroke::new(1.0_f32, colors.composer_border))
                 .corner_radius(CornerRadius::same(18))
-                .min_size(vec2(74.0, 44.0));
+                .min_size(vec2(86.0, 44.0));
                 if ui
                     .add(paste_btn)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1103,12 +1330,14 @@ fn show_persistent_composer(
                     vec2(ui.available_width(), 44.0),
                     Layout::right_to_left(Align::Center),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-
                         // Tombol primer Unduh (aksen Cyan saat siap)
                         let enabled = !is_inspecting && !url_text.trim().is_empty();
-                        let label = if is_inspecting { "Cek..." } else { "Unduh" };
-                        let btn_w = if is_inspecting { 96.0 } else { 92.0 };
+                        let label = if is_inspecting {
+                            "Memeriksa..."
+                        } else {
+                            "Unduh"
+                        };
+                        let btn_w = if is_inspecting { 126.0 } else { 104.0 };
                         let (rect, resp) = ui.allocate_exact_size(
                             vec2(btn_w, 44.0),
                             if enabled {
@@ -1164,53 +1393,6 @@ fn show_persistent_composer(
                                 .clicked()
                         {
                             *toolbar_action = ToolbarAction::InspectUrl;
-                        }
-
-                        ui.add_space(4.0);
-
-                        // 3 tombol ikon bundar: Pengaturan, Unduh Massal, Riwayat (44x44 dp)
-                        if android_circle_button(
-                            ui,
-                            colors,
-                            IconKind::Settings,
-                            "Pengaturan",
-                            false,
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            *toolbar_action = ToolbarAction::OpenSettings {
-                                expand_advanced: false,
-                            };
-                        }
-
-                        if android_circle_button(
-                            ui,
-                            colors,
-                            IconKind::BatchList,
-                            "Unduh massal",
-                            false,
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            *toolbar_action = ToolbarAction::OpenBatch;
-                        }
-
-                        if android_circle_button(
-                            ui,
-                            colors,
-                            IconKind::History,
-                            "Riwayat unduhan",
-                            history_open,
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            *toolbar_action = ToolbarAction::ToggleHistory;
                         }
                     },
                 );
@@ -1415,7 +1597,9 @@ fn show_android_downloads_stage(
         ),
     };
 
-    // Header ringkas melayang: jumlah unduhan + pintasan folder Download/Simpan + Bersihkan
+    // Header ringkas melayang: sisakan 52 dp di kanan agar sejajar bersih di samping tombol
+    // Pengaturan tunggal pojok kanan atas tanpa pernah bertabrakan.
+    let header_w = (ui.available_width() - 52.0).max(160.0);
     Frame::NONE
         .fill(colors.card_bg)
         .stroke(Stroke::new(1.0_f32, colors.card_border))
@@ -1427,7 +1611,7 @@ fn show_android_downloads_stage(
             bottom: 4,
         })
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width((header_w - 22.0).max(138.0));
             ui.set_height(44.0);
             ui.horizontal_centered(|ui| {
                 ui.label(
