@@ -74,7 +74,7 @@ jobs:
       - name: Kompilasi biner rilis optimal
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Kemas Windows Setup.exe (Inno Setup) & Portable .exe
+      - name: Kemas Windows Setup.exe (Inno Setup)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -89,10 +89,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path release-out | Out-Null
           $outDir = (Resolve-Path "release-out").Path
 
-          # 1. Biner portabel langsung (.exe) tanpa perlu ekstrak ZIP
-          Copy-Item $exeSrc "$outDir\Simpan-$tag-windows-x64.exe" -Force
-
-          # 2. Installer Windows native (.exe Setup) via Inno Setup 6
+          # Installer Windows native (.exe Setup) via Inno Setup 6
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
@@ -257,8 +254,7 @@ jobs:
           Rilis **Simpan ${TAG_NAME}** berbasis **100% Full Rust + egui** — super cepat, sangat ringan, tanpa WebView, dan 100% lokal.
 
           ### Cara Pasang Langsung (Tanpa Ekstrak ZIP)
-          - **Windows (Disarankan — Installer):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Next** → **Install** (langsung pasang shortcut Desktop & Start Menu, tanpa perlu hak Admin).
-          - **Windows (Portabel):** Unduh & langsung jalankan **\`Simpan-${TAG_NAME}-windows-x64.exe\`** tanpa instalasi.
+          - **Windows (x64):** Unduh & klik dua kali **\`Simpan-${TAG_NAME}-windows-x64-Setup.exe\`** → **Next** → **Install** (langsung pasang shortcut Desktop & Start Menu, tanpa perlu hak Admin).
           - **macOS (Apple Silicon):** Buka **\`Simpan-${TAG_NAME}-macos-arm64.dmg\`** lalu tarik **Simpan** ke folder **Applications**.
           - **Linux (Ubuntu / Debian x64):** Klik dua kali **\`Simpan-${TAG_NAME}-linux-x64.deb\`** (atau \`sudo apt install ./Simpan-${TAG_NAME}-linux-x64.deb\`).
 

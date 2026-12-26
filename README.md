@@ -94,8 +94,7 @@ Unduh berkas siap pasang terbaru melalui halaman [**Rilis GitHub**](https://gith
 
 | Sistem Operasi | Berkas Rilis | Cara Pakai |
 | --- | --- | --- |
-| **Windows (x64) — Disarankan** | **`Simpan-*-windows-x64-Setup.exe`** | Klik dua kali → **Install** (otomatis buat shortcut Desktop & Start Menu, tanpa perlu hak Admin/WebView2) |
-| **Windows (x64) — Portabel** | `Simpan-*-windows-x64.exe` | Langsung klik dua kali untuk menjalankan tanpa instalasi |
+| **Windows (x64)** | **`Simpan-*-windows-x64-Setup.exe`** | Klik dua kali → **Install** (otomatis buat shortcut Desktop & Start Menu, tanpa perlu hak Admin/WebView2) |
 | **macOS (Apple Silicon)** | `Simpan-*-macos-arm64.dmg` | Buka `.dmg` → tarik **Simpan** ke folder **Applications** |
 | **Linux (Ubuntu / Debian x64)** | `Simpan-*-linux-x64.deb` | Klik dua kali atau jalankan `sudo apt install ./Simpan-*-linux-x64.deb` |
 

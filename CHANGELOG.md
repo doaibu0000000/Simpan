@@ -7,11 +7,11 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan pe
 
 ## [2.1.0] - 2026-12-25
 
-**Installer Langsung (`.exe` Setup & Portabel, `.dmg`, `.deb`), Akselerasi Ekstrem 7 Platform & Playlist, serta Penyempurnaan UI Presisi!**
+**Installer Langsung (`Setup.exe`, `.dmg`, `.deb`), Akselerasi Ekstrem 7 Platform & Playlist, serta Penyempurnaan UI Presisi!**
 
 ### Ditambahkan
 - **Paket Installer Langsung Siap Pasang (Tanpa Ekstrak `.zip`):**
-  - **Windows:** Installer native `Simpan-v2.1.0-windows-x64-Setup.exe` (Inno Setup tanpa butuh Admin/UAC, shortcut Desktop & Start Menu, Uninstall rapi di Pengaturan Windows) + biner portabel langsung `Simpan-v2.1.0-windows-x64.exe`.
+  - **Windows:** Installer native `Simpan-v2.1.0-windows-x64-Setup.exe` (Inno Setup tanpa butuh Admin/UAC, shortcut Desktop & Start Menu, Uninstall rapi di Pengaturan Windows).
   - **macOS (Apple Silicon):** Paket aplikasi `Simpan-v2.1.0-macos-arm64.dmg` berisi `Simpan.app` siap tarik ke `Applications`.
   - **Linux (Ubuntu/Debian):** Paket installer `Simpan-v2.1.0-linux-x64.deb` lengkap dengan ikon dan entri menu desktop.
 - **Mesin Unduhan & Ekstraksi Kilat Murni Rust di Semua 7 Platform:**
