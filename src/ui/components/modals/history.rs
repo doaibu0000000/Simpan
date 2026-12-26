@@ -60,7 +60,11 @@ pub fn show_history_modal(
     let mut action = HistoryAction::None;
 
     let screen = ctx.content_rect();
-    let flyout_w = (screen.width() - 24.0).clamp(280.0, 396.0);
+    let flyout_w = if cfg!(target_os = "android") {
+        (screen.width() - 32.0).clamp(288.0, 420.0)
+    } else {
+        (screen.width() - 24.0).clamp(280.0, 396.0)
+    };
     let anchor_right = toolbar_rect
         .map(|r| r.right())
         .unwrap_or(screen.right() - 16.0);
@@ -72,43 +76,69 @@ pub fn show_history_modal(
         toolbar_rect.map(|r| r.bottom() + 6.0).unwrap_or(72.0)
     };
     let flyout_x = if cfg!(target_os = "android") {
-        ((screen.width() - flyout_w) * 0.5).max(12.0)
+        ((screen.width() - flyout_w) * 0.5).max(16.0)
     } else {
         (anchor_right - flyout_w).clamp(12.0, (screen.right() - flyout_w - 12.0).max(12.0))
     };
 
-    let divider_color = match palette.mode {
-        ThemeMode::Light => Color32::from_rgb(0xEE, 0xEE, 0xEE),
-        ThemeMode::Dark => palette.border,
+    let divider_color = if cfg!(target_os = "android") {
+        Color32::from_rgb(0x2A, 0x2F, 0x3A)
+    } else {
+        match palette.mode {
+            ThemeMode::Light => Color32::from_rgb(0xEE, 0xEE, 0xEE),
+            ThemeMode::Dark => palette.border,
+        }
     };
-    let trash_color = match palette.mode {
-        ThemeMode::Light => Color32::from_rgb(0x52, 0x52, 0x5B),
-        ThemeMode::Dark => palette.text_secondary,
+    let trash_color = if cfg!(target_os = "android") {
+        Color32::from_rgb(0xAE, 0xB6, 0xBE)
+    } else {
+        match palette.mode {
+            ThemeMode::Light => Color32::from_rgb(0x52, 0x52, 0x5B),
+            ThemeMode::Dark => palette.text_secondary,
+        }
     };
-    let row_trash_bg = match palette.mode {
-        ThemeMode::Light => Color32::from_rgb(0xF8, 0xF9, 0xFA),
-        ThemeMode::Dark => palette.surface_subtle,
+    let row_trash_bg = if cfg!(target_os = "android") {
+        Color32::from_rgb(0x24, 0x28, 0x32)
+    } else {
+        match palette.mode {
+            ThemeMode::Light => Color32::from_rgb(0xF8, 0xF9, 0xFA),
+            ThemeMode::Dark => palette.surface_subtle,
+        }
     };
 
-    let flyout_frame = Frame::NONE
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(10))
-        .shadow(Shadow {
-            offset: [0, 8],
-            blur: 22,
-            spread: 0,
-            color: Color32::from_rgba_unmultiplied(
-                0,
-                0,
-                0,
-                match palette.mode {
-                    ThemeMode::Light => 34,
-                    ThemeMode::Dark => 130,
-                },
-            ),
-        })
-        .inner_margin(Margin::ZERO);
+    let flyout_frame = if cfg!(target_os = "android") {
+        Frame::NONE
+            .fill(Color32::from_rgb(0x19, 0x1C, 0x22))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5E, 0x65, 0x73)))
+            .corner_radius(CornerRadius::same(20))
+            .shadow(Shadow {
+                offset: [0, 14],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_black_alpha(180),
+            })
+            .inner_margin(Margin::ZERO)
+    } else {
+        Frame::NONE
+            .fill(palette.surface)
+            .stroke(Stroke::new(1.0_f32, palette.border))
+            .corner_radius(CornerRadius::same(10))
+            .shadow(Shadow {
+                offset: [0, 8],
+                blur: 22,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(
+                    0,
+                    0,
+                    0,
+                    match palette.mode {
+                        ThemeMode::Light => 34,
+                        ThemeMode::Dark => 130,
+                    },
+                ),
+            })
+            .inner_margin(Margin::ZERO)
+    };
 
     #[cfg(target_os = "android")]
     {
@@ -194,15 +224,21 @@ pub fn show_history_modal(
 
                 // 2. Isi daftar riwayat (atau pesan kosong rapi)
                 if data.entries.is_empty() {
+                    let empty_color = if cfg!(target_os = "android") {
+                        Color32::from_rgb(0xAE, 0xB6, 0xBE)
+                    } else {
+                        palette.text_muted
+                    };
+                    let empty_text = if cfg!(target_os = "android") {
+                        "Belum ada riwayat"
+                    } else {
+                        "Riwayat masih kosong"
+                    };
                     ui.allocate_ui_with_layout(
                         vec2(flyout_w, 84.0),
                         Layout::centered_and_justified(egui::Direction::TopDown),
                         |ui| {
-                            ui.label(
-                                RichText::new("Riwayat masih kosong")
-                                    .size(13.5)
-                                    .color(palette.text_muted),
-                            );
+                            ui.label(RichText::new(empty_text).size(13.5).color(empty_color));
                         },
                     );
                 } else {

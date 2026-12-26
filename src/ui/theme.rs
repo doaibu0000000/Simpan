@@ -442,6 +442,23 @@ pub fn pill_frame(p: &SimpanPalette, is_warning: bool) -> Frame {
 
 /// Frame modal melayang dengan bayangan halus dan padding rapi.
 pub fn modal_frame(p: &SimpanPalette) -> Frame {
+    #[cfg(target_os = "android")]
+    {
+        let _ = p;
+        return Frame::NONE
+            .fill(Color32::from_rgb(0x19, 0x1C, 0x22))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5E, 0x65, 0x73)))
+            .corner_radius(CornerRadius::same(20))
+            .inner_margin(Margin::same(18))
+            .shadow(Shadow {
+                offset: [0, 14],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_black_alpha(185),
+            });
+    }
+
+    #[cfg(not(target_os = "android"))]
     Frame::NONE
         .fill(p.surface)
         .stroke(Stroke::new(1.0_f32, p.border))

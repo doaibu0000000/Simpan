@@ -461,14 +461,22 @@ pub fn show_download_options_modal(
     let mut action = DownloadOptionsAction::None;
 
     let frame = modal_frame(palette)
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(if cfg!(target_os = "android") {
+            20
+        } else {
+            12
+        }))
         .inner_margin(Margin::ZERO);
 
     let modal_resp = Modal::new(Id::new("simpan_download_options_modal"))
         .backdrop_color(palette.backdrop)
         .frame(frame)
         .show(ctx, |ui| {
-            let max_w = (ctx.content_rect().width() - 24.0).clamp(300.0, 620.0);
+            let max_w = if cfg!(target_os = "android") {
+                (ctx.content_rect().width() - 32.0).clamp(292.0, 440.0)
+            } else {
+                (ctx.content_rect().width() - 24.0).clamp(300.0, 620.0)
+            };
             ui.set_width(max_w);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 

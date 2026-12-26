@@ -279,7 +279,11 @@ impl SimpanApp {
             .unwrap_or_else(|| default_os_download_dir().to_string_lossy().into_owned());
 
         install_system_fonts(&ctx);
-        let theme_mode = ThemeMode::from_setting(settings.theme.as_deref());
+        let theme_mode = if cfg!(target_os = "android") {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::from_setting(settings.theme.as_deref())
+        };
         let palette = apply_simpan_theme(&ctx, theme_mode);
 
         let (tx, rx) = mpsc::channel();
@@ -1160,7 +1164,12 @@ impl SimpanApp {
     fn save_settings(&mut self, next: AppSettings) {
         match self.settings_store.update(next) {
             Ok(saved) => {
-                self.apply_theme(ThemeMode::from_setting(saved.theme.as_deref()));
+                let next_theme = if cfg!(target_os = "android") {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::from_setting(saved.theme.as_deref())
+                };
+                self.apply_theme(next_theme);
                 let _ = self
                     .queue
                     .set_max_concurrency(saved.max_concurrent_downloads);
@@ -1193,7 +1202,12 @@ impl SimpanApp {
     fn reset_settings(&mut self) {
         match self.settings_store.reset() {
             Ok(defaults) => {
-                self.apply_theme(ThemeMode::from_setting(defaults.theme.as_deref()));
+                let next_theme = if cfg!(target_os = "android") {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::from_setting(defaults.theme.as_deref())
+                };
+                self.apply_theme(next_theme);
                 let _ = self
                     .queue
                     .set_max_concurrency(defaults.max_concurrent_downloads);
