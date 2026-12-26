@@ -158,6 +158,7 @@ jobs:
             Delete "$INSTDIR\unins000.exe"
             Delete "$INSTDIR\unins000.dat"
             DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}_is1"
+            DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}}_is1"
             Delete "$SMPROGRAMS\Simpan\Simpan.lnk"
             Delete "$SMPROGRAMS\Simpan\Copot Simpan.lnk"
             RMDir "$SMPROGRAMS\Simpan"
@@ -211,6 +212,7 @@ jobs:
 
             DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Simpan"
             DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}_is1"
+            DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F6C4E7B-4D1A-4D2C-9E3A-6A5B8D2C1E4F}}_is1"
           SectionEnd
           '@
 
