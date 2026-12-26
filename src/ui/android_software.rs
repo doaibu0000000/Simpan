@@ -19,7 +19,9 @@ use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::core::android_bridge::{android_take_shared_url, init_android_runtime};
+use crate::core::android_bridge::{
+    android_take_shared_url, android_window_insets_px, init_android_runtime,
+};
 use crate::ui::software_renderer::SoftwareRenderer;
 use crate::ui::SimpanApp;
 
@@ -82,6 +84,7 @@ struct AndroidSoftwareHost {
     memory_trim_at: Option<Instant>,
     was_active_work: bool,
     ime_visible: bool,
+    ime_settle_until: Option<Instant>,
     last_geometry: (i32, i32),
 }
 
@@ -105,6 +108,7 @@ impl AndroidSoftwareHost {
             memory_trim_at: Some(Instant::now() + Duration::from_secs(3)),
             was_active_work: false,
             ime_visible: false,
+            ime_settle_until: None,
             last_geometry: (0, 0),
         }
     }
@@ -141,20 +145,29 @@ impl AndroidSoftwareHost {
     ) {
         let scale = native_scale.max(1.0);
         let content = android_app.content_rect();
-        let top_px = content.top.max(0) as f32;
-        let bottom_px = if content.bottom > 0 && (content.bottom as u32) <= screen_h {
+        let mut top_px = content.top.max(0) as f32;
+        let mut bottom_px = if content.bottom > 0 && (content.bottom as u32) <= screen_h {
             (screen_h as i32 - content.bottom).max(0) as f32
         } else {
             0.0
         };
-        let left_px = content.left.max(0) as f32;
-        let right_px = if content.right > 0 && (content.right as u32) <= screen_w {
+        let mut left_px = content.left.max(0) as f32;
+        let mut right_px = if content.right > 0 && (content.right as u32) <= screen_w {
             (screen_w as i32 - content.right).max(0) as f32
         } else {
             0.0
         };
 
-        // Pastikan toolbar tidak pernah tertutup status bar/kamera notch (Android 15 edge-to-edge)
+        // Pada Android 11-16 edge-to-edge, `WindowInsets.Type.systemBars() | displayCutout() | ime()`
+        // melaporkan tinggi akurat status bar, bilah navigasi, DAN keyboard lunak (IME).
+        if let Some((j_top, j_bottom, j_left, j_right)) = android_window_insets_px() {
+            top_px = top_px.max(j_top as f32);
+            bottom_px = bottom_px.max(j_bottom as f32);
+            left_px = left_px.max(j_left as f32);
+            right_px = right_px.max(j_right as f32);
+        }
+
+        // Pastikan konten tidak pernah tertutup status bar/kamera notch atau bilah navigasi
         let top_dp = (top_px / scale).max(32.0);
         let bottom_dp = (bottom_px / scale).max(18.0);
         let left_dp = (left_px / scale).max(0.0);
@@ -225,10 +238,19 @@ impl AndroidSoftwareHost {
         let want_ime = full_output.platform_output.ime.is_some();
         if want_ime != self.ime_visible {
             self.ime_visible = want_ime;
+            self.ime_settle_until = Some(Instant::now() + Duration::from_millis(550));
             if want_ime {
                 self.android_app.show_soft_input(true);
             } else {
                 self.android_app.hide_soft_input(true);
+            }
+        }
+        let mut need_ime_poll = false;
+        if let Some(until) = self.ime_settle_until {
+            if Instant::now() < until {
+                need_ime_poll = true;
+            } else {
+                self.ime_settle_until = None;
             }
         }
 
@@ -294,6 +316,9 @@ impl AndroidSoftwareHost {
             } else if vp.repaint_delay < Duration::from_secs(3600) {
                 self.schedule_repaint(vp.repaint_delay);
             }
+        }
+        if need_ime_poll {
+            self.schedule_repaint(Duration::from_millis(50));
         }
 
         if explicit_trim || (self.was_active_work && !active_now) {

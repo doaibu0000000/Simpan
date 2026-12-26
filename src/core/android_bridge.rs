@@ -773,6 +773,125 @@ mod imp {
         clear_exc(&mut env);
         Ok("Download/Simpan".to_string())
     }
+
+    /// Membaca inset layar Android riil dalam piksel fisik `(atas, bawah, kiri, kanan)`,
+    /// mencakup status bar, cutout kamera, bilah navigasi, DAN tinggi keyboard lunak (IME)
+    /// pada Android 11-16 (`WindowInsets.Type.systemBars() | displayCutout() | ime()`).
+    pub fn android_window_insets_px() -> Option<(i32, i32, i32, i32)> {
+        let rt = ANDROID_RUNTIME.get()?;
+        let mut env = rt.vm.attach_current_thread().ok()?;
+
+        let window = env
+            .call_method(
+                rt.activity.as_obj(),
+                "getWindow",
+                "()Landroid/view/Window;",
+                &[],
+            )
+            .and_then(|v| v.l())
+            .ok()?;
+        if window.is_null() {
+            clear_exc(&mut env);
+            return None;
+        }
+
+        let decor = env
+            .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])
+            .and_then(|v| v.l())
+            .ok()?;
+        if decor.is_null() {
+            clear_exc(&mut env);
+            return None;
+        }
+
+        let root_insets = env
+            .call_method(
+                &decor,
+                "getRootWindowInsets",
+                "()Landroid/view/WindowInsets;",
+                &[],
+            )
+            .and_then(|v| v.l())
+            .ok()?;
+        if root_insets.is_null() {
+            clear_exc(&mut env);
+            return None;
+        }
+
+        let result = if rt.api_level >= 30 {
+            let sys_bars = env
+                .call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])
+                .and_then(|v| v.i())
+                .unwrap_or(7);
+            let cutout = env
+                .call_static_method(
+                    "android/view/WindowInsets$Type",
+                    "displayCutout",
+                    "()I",
+                    &[],
+                )
+                .and_then(|v| v.i())
+                .unwrap_or(128);
+            let ime = env
+                .call_static_method("android/view/WindowInsets$Type", "ime", "()I", &[])
+                .and_then(|v| v.i())
+                .unwrap_or(8);
+            let mask = sys_bars | cutout | ime;
+
+            let insets = env
+                .call_method(
+                    &root_insets,
+                    "getInsets",
+                    "(I)Landroid/graphics/Insets;",
+                    &[JValue::Int(mask)],
+                )
+                .and_then(|v| v.l())
+                .ok();
+
+            if let Some(ins) = insets.filter(|o| !o.is_null()) {
+                let top = env
+                    .get_field(&ins, "top", "I")
+                    .and_then(|v| v.i())
+                    .unwrap_or(0);
+                let bottom = env
+                    .get_field(&ins, "bottom", "I")
+                    .and_then(|v| v.i())
+                    .unwrap_or(0);
+                let left = env
+                    .get_field(&ins, "left", "I")
+                    .and_then(|v| v.i())
+                    .unwrap_or(0);
+                let right = env
+                    .get_field(&ins, "right", "I")
+                    .and_then(|v| v.i())
+                    .unwrap_or(0);
+                Some((top.max(0), bottom.max(0), left.max(0), right.max(0)))
+            } else {
+                None
+            }
+        } else {
+            let top = env
+                .call_method(&root_insets, "getSystemWindowInsetTop", "()I", &[])
+                .and_then(|v| v.i())
+                .unwrap_or(0);
+            let bottom = env
+                .call_method(&root_insets, "getSystemWindowInsetBottom", "()I", &[])
+                .and_then(|v| v.i())
+                .unwrap_or(0);
+            let left = env
+                .call_method(&root_insets, "getSystemWindowInsetLeft", "()I", &[])
+                .and_then(|v| v.i())
+                .unwrap_or(0);
+            let right = env
+                .call_method(&root_insets, "getSystemWindowInsetRight", "()I", &[])
+                .and_then(|v| v.i())
+                .unwrap_or(0);
+            Some((top.max(0), bottom.max(0), left.max(0), right.max(0)))
+        };
+
+        clear_exc(&mut env);
+        result
+    }
 }
 
 #[cfg(target_os = "android")]

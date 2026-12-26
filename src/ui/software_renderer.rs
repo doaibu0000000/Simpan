@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use egui::epaint::{ImageData, ImageDelta, Mesh, Primitive, Vertex};
-use egui::{Pos2, TextureFilter, TextureId, TextureOptions};
+use egui::{Pos2, TextureFilter, TextureId, TextureOptions, TextureWrapMode};
 
 #[inline(always)]
 pub(crate) fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
@@ -147,7 +147,8 @@ impl CpuTexture {
 
     #[inline(always)]
     fn sample_level_bilinear(&self, mip: &MipLevel, u: f32, v: f32) -> [u8; 4] {
-        if u == 0.0 && v == 0.0 {
+        let repeat = self.options.wrap_mode == TextureWrapMode::Repeat;
+        if !repeat && u == 0.0 && v == 0.0 {
             return self.uv_zero;
         }
         let w = mip.width as i32;
@@ -163,16 +164,28 @@ impl CpuTexture {
         let fx = ((sx - x0 as f32) * 256.0) as u32;
         let fy = ((sy - y0 as f32) * 256.0) as u32;
 
-        let x0c = x0.clamp(0, w - 1) as usize;
-        let y0c = y0.clamp(0, h - 1) as usize;
+        let (x0c, y0c) = if repeat {
+            (x0.rem_euclid(w) as usize, y0.rem_euclid(h) as usize)
+        } else {
+            (x0.clamp(0, w - 1) as usize, y0.clamp(0, h - 1) as usize)
+        };
         let c00 = mip.pixels[y0c * mip.width + x0c];
 
         if self.options.magnification == TextureFilter::Nearest || (fx == 0 && fy == 0) {
             return c00;
         }
 
-        let x1c = (x0 + 1).clamp(0, w - 1) as usize;
-        let y1c = (y0 + 1).clamp(0, h - 1) as usize;
+        let (x1c, y1c) = if repeat {
+            (
+                (x0 + 1).rem_euclid(w) as usize,
+                (y0 + 1).rem_euclid(h) as usize,
+            )
+        } else {
+            (
+                (x0 + 1).clamp(0, w - 1) as usize,
+                (y0 + 1).clamp(0, h - 1) as usize,
+            )
+        };
         let c10 = mip.pixels[y0c * mip.width + x1c];
         let c01 = mip.pixels[y1c * mip.width + x0c];
         let c11 = mip.pixels[y1c * mip.width + x1c];
@@ -942,5 +955,22 @@ mod tests {
         assert_eq!(tex.mips.len(), 2);
         assert_eq!((tex.mips[0].width, tex.mips[0].height), (256, 128));
         assert_eq!((tex.mips[1].width, tex.mips[1].height), (128, 64));
+    }
+
+    #[test]
+    fn cpu_texture_repeat_wrap_mode_tiles_seamlessly() {
+        let mut img = ColorImage::filled([2, 2], Color32::from_rgb(10, 20, 30));
+        img.pixels[0] = Color32::from_rgb(250, 100, 50);
+        let opts = TextureOptions {
+            magnification: TextureFilter::Nearest,
+            minification: TextureFilter::Nearest,
+            wrap_mode: TextureWrapMode::Repeat,
+            mipmap_mode: None,
+        };
+        let tex = CpuTexture::from_image_data(&ImageData::Color(Arc::new(img)), opts);
+        let p_base = tex.sample_level_bilinear(&tex.mips[0], 0.25, 0.25);
+        let p_tiled = tex.sample_level_bilinear(&tex.mips[0], 2.25, 3.25);
+        assert_eq!(p_base, pack_rgba(250, 100, 50, 255));
+        assert_eq!(p_tiled, p_base);
     }
 }

@@ -1263,6 +1263,7 @@ fn show_single_media_structured_view(
                     }
                 }
 
+                #[cfg(not(target_os = "android"))]
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new("Klik 2× atau Enter untuk unduh")

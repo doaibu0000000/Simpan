@@ -476,9 +476,23 @@ jobs:
 
           APK_STAGE="$RUNNER_TEMP/simpan-apk"
           rm -rf "$APK_STAGE"
-          mkdir -p "$APK_STAGE/res/mipmap-xxxhdpi" "$APK_STAGE/payload/lib/arm64-v8a" release-out
+          mkdir -p "$APK_STAGE/res/mipmap-xxxhdpi" "$APK_STAGE/res/values" "$APK_STAGE/payload/lib/arm64-v8a" release-out
           cp assets/icon.png "$APK_STAGE/res/mipmap-xxxhdpi/ic_launcher.png"
           cp "$SO_PATH" "$APK_STAGE/payload/lib/arm64-v8a/libsimpan.so"
+
+          cat > "$APK_STAGE/res/values/styles.xml" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.Simpan" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <item name="android:windowBackground">#0B141A</item>
+                  <item name="android:colorBackground">#0B141A</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">@android:color/transparent</item>
+                  <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+                  <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+              </style>
+          </resources>
+          EOF
 
           cat > "$APK_STAGE/AndroidManifest.xml" <<EOF
           <?xml version="1.0" encoding="utf-8"?>
@@ -496,7 +510,7 @@ jobs:
                   android:hasCode="false"
                   android:extractNativeLibs="true"
                   android:usesCleartextTraffic="true"
-                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  android:theme="@style/Theme.Simpan">
                   <activity
                       android:name="android.app.NativeActivity"
                       android:label="Simpan"

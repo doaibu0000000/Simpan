@@ -64,9 +64,18 @@ pub fn show_history_modal(
     let anchor_right = toolbar_rect
         .map(|r| r.right())
         .unwrap_or(screen.right() - 16.0);
-    let anchor_top = toolbar_rect.map(|r| r.bottom() + 6.0).unwrap_or(72.0);
-    let flyout_x =
-        (anchor_right - flyout_w).clamp(12.0, (screen.right() - flyout_w - 12.0).max(12.0));
+    let anchor_top = if cfg!(target_os = "android") {
+        (screen.top() + 56.0)
+            .min(screen.center().y - 120.0)
+            .max(48.0)
+    } else {
+        toolbar_rect.map(|r| r.bottom() + 6.0).unwrap_or(72.0)
+    };
+    let flyout_x = if cfg!(target_os = "android") {
+        ((screen.width() - flyout_w) * 0.5).max(12.0)
+    } else {
+        (anchor_right - flyout_w).clamp(12.0, (screen.right() - flyout_w - 12.0).max(12.0))
+    };
 
     let divider_color = match palette.mode {
         ThemeMode::Light => Color32::from_rgb(0xEE, 0xEE, 0xEE),
@@ -100,6 +109,15 @@ pub fn show_history_modal(
             ),
         })
         .inner_margin(Margin::ZERO);
+
+    #[cfg(target_os = "android")]
+    {
+        ctx.layer_painter(egui::LayerId::new(
+            Order::Middle,
+            Id::new("simpan_history_android_backdrop"),
+        ))
+        .rect_filled(screen, CornerRadius::ZERO, palette.backdrop);
+    }
 
     let area_resp = Area::new(Id::new("simpan_history_flyout"))
         .order(Order::Foreground)
@@ -188,7 +206,11 @@ pub fn show_history_modal(
                         },
                     );
                 } else {
-                    let max_list_h = (screen.height() - anchor_top - 48.0).clamp(160.0, 340.0);
+                    let max_list_h = if cfg!(target_os = "android") {
+                        (screen.height() - anchor_top - 160.0).clamp(180.0, 420.0)
+                    } else {
+                        (screen.height() - anchor_top - 48.0).clamp(160.0, 340.0)
+                    };
                     ScrollArea::vertical()
                         .max_height(max_list_h)
                         .auto_shrink([false, true])

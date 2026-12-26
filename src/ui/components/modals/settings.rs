@@ -4,16 +4,16 @@
 
 use egui::{ComboBox, Context, Id, Margin, Modal, RichText, ScrollArea, TextEdit};
 
+#[cfg(not(target_os = "android"))]
 use crate::core::dependencies::{FFMPEG_BINARY, YT_DLP_BINARY};
 use crate::core::engine::audio::AudioQuality;
 use crate::core::engine::download::DEFAULT_OUTPUT_TEMPLATE;
 use crate::core::engine::updater::YtDlpUpdateStatus;
 use crate::core::formatters::format_audio_quality_label;
 use crate::core::service::DependencyHealthReport;
-use crate::core::storage::settings::{
-    validate_cookies_file, validate_filename_template, validate_proxy_url, validate_rate_limit,
-    AppSettings,
-};
+#[cfg(not(target_os = "android"))]
+use crate::core::storage::settings::{validate_cookies_file, validate_filename_template};
+use crate::core::storage::settings::{validate_proxy_url, validate_rate_limit, AppSettings};
 use crate::ui::icons::{icon_button, primary_action_button, secondary_button, IconKind};
 use crate::ui::theme::{modal_frame, subtle_box_frame, SimpanPalette};
 
@@ -27,6 +27,10 @@ pub enum SettingsAction {
     OpenInstallGuide,
     PickCookiesFile,
     CopyDiagnostics(AppSettings),
+    #[cfg(target_os = "android")]
+    OpenFolder,
+    #[cfg(target_os = "android")]
+    OpenPlatforms,
 }
 
 const SPEED_PRESETS: [(&str, &str); 7] = [
@@ -39,6 +43,7 @@ const SPEED_PRESETS: [(&str, &str); 7] = [
     ("Kustom...", "__custom__"),
 ];
 
+#[cfg(not(target_os = "android"))]
 const COOKIE_BROWSERS: [(&str, &str); 9] = [
     ("Tidak aktif (Publik saja)", ""),
     ("Google Chrome", "chrome"),
@@ -116,6 +121,7 @@ impl SettingsModalState {
 }
 
 /// Merender modal Pengaturan Simpan.
+#[cfg_attr(target_os = "android", allow(unused_variables))]
 pub fn show_settings_modal(
     ctx: &Context,
     palette: &SimpanPalette,
@@ -140,12 +146,19 @@ pub fn show_settings_modal(
     } else {
         validate_proxy_url(&state.proxy_input).err()
     };
+    #[cfg(not(target_os = "android"))]
     let cookies_file_err = if state.cookies_file_input.trim().is_empty() {
         None
     } else {
         validate_cookies_file(&state.cookies_file_input).err()
     };
+    #[cfg(target_os = "android")]
+    let cookies_file_err: Option<String> = None;
+
+    #[cfg(not(target_os = "android"))]
     let template_err = validate_filename_template(&state.draft.filename_template).err();
+    #[cfg(target_os = "android")]
+    let template_err: Option<String> = None;
     let has_errors = rate_err.is_some()
         || proxy_err.is_some()
         || cookies_file_err.is_some()
@@ -192,6 +205,39 @@ pub fn show_settings_modal(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
+
+                    #[cfg(target_os = "android")]
+                    {
+                        subtle_box_frame(palette)
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                ui.label(
+                                    RichText::new("Penyimpanan & Platform")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(palette.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new("Folder unduhan: Download/Simpan")
+                                        .size(12.0)
+                                        .color(palette.text_secondary),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                                    if secondary_button(ui, palette, "Buka folder", true).clicked()
+                                    {
+                                        action = SettingsAction::OpenFolder;
+                                    }
+                                    if secondary_button(ui, palette, "7 platform didukung", true)
+                                        .clicked()
+                                    {
+                                        action = SettingsAction::OpenPlatforms;
+                                    }
+                                });
+                            });
+                    }
 
                     // 1. Batas kecepatan unduhan
                     ui.vertical(|ui| {
@@ -354,6 +400,52 @@ pub fn show_settings_modal(
                     }
 
                     // 5. Bagian Lanjutan (Cookies, Proxy, Template, Dependensi)
+                    #[cfg(target_os = "android")]
+                    {
+                        egui::CollapsingHeader::new(
+                            RichText::new("Lanjutan: Proxy & Diagnostik")
+                                .size(13.0)
+                                .strong()
+                                .color(palette.text_primary),
+                        )
+                        .id_salt("settings_advanced_section_android")
+                        .default_open(state.expand_advanced)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 9.0;
+
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.label(
+                                    RichText::new("URL Proxy (opsional)")
+                                        .size(12.0)
+                                        .color(palette.text_secondary),
+                                );
+                                ui.add(
+                                    TextEdit::singleline(&mut state.proxy_input)
+                                        .hint_text(
+                                            "http://127.0.0.1:8080 atau socks5://127.0.0.1:1080",
+                                        )
+                                        .desired_width(ui.available_width()),
+                                );
+                                if let Some(err) = &proxy_err {
+                                    ui.label(RichText::new(err).size(11.5).color(palette.danger));
+                                }
+                            });
+
+                            if secondary_button(
+                                ui,
+                                palette,
+                                "Salin diagnostik (ramah privasi)",
+                                true,
+                            )
+                            .clicked()
+                            {
+                                action = SettingsAction::CopyDiagnostics(state.build_candidate());
+                            }
+                        });
+                    }
+
+                    #[cfg(not(target_os = "android"))]
                     egui::CollapsingHeader::new(
                         RichText::new("Lanjutan: Cookies, Proxy, Template & Dependensi")
                             .size(13.0)

@@ -102,9 +102,15 @@ impl ToastManager {
         let mut triggered_action = None;
         let mut dismiss_id = None;
 
+        let (toast_anchor, toast_offset) = if cfg!(target_os = "android") {
+            (Align2::CENTER_TOP, vec2(0.0, 52.0))
+        } else {
+            (Align2::RIGHT_BOTTOM, vec2(-18.0, -76.0))
+        };
+
         Area::new(Id::new("simpan_toast_stack"))
             .order(Order::Tooltip)
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -76.0))
+            .anchor(toast_anchor, toast_offset)
             .show(ctx, |ui| {
                 ui.set_max_width(340.0);
                 ui.spacing_mut().item_spacing.y = 8.0;

@@ -236,6 +236,8 @@ pub struct SimpanApp {
     memory_trim_requested: bool,
     // Area aman layar Android [atas, bawah, kiri, kanan] dalam logical dp (0 pada desktop)
     safe_insets: [f32; 4],
+    #[cfg(target_os = "android")]
+    android_ui_state: crate::ui::android_ui::AndroidVisualState,
 
     // State modal & toast
     download_options: DownloadOptionsState,
@@ -322,6 +324,8 @@ impl SimpanApp {
             hydration_channels: HashMap::new(),
             memory_trim_requested: false,
             safe_insets: [0.0; 4],
+            #[cfg(target_os = "android")]
+            android_ui_state: crate::ui::android_ui::AndroidVisualState::default(),
             download_options: DownloadOptionsState::default(),
             history_modal: HistoryModalState::default(),
             toolbar_rect: None,
@@ -1758,6 +1762,8 @@ impl SimpanApp {
         if self.has_active_work() {
             return false;
         }
+        #[cfg(target_os = "android")]
+        self.android_ui_state.trim_idle_buffers();
         release_idle_download_pools();
         release_idle_youtube_pools();
         release_idle_social_pools();
@@ -1798,8 +1804,15 @@ impl SimpanApp {
     }
 
     pub fn bg_canvas_rgb(&self) -> [u8; 3] {
-        let c = self.palette.bg_canvas;
-        [c.r(), c.g(), c.b()]
+        #[cfg(target_os = "android")]
+        {
+            crate::ui::android_ui::android_canvas_rgb(self.theme_mode)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let c = self.palette.bg_canvas;
+            [c.r(), c.g(), c.b()]
+        }
     }
 
     pub fn shutdown(&mut self) {
@@ -1847,56 +1860,107 @@ impl SimpanApp {
             .as_ref()
             .map(|d| d.missing.clone())
             .unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
         let has_attention =
             !missing_deps.is_empty() || self.yt_dlp_status.as_ref().is_some_and(|s| s.is_outdated);
 
-        // 1. Panel atas: Toolbar mengambang + Error Banner + Pil Status
+        // 1-3. Render antarmuka utama (Android memakai stage khusus bergaya `See`, Desktop 100% tetap)
+        #[allow(unused_mut)]
         let mut toolbar_action = ToolbarAction::None;
+        #[allow(unused_mut)]
         let mut pill_action = StatusPillAction::None;
+        #[allow(unused_mut)]
+        let mut save_bar_action = SaveBarAction::None;
+        #[allow(unused_mut)]
+        let mut row_action = DownloadRowAction::None;
 
-        let [safe_top, safe_bottom, safe_left, safe_right] = self.safe_insets;
-        let pad_h = if ctx.content_rect().width() < 540.0 {
-            10
-        } else {
-            16
-        };
-        let pad_left = pad_h + safe_left.round() as i8;
-        let pad_right = pad_h + safe_right.round() as i8;
-        let pad_top = 16_i8.saturating_add(safe_top.round().min(96.0) as i8);
-        let pad_bottom = 14_i8.saturating_add(safe_bottom.round().min(96.0) as i8);
+        #[cfg(target_os = "android")]
+        {
+            let prev_url = self.url_text.clone();
+            let pre_live_detected = {
+                let trimmed = self.url_text.trim();
+                if trimmed.is_empty() || has_multiple_url_lines(trimmed) {
+                    None
+                } else {
+                    detect_platform_url(trimmed).ok()
+                }
+            };
+            let (prefetch_state, playlist_preview_count) = if let Some(ref parsed) =
+                pre_live_detected
+            {
+                if parsed.platform == Platform::YouTube && parsed.kind_hint == MediaKind::Playlist {
+                    if let Some((ts, resp)) =
+                        self.playlist_prefetch_cache.get(&parsed.normalized_url)
+                    {
+                        if ts.elapsed() < PREFETCH_CACHE_TTL && resp.ok {
+                            (
+                                PrefetchBadgeState::Ready,
+                                resp.playlist.as_ref().map(|p| p.available_count),
+                            )
+                        } else {
+                            (PrefetchBadgeState::Idle, None)
+                        }
+                    } else if self
+                        .playlist_prefetch_in_flight
+                        .contains(&parsed.normalized_url)
+                    {
+                        (PrefetchBadgeState::Loading, None)
+                    } else {
+                        (PrefetchBadgeState::Idle, None)
+                    }
+                } else if self
+                    .prefetch_cache
+                    .get(&parsed.normalized_url)
+                    .is_some_and(|(ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL)
+                {
+                    (PrefetchBadgeState::Ready, None)
+                } else if self.prefetch_in_flight.contains(&parsed.normalized_url) {
+                    (PrefetchBadgeState::Loading, None)
+                } else {
+                    (PrefetchBadgeState::Idle, None)
+                }
+            } else {
+                (PrefetchBadgeState::Idle, None)
+            };
 
-        egui::TopBottomPanel::top("simpan_top_panel")
-            .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
-                left: pad_left,
-                right: pad_right,
-                top: pad_top,
-                bottom: 6,
-            }))
-            .show_separator_line(false)
-            .show(ctx, |ui| {
-                // Jarak vertikal toolbar -> pil status tepat 8 px (MainPage.xbf Margin.Bottom=8)
-                ui.spacing_mut().item_spacing.y = 7.0;
-                let prev_url = self.url_text.clone();
-                toolbar_action = show_toolbar(
-                    ui,
-                    &palette,
-                    ToolbarProps {
-                        url_text: &mut self.url_text,
-                        url_error: self.url_error.as_deref(),
-                        is_inspecting: self.is_inspecting,
-                        is_updating_ytdlp: self.is_updating_ytdlp,
-                        finished_count,
-                        history_open: self.history_modal.open,
-                        has_attention_badge: has_attention,
-                        focus_url_requested: &mut self.focus_url_requested,
-                        history_button_rect: &mut self.history_button_rect,
-                        toolbar_rect: &mut self.toolbar_rect,
-                    },
-                );
-                if self.url_text != prev_url && self.url_error.is_some() {
+            let modal_blocking_orbit = self.download_options.open
+                || self.history_modal.open
+                || self.batch_modal.open
+                || self.platforms_open
+                || self.settings_modal.open
+                || self.dependency_guide.open;
+
+            let stage_out = crate::ui::android_ui::show_android_stage(
+                ctx,
+                &mut self.android_ui_state,
+                crate::ui::android_ui::AndroidStageProps {
+                    palette: &palette,
+                    theme_mode: self.theme_mode,
+                    safe_insets: self.safe_insets,
+                    url_text: &mut self.url_text,
+                    url_error: self.url_error.as_deref(),
+                    is_inspecting: self.is_inspecting,
+                    finished_count,
+                    history_open: self.history_modal.open,
+                    modal_blocking_orbit,
+                    live_detected: pre_live_detected.as_ref(),
+                    prefetch_state,
+                    playlist_preview_count,
+                    tasks: &self.tasks,
+                    postprocessors: &self.postprocessors,
+                    thumbnails: &mut self.thumbnails,
+                    proxy_url: self.settings.proxy_url.as_deref(),
+                    runtime: self.runtime.handle(),
+                },
+            );
+            toolbar_action = stage_out.toolbar_action;
+            row_action = stage_out.row_action;
+            save_bar_action = stage_out.save_bar_action;
+
+            if self.url_text != prev_url {
+                if self.url_error.is_some() {
                     self.url_error = None;
                 }
-
                 let live_detected = {
                     let trimmed = self.url_text.trim();
                     if trimmed.is_empty() || has_multiple_url_lines(trimmed) {
@@ -1905,131 +1969,214 @@ impl SimpanApp {
                         detect_platform_url(trimmed).ok()
                     }
                 };
-
-                // Picu speculative background prefetch otomatis begitu tautan valid ditempel/diketik
-                // (mendukung video tunggal maupun playlist /show/VL... & /playlist?list=...)!
-                if self.url_text != prev_url {
-                    if let Some(ref parsed) = live_detected {
-                        let is_yt_playlist = parsed.platform == Platform::YouTube
-                            && parsed.kind_hint == MediaKind::Playlist;
-                        let is_paste = self.url_text.len().saturating_sub(prev_url.len()) >= 12;
-                        if is_paste {
-                            self.prefetch_debounce_candidate = None;
-                            if is_yt_playlist {
-                                self.maybe_schedule_playlist_prefetch(&parsed.normalized_url);
-                            } else if parsed.kind_hint != MediaKind::Playlist {
-                                self.maybe_schedule_prefetch(&parsed.normalized_url);
-                            }
-                        } else if is_yt_playlist || parsed.kind_hint != MediaKind::Playlist {
-                            self.prefetch_debounce_candidate = Some((
-                                parsed.normalized_url.clone(),
-                                is_yt_playlist,
-                                Instant::now(),
-                            ));
-                            ctx.request_repaint_after(PREFETCH_DEBOUNCE);
-                        } else {
-                            self.prefetch_debounce_candidate = None;
+                if let Some(ref parsed) = live_detected {
+                    let is_yt_playlist = parsed.platform == Platform::YouTube
+                        && parsed.kind_hint == MediaKind::Playlist;
+                    let is_paste = self.url_text.len().saturating_sub(prev_url.len()) >= 12;
+                    if is_paste {
+                        self.prefetch_debounce_candidate = None;
+                        if is_yt_playlist {
+                            self.maybe_schedule_playlist_prefetch(&parsed.normalized_url);
+                        } else if parsed.kind_hint != MediaKind::Playlist {
+                            self.maybe_schedule_prefetch(&parsed.normalized_url);
                         }
+                    } else if is_yt_playlist || parsed.kind_hint != MediaKind::Playlist {
+                        self.prefetch_debounce_candidate = Some((
+                            parsed.normalized_url.clone(),
+                            is_yt_playlist,
+                            Instant::now(),
+                        ));
+                        ctx.request_repaint_after(PREFETCH_DEBOUNCE);
                     } else {
                         self.prefetch_debounce_candidate = None;
                     }
+                } else {
+                    self.prefetch_debounce_candidate = None;
                 }
+            }
+        }
 
-                let (prefetch_state, playlist_preview_count) =
-                    if let Some(ref parsed) = live_detected {
-                        if parsed.platform == Platform::YouTube
-                            && parsed.kind_hint == MediaKind::Playlist
-                        {
-                            if let Some((ts, resp)) =
-                                self.playlist_prefetch_cache.get(&parsed.normalized_url)
+        #[cfg(not(target_os = "android"))]
+        {
+            let [safe_top, safe_bottom, safe_left, safe_right] = self.safe_insets;
+            let pad_h = if ctx.content_rect().width() < 540.0 {
+                10
+            } else {
+                16
+            };
+            let pad_left = pad_h + safe_left.round() as i8;
+            let pad_right = pad_h + safe_right.round() as i8;
+            let pad_top = 16_i8.saturating_add(safe_top.round().min(96.0) as i8);
+            let pad_bottom = 14_i8.saturating_add(safe_bottom.round().min(96.0) as i8);
+
+            egui::TopBottomPanel::top("simpan_top_panel")
+                .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
+                    left: pad_left,
+                    right: pad_right,
+                    top: pad_top,
+                    bottom: 6,
+                }))
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    // Jarak vertikal toolbar -> pil status tepat 8 px (MainPage.xbf Margin.Bottom=8)
+                    ui.spacing_mut().item_spacing.y = 7.0;
+                    let prev_url = self.url_text.clone();
+                    toolbar_action = show_toolbar(
+                        ui,
+                        &palette,
+                        ToolbarProps {
+                            url_text: &mut self.url_text,
+                            url_error: self.url_error.as_deref(),
+                            is_inspecting: self.is_inspecting,
+                            is_updating_ytdlp: self.is_updating_ytdlp,
+                            finished_count,
+                            history_open: self.history_modal.open,
+                            has_attention_badge: has_attention,
+                            focus_url_requested: &mut self.focus_url_requested,
+                            history_button_rect: &mut self.history_button_rect,
+                            toolbar_rect: &mut self.toolbar_rect,
+                        },
+                    );
+                    if self.url_text != prev_url && self.url_error.is_some() {
+                        self.url_error = None;
+                    }
+
+                    let live_detected = {
+                        let trimmed = self.url_text.trim();
+                        if trimmed.is_empty() || has_multiple_url_lines(trimmed) {
+                            None
+                        } else {
+                            detect_platform_url(trimmed).ok()
+                        }
+                    };
+
+                    // Picu speculative background prefetch otomatis begitu tautan valid ditempel/diketik
+                    // (mendukung video tunggal maupun playlist /show/VL... & /playlist?list=...)!
+                    if self.url_text != prev_url {
+                        if let Some(ref parsed) = live_detected {
+                            let is_yt_playlist = parsed.platform == Platform::YouTube
+                                && parsed.kind_hint == MediaKind::Playlist;
+                            let is_paste = self.url_text.len().saturating_sub(prev_url.len()) >= 12;
+                            if is_paste {
+                                self.prefetch_debounce_candidate = None;
+                                if is_yt_playlist {
+                                    self.maybe_schedule_playlist_prefetch(&parsed.normalized_url);
+                                } else if parsed.kind_hint != MediaKind::Playlist {
+                                    self.maybe_schedule_prefetch(&parsed.normalized_url);
+                                }
+                            } else if is_yt_playlist || parsed.kind_hint != MediaKind::Playlist {
+                                self.prefetch_debounce_candidate = Some((
+                                    parsed.normalized_url.clone(),
+                                    is_yt_playlist,
+                                    Instant::now(),
+                                ));
+                                ctx.request_repaint_after(PREFETCH_DEBOUNCE);
+                            } else {
+                                self.prefetch_debounce_candidate = None;
+                            }
+                        } else {
+                            self.prefetch_debounce_candidate = None;
+                        }
+                    }
+
+                    let (prefetch_state, playlist_preview_count) =
+                        if let Some(ref parsed) = live_detected {
+                            if parsed.platform == Platform::YouTube
+                                && parsed.kind_hint == MediaKind::Playlist
                             {
-                                if ts.elapsed() < PREFETCH_CACHE_TTL && resp.ok {
-                                    (
-                                        PrefetchBadgeState::Ready,
-                                        resp.playlist.as_ref().map(|p| p.available_count),
-                                    )
+                                if let Some((ts, resp)) =
+                                    self.playlist_prefetch_cache.get(&parsed.normalized_url)
+                                {
+                                    if ts.elapsed() < PREFETCH_CACHE_TTL && resp.ok {
+                                        (
+                                            PrefetchBadgeState::Ready,
+                                            resp.playlist.as_ref().map(|p| p.available_count),
+                                        )
+                                    } else {
+                                        (PrefetchBadgeState::Idle, None)
+                                    }
+                                } else if self
+                                    .playlist_prefetch_in_flight
+                                    .contains(&parsed.normalized_url)
+                                {
+                                    (PrefetchBadgeState::Loading, None)
                                 } else {
                                     (PrefetchBadgeState::Idle, None)
                                 }
                             } else if self
-                                .playlist_prefetch_in_flight
-                                .contains(&parsed.normalized_url)
+                                .prefetch_cache
+                                .get(&parsed.normalized_url)
+                                .is_some_and(|(ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL)
                             {
+                                (PrefetchBadgeState::Ready, None)
+                            } else if self.prefetch_in_flight.contains(&parsed.normalized_url) {
                                 (PrefetchBadgeState::Loading, None)
                             } else {
                                 (PrefetchBadgeState::Idle, None)
                             }
-                        } else if self
-                            .prefetch_cache
-                            .get(&parsed.normalized_url)
-                            .is_some_and(|(ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL)
-                        {
-                            (PrefetchBadgeState::Ready, None)
-                        } else if self.prefetch_in_flight.contains(&parsed.normalized_url) {
-                            (PrefetchBadgeState::Loading, None)
                         } else {
                             (PrefetchBadgeState::Idle, None)
-                        }
-                    } else {
-                        (PrefetchBadgeState::Idle, None)
-                    };
+                        };
 
-                pill_action = show_status_pills(
-                    ui,
-                    &palette,
-                    StatusPillsProps {
-                        live_detected: live_detected.as_ref(),
-                        prefetch_state,
-                        playlist_preview_count,
-                        rate_limit: self.settings.download_rate_limit.as_deref(),
-                        missing_deps: &missing_deps,
-                        auto_install_status: self.auto_install_status.as_ref(),
-                        yt_dlp_status: self.yt_dlp_status.as_ref(),
-                        is_updating_ytdlp: self.is_updating_ytdlp,
-                        clipboard_suggestion: self.clipboard_suggestion.as_ref(),
-                    },
-                );
-            });
+                    pill_action = show_status_pills(
+                        ui,
+                        &palette,
+                        StatusPillsProps {
+                            live_detected: live_detected.as_ref(),
+                            prefetch_state,
+                            playlist_preview_count,
+                            rate_limit: self.settings.download_rate_limit.as_deref(),
+                            missing_deps: &missing_deps,
+                            auto_install_status: self.auto_install_status.as_ref(),
+                            yt_dlp_status: self.yt_dlp_status.as_ref(),
+                            is_updating_ytdlp: self.is_updating_ytdlp,
+                            clipboard_suggestion: self.clipboard_suggestion.as_ref(),
+                        },
+                    );
+                });
 
-        // 2. Panel bawah: Bilah "Simpan ke"
-        let mut save_bar_action = SaveBarAction::None;
-        egui::TopBottomPanel::bottom("simpan_bottom_panel")
-            .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
-                left: pad_left,
-                right: pad_right,
-                top: 6,
-                bottom: pad_bottom,
-            }))
-            .show_separator_line(false)
-            .show(ctx, |ui| {
-                save_bar_action = show_save_bar(ui, &palette, &self.download_dir);
-            });
+            // 2. Panel bawah: Bilah "Simpan ke"
+            egui::TopBottomPanel::bottom("simpan_bottom_panel")
+                .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
+                    left: pad_left,
+                    right: pad_right,
+                    top: 6,
+                    bottom: pad_bottom,
+                }))
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    save_bar_action = show_save_bar(ui, &palette, &self.download_dir);
+                });
 
-        // 3. Panel tengah: Empty State atau Daftar Kartu Unduhan
-        let mut row_action = DownloadRowAction::None;
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
-                left: pad_left,
-                right: pad_right,
-                top: 4,
-                bottom: 4,
-            }))
-            .show(ctx, |ui| {
-                row_action = show_download_stage(
-                    ui,
-                    &palette,
-                    &self.tasks,
-                    &self.postprocessors,
-                    &mut self.thumbnails,
-                    self.settings.proxy_url.as_deref(),
-                    self.runtime.handle(),
-                );
-            });
+            // 3. Panel tengah: Empty State atau Daftar Kartu Unduhan
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(palette.bg_canvas).inner_margin(Margin {
+                    left: pad_left,
+                    right: pad_right,
+                    top: 4,
+                    bottom: 4,
+                }))
+                .show(ctx, |ui| {
+                    row_action = show_download_stage(
+                        ui,
+                        &palette,
+                        &self.tasks,
+                        &self.postprocessors,
+                        &mut self.thumbnails,
+                        self.settings.proxy_url.as_deref(),
+                        self.runtime.handle(),
+                    );
+                });
+        }
 
         // Proses aksi Toolbar
         match toolbar_action {
             ToolbarAction::None => {}
             ToolbarAction::InspectUrl => {
+                #[cfg(target_os = "android")]
+                {
+                    self.android_ui_state.composer_open = false;
+                }
                 let url = self.url_text.clone();
                 self.inspect_url_and_open_options(url);
             }
@@ -2316,6 +2463,19 @@ impl SimpanApp {
                 self.dependency_guide.open();
             }
             SettingsAction::PickCookiesFile => self.pick_cookies_file_async(),
+            #[cfg(target_os = "android")]
+            SettingsAction::OpenFolder => {
+                self.settings_modal.close();
+                if let Err(msg) = reveal_in_folder(None, Some(&self.download_dir)) {
+                    self.toasts
+                        .push(ToastTone::Error, "Gagal membuka folder", Some(msg), None);
+                }
+            }
+            #[cfg(target_os = "android")]
+            SettingsAction::OpenPlatforms => {
+                self.settings_modal.close();
+                self.platforms_open = true;
+            }
             SettingsAction::CopyDiagnostics(draft) => {
                 let report = build_diagnostics_report(
                     &draft,
