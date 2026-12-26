@@ -1745,6 +1745,40 @@ impl SimpanApp {
         self.safe_insets = [top.max(0.0), bottom.max(0.0), left.max(0.0), right.max(0.0)];
     }
 
+    /// Menutup satu lapisan menu atau Bottom Sheet aktif teratas saat tombol Back Android ditekan.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn dismiss_active_android_overlay(&mut self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.android_ui_state.dismiss_top_menu() {
+            return true;
+        }
+        if self.dependency_guide.open {
+            self.dependency_guide.open = false;
+            return true;
+        }
+        if self.download_options.open {
+            self.download_options.close();
+            return true;
+        }
+        if self.settings_modal.open {
+            self.settings_modal.close();
+            return true;
+        }
+        if self.batch_modal.open {
+            self.batch_modal.close();
+            return true;
+        }
+        if self.platforms_open {
+            self.platforms_open = false;
+            return true;
+        }
+        if self.history_modal.open {
+            self.history_modal.close();
+            return true;
+        }
+        false
+    }
+
     /// Menangani tautan eksternal yang dikirim lewat **Share → Simpan** di Android.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn handle_external_shared_url(&mut self, raw_url: String) {

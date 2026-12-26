@@ -36,10 +36,11 @@ struct CpuTexture {
     uv_zero: [u8; 4],
     options: TextureOptions,
     is_opaque: bool,
+    generation: u64,
 }
 
 impl CpuTexture {
-    fn from_image_data(image: &ImageData, options: TextureOptions) -> Self {
+    fn from_image_data(image: &ImageData, options: TextureOptions, generation: u64) -> Self {
         let ImageData::Color(color_img) = image;
         let width = color_img.size[0];
         let height = color_img.size[1];
@@ -61,13 +62,19 @@ impl CpuTexture {
             uv_zero,
             options,
             is_opaque,
+            generation,
         };
         tex.rebuild_mipmaps_if_needed();
         tex
     }
 
     /// Memperbarui seluruh piksel tekstur di tempat bila dimensi sama (0 alokasi heap per frame).
-    fn overwrite_in_place(&mut self, image: &ImageData, options: TextureOptions) -> bool {
+    fn overwrite_in_place(
+        &mut self,
+        image: &ImageData,
+        options: TextureOptions,
+        generation: u64,
+    ) -> bool {
         let ImageData::Color(color_img) = image;
         let [w, h] = color_img.size;
         let Some(base) = self.mips.first_mut() else {
@@ -86,11 +93,12 @@ impl CpuTexture {
         self.uv_zero = base.pixels.first().copied().unwrap_or([255, 255, 255, 255]);
         self.options = options;
         self.is_opaque = is_opaque;
+        self.generation = generation;
         self.rebuild_mipmaps_if_needed();
         true
     }
 
-    fn update_subrect(&mut self, pos: [usize; 2], image: &ImageData) {
+    fn update_subrect(&mut self, pos: [usize; 2], image: &ImageData, generation: u64) {
         let ImageData::Color(color_img) = image;
         let [sw, sh] = color_img.size;
         let Some(base) = self.mips.first_mut() else {
@@ -116,6 +124,7 @@ impl CpuTexture {
         if let Some(&first) = base.pixels.first() {
             self.uv_zero = first;
         }
+        self.generation = generation;
         self.rebuild_mipmaps_if_needed();
     }
 
@@ -320,11 +329,26 @@ fn is_top_left(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
     dy < 0.0 || (dy == 0.0 && dx > 0.0)
 }
 
+#[cfg(any(target_os = "android", test))]
+struct CachedFullscreenBg {
+    tex_id: TextureId,
+    tex_gen: u64,
+    width: usize,
+    height: usize,
+    rect_bits: [u32; 4],
+    uv_bits: [u32; 4],
+    color: [u8; 4],
+    pixels: Vec<[u8; 4]>,
+}
+
 pub(crate) struct SoftwareRenderer {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) framebuffer: Vec<[u8; 4]>,
     textures: HashMap<TextureId, CpuTexture>,
+    next_tex_gen: u64,
+    #[cfg(any(target_os = "android", test))]
+    cached_bg: Option<CachedFullscreenBg>,
 }
 
 impl SoftwareRenderer {
@@ -334,6 +358,9 @@ impl SoftwareRenderer {
             height: 0,
             framebuffer: Vec::new(),
             textures: HashMap::new(),
+            next_tex_gen: 1,
+            #[cfg(any(target_os = "android", test))]
+            cached_bg: None,
         }
     }
 
@@ -346,6 +373,10 @@ impl SoftwareRenderer {
             if self.framebuffer.capacity() > width * height + 262_144 {
                 self.framebuffer.shrink_to_fit();
             }
+            #[cfg(any(target_os = "android", test))]
+            {
+                self.cached_bg = None;
+            }
         }
     }
 
@@ -353,25 +384,110 @@ impl SoftwareRenderer {
         self.width = 0;
         self.height = 0;
         self.framebuffer = Vec::new();
+        #[cfg(any(target_os = "android", test))]
+        {
+            self.cached_bg = None;
+        }
     }
 
     pub(crate) fn apply_texture_delta(&mut self, id: TextureId, delta: &ImageDelta) {
+        self.next_tex_gen = self.next_tex_gen.wrapping_add(1).max(1);
+        let generation = self.next_tex_gen;
         if let Some(pos) = delta.pos {
             if let Some(tex) = self.textures.get_mut(&id) {
-                tex.update_subrect(pos, &delta.image);
+                tex.update_subrect(pos, &delta.image, generation);
                 return;
             }
         } else if let Some(tex) = self.textures.get_mut(&id) {
-            if tex.overwrite_in_place(&delta.image, delta.options) {
+            if tex.overwrite_in_place(&delta.image, delta.options, generation) {
                 return;
             }
         }
-        let tex = CpuTexture::from_image_data(&delta.image, delta.options);
+        let tex = CpuTexture::from_image_data(&delta.image, delta.options, generation);
         self.textures.insert(id, tex);
     }
 
     pub(crate) fn free_texture(&mut self, id: TextureId) {
         self.textures.remove(&id);
+        #[cfg(any(target_os = "android", test))]
+        if self.cached_bg.as_ref().is_some_and(|bg| bg.tex_id == id) {
+            self.cached_bg = None;
+        }
+    }
+
+    /// Menyiapkan cache raster wallpaper layar penuh sekali saja untuk Android sehingga setiap
+    /// redraw penuh (saat keyboard naik/turun, geser chip, atau buka Bottom Sheet) hanya perlu
+    /// menyalin memori (`memcpy` < 0,5 ms) alih-alih menyaring ulang 1,15 juta piksel.
+    #[cfg(any(target_os = "android", test))]
+    fn ensure_cached_fullscreen_bg(
+        &mut self,
+        primitives: &[egui::ClippedPrimitive],
+        width: usize,
+        height: usize,
+        pixels_per_point: f32,
+    ) -> bool {
+        let Some((tex_id, tex_gen, quad)) = extract_fullscreen_opaque_wallpaper(
+            primitives,
+            &self.textures,
+            width,
+            height,
+            pixels_per_point,
+        ) else {
+            return false;
+        };
+
+        let rect_bits = [
+            quad.rect[0].to_bits(),
+            quad.rect[1].to_bits(),
+            quad.rect[2].to_bits(),
+            quad.rect[3].to_bits(),
+        ];
+        let uv_bits = [
+            quad.uv_rect[0].to_bits(),
+            quad.uv_rect[1].to_bits(),
+            quad.uv_rect[2].to_bits(),
+            quad.uv_rect[3].to_bits(),
+        ];
+
+        let cache_hit = self.cached_bg.as_ref().is_some_and(|bg| {
+            bg.tex_id == tex_id
+                && bg.tex_gen == tex_gen
+                && bg.width == width
+                && bg.height == height
+                && bg.rect_bits == rect_bits
+                && bg.uv_bits == uv_bits
+                && bg.color == quad.color
+                && bg.pixels.len() == width * height
+        });
+
+        if !cache_hit {
+            let Some(tex) = self.textures.get(&tex_id) else {
+                return false;
+            };
+            let mut pixels = vec![[0u8; 4]; width * height];
+            draw_axis_aligned_quad(
+                &mut pixels,
+                width,
+                quad.rect,
+                quad.uv_rect,
+                quad.color,
+                quad.uv_varies,
+                tex,
+                [0, 0, width as i32, height as i32],
+            );
+            self.cached_bg = Some(CachedFullscreenBg {
+                tex_id,
+                tex_gen,
+                width,
+                height,
+                rect_bits,
+                uv_bits,
+                color: quad.color,
+                pixels,
+            });
+        }
+
+        true
     }
 
     pub(crate) fn paint_primitives(
@@ -385,6 +501,51 @@ impl SoftwareRenderer {
         if w == 0 || h == 0 {
             return;
         }
+        #[cfg(any(target_os = "android", test))]
+        if self.ensure_cached_fullscreen_bg(primitives, w, h, pixels_per_point) {
+            let mut fb = std::mem::take(&mut self.framebuffer);
+            if fb.len() >= w * h {
+                if let Some(bg) = self.cached_bg.as_ref() {
+                    fb[..w * h].copy_from_slice(&bg.pixels[..w * h]);
+                }
+                let fb_w = w as i32;
+                let fb_h = h as i32;
+                for cp in &primitives[1..] {
+                    let Primitive::Mesh(mesh) = &cp.primitive else {
+                        continue;
+                    };
+                    let min_x = (cp.clip_rect.min.x * pixels_per_point)
+                        .floor()
+                        .clamp(0.0, fb_w as f32) as i32;
+                    let min_y = (cp.clip_rect.min.y * pixels_per_point)
+                        .floor()
+                        .clamp(0.0, fb_h as f32) as i32;
+                    let max_x = (cp.clip_rect.max.x * pixels_per_point)
+                        .ceil()
+                        .clamp(0.0, fb_w as f32) as i32;
+                    let max_y = (cp.clip_rect.max.y * pixels_per_point)
+                        .ceil()
+                        .clamp(0.0, fb_h as f32) as i32;
+                    if min_x >= max_x || min_y >= max_y {
+                        continue;
+                    }
+                    let Some(tex) = self.textures.get(&mesh.texture_id) else {
+                        continue;
+                    };
+                    draw_mesh(
+                        &mut fb,
+                        w,
+                        mesh,
+                        tex,
+                        pixels_per_point,
+                        [min_x, min_y, max_x, max_y],
+                    );
+                }
+            }
+            self.framebuffer = fb;
+            return;
+        }
+
         let mut fb = std::mem::take(&mut self.framebuffer);
         self.paint_primitives_into(&mut fb, w, h, w, primitives, pixels_per_point, clear_rgb);
         self.framebuffer = fb;
@@ -414,30 +575,45 @@ impl SoftwareRenderer {
             return;
         }
 
+        let used_cached_bg = self.ensure_cached_fullscreen_bg(primitives, w, h, pixels_per_point);
+
         let mut fb = std::mem::take(&mut self.framebuffer);
         if fb.len() < w * h {
             self.framebuffer = fb;
             return;
         }
 
-        let skip_clear = first_primitive_covers_opaque_fullscreen(
-            primitives,
-            &self.textures,
-            w,
-            h,
-            pixels_per_point,
-        );
-        if !skip_clear {
-            let clear_px = pack_rgba(clear_rgb[0], clear_rgb[1], clear_rgb[2], 0xFF);
-            let xs = rx0 as usize;
-            let xe = rx1 as usize;
-            for y in ry0..ry1 {
-                let row = (y as usize) * w;
-                fb[row + xs..row + xe].fill(clear_px);
+        let start_idx = if used_cached_bg {
+            if let Some(bg) = self.cached_bg.as_ref() {
+                let xs = rx0 as usize;
+                let xe = rx1 as usize;
+                for y in ry0..ry1 {
+                    let row = (y as usize) * w;
+                    fb[row + xs..row + xe].copy_from_slice(&bg.pixels[row + xs..row + xe]);
+                }
             }
-        }
+            1
+        } else {
+            let skip_clear = first_primitive_covers_opaque_fullscreen(
+                primitives,
+                &self.textures,
+                w,
+                h,
+                pixels_per_point,
+            );
+            if !skip_clear {
+                let clear_px = pack_rgba(clear_rgb[0], clear_rgb[1], clear_rgb[2], 0xFF);
+                let xs = rx0 as usize;
+                let xe = rx1 as usize;
+                for y in ry0..ry1 {
+                    let row = (y as usize) * w;
+                    fb[row + xs..row + xe].fill(clear_px);
+                }
+            }
+            0
+        };
 
-        for cp in primitives {
+        for cp in &primitives[start_idx..] {
             let Primitive::Mesh(mesh) = &cp.primitive else {
                 continue;
             };
@@ -724,6 +900,66 @@ fn draw_mesh(
             [cx0, cy0, cx1, cy1],
         );
         i += 3;
+    }
+}
+
+/// Memeriksa apakah primitif pertama adalah 1 quad wallpaper buram layar penuh yang dapat di-cache.
+#[cfg(any(target_os = "android", test))]
+fn extract_fullscreen_opaque_wallpaper(
+    primitives: &[egui::ClippedPrimitive],
+    textures: &HashMap<TextureId, CpuTexture>,
+    width: usize,
+    height: usize,
+    ppp: f32,
+) -> Option<(TextureId, u64, AxisAlignedQuad)> {
+    let cp = primitives.first()?;
+    let Primitive::Mesh(mesh) = &cp.primitive else {
+        return None;
+    };
+    if mesh.indices.len() != 6 || mesh.vertices.len() < 4 {
+        return None;
+    }
+    let tex = textures.get(&mesh.texture_id)?;
+    if !tex.is_opaque {
+        return None;
+    }
+    let min_x = (cp.clip_rect.min.x * ppp).floor() as i32;
+    let min_y = (cp.clip_rect.min.y * ppp).floor() as i32;
+    let max_x = (cp.clip_rect.max.x * ppp).ceil() as i32;
+    let max_y = (cp.clip_rect.max.y * ppp).ceil() as i32;
+    if min_x > 0 || min_y > 0 || max_x < width as i32 || max_y < height as i32 {
+        return None;
+    }
+    let (i0, i1, i2, i3, i4, i5) = (
+        mesh.indices[0] as usize,
+        mesh.indices[1] as usize,
+        mesh.indices[2] as usize,
+        mesh.indices[3] as usize,
+        mesh.indices[4] as usize,
+        mesh.indices[5] as usize,
+    );
+    if i0.max(i1).max(i2).max(i3).max(i4).max(i5) >= mesh.vertices.len() {
+        return None;
+    }
+    let q = try_extract_axis_aligned_quad(
+        &mesh.vertices[i0],
+        &mesh.vertices[i1],
+        &mesh.vertices[i2],
+        &mesh.vertices[i3],
+        &mesh.vertices[i4],
+        &mesh.vertices[i5],
+        ppp,
+    )?;
+    if q.color[3] == 255
+        && q.uv_varies
+        && q.rect[0] <= 0.5
+        && q.rect[1] <= 0.5
+        && q.rect[2] >= width as f32 - 0.5
+        && q.rect[3] >= height as f32 - 0.5
+    {
+        Some((mesh.texture_id, tex.generation, q))
+    } else {
+        None
     }
 }
 
@@ -1261,7 +1497,7 @@ mod tests {
             mipmap_mode: Some(TextureFilter::Linear),
             ..TextureOptions::LINEAR
         };
-        let tex = CpuTexture::from_image_data(&ImageData::Color(Arc::new(img)), opts);
+        let tex = CpuTexture::from_image_data(&ImageData::Color(Arc::new(img)), opts, 1);
         assert_eq!(tex.mips.len(), 2);
         assert_eq!((tex.mips[0].width, tex.mips[0].height), (256, 128));
         assert_eq!((tex.mips[1].width, tex.mips[1].height), (128, 64));
@@ -1277,7 +1513,7 @@ mod tests {
             wrap_mode: TextureWrapMode::Repeat,
             mipmap_mode: None,
         };
-        let tex = CpuTexture::from_image_data(&ImageData::Color(Arc::new(img)), opts);
+        let tex = CpuTexture::from_image_data(&ImageData::Color(Arc::new(img)), opts, 1);
         let p_base = tex.sample_level_bilinear(&tex.mips[0], 0.25, 0.25);
         let p_tiled = tex.sample_level_bilinear(&tex.mips[0], 2.25, 3.25);
         assert_eq!(p_base, pack_rgba(250, 100, 50, 255));
@@ -1411,5 +1647,63 @@ mod tests {
         partial.paint_primitives_region(&prims, 1.0, [11, 20, 26], [5, 5, 19, 19]);
 
         assert_eq!(full.framebuffer, partial.framebuffer);
+    }
+
+    #[test]
+    fn cached_fullscreen_wallpaper_matches_direct_render_and_invalidates() {
+        let mut cached = SoftwareRenderer::new();
+        cached.resize(20, 20);
+        let mut direct_fb = vec![[0u8; 4]; 20 * 20];
+
+        let mut img_a = ColorImage::filled([4, 4], Color32::from_rgb(11, 20, 26));
+        img_a.pixels[0] = Color32::from_rgb(38, 52, 66);
+        img_a.pixels[5] = Color32::from_rgb(24, 38, 48);
+        let img_b = ColorImage::filled([4, 4], Color32::from_rgb(44, 60, 72));
+        let opts = TextureOptions {
+            wrap_mode: TextureWrapMode::Repeat,
+            ..TextureOptions::LINEAR
+        };
+
+        cached.apply_texture_delta(TextureId::Managed(9), &ImageDelta::full(img_a, opts));
+
+        let mut m = Mesh::with_texture(TextureId::Managed(9));
+        m.vertices = vec![
+            Vertex {
+                pos: pos2(0.0, 0.0),
+                uv: pos2(0.0, 0.0),
+                color: Color32::WHITE,
+            },
+            Vertex {
+                pos: pos2(20.0, 0.0),
+                uv: pos2(2.5, 0.0),
+                color: Color32::WHITE,
+            },
+            Vertex {
+                pos: pos2(0.0, 20.0),
+                uv: pos2(0.0, 2.5),
+                color: Color32::WHITE,
+            },
+            Vertex {
+                pos: pos2(20.0, 20.0),
+                uv: pos2(2.5, 2.5),
+                color: Color32::WHITE,
+            },
+        ];
+        m.indices = vec![0, 1, 2, 1, 3, 2];
+        let prims = vec![egui::ClippedPrimitive {
+            clip_rect: egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(20.0, 20.0)),
+            primitive: Primitive::Mesh(m),
+        }];
+
+        cached.paint_primitives(&prims, 1.0, [0, 0, 0]);
+        cached.paint_primitives_into(&mut direct_fb, 20, 20, 20, &prims, 1.0, [0, 0, 0]);
+        assert!(cached.cached_bg.is_some());
+        assert_eq!(cached.framebuffer, direct_fb);
+
+        // Perbarui tekstur wallpaper dan pastikan cache otomatis segar ulang
+        cached.apply_texture_delta(TextureId::Managed(9), &ImageDelta::full(img_b, opts));
+        cached.paint_primitives(&prims, 1.0, [0, 0, 0]);
+        cached.paint_primitives_into(&mut direct_fb, 20, 20, 20, &prims, 1.0, [0, 0, 0]);
+        assert_eq!(cached.framebuffer, direct_fb);
     }
 }

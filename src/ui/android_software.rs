@@ -15,15 +15,18 @@ use std::time::{Duration, Instant};
 use android_activity::AndroidApp;
 use egui::{Context, ViewportId};
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::core::android_bridge::{
-    android_take_shared_url, android_window_insets_px, init_android_runtime,
+    android_move_task_to_back, android_take_shared_url, android_window_insets,
+    init_android_runtime, AndroidWindowInsets,
 };
+use crate::ui::android_ui::take_android_reopen_ime_request;
 use crate::ui::software_renderer::SoftwareRenderer;
 use crate::ui::SimpanApp;
 
@@ -267,9 +270,16 @@ struct AndroidSoftwareHost {
     next_repaint: Option<Instant>,
     memory_trim_at: Option<Instant>,
     was_active_work: bool,
-    ime_visible: bool,
+    ime_requested: bool,
+    os_ime_visible: bool,
+    last_ime_show_at: Option<Instant>,
+    last_ime_hide_at: Option<Instant>,
     ime_settle_until: Option<Instant>,
-    cached_jni_insets: Option<(i32, i32, i32, i32)>,
+    touch_ended_this_frame: bool,
+    cached_jni_insets: Option<AndroidWindowInsets>,
+    last_content_rect: (i32, i32, i32, i32),
+    displayed_bottom_dp: Option<f32>,
+    last_frame_at: Instant,
     insets_dirty: bool,
     last_insets_refresh: Option<Instant>,
     last_geometry: (i32, i32),
@@ -299,9 +309,16 @@ impl AndroidSoftwareHost {
             next_repaint: None,
             memory_trim_at: Some(Instant::now() + Duration::from_secs(3)),
             was_active_work: false,
-            ime_visible: false,
+            ime_requested: false,
+            os_ime_visible: false,
+            last_ime_show_at: None,
+            last_ime_hide_at: None,
             ime_settle_until: None,
+            touch_ended_this_frame: false,
             cached_jni_insets: None,
+            last_content_rect: (0, 0, 0, 0),
+            displayed_bottom_dp: None,
+            last_frame_at: Instant::now(),
             insets_dirty: true,
             last_insets_refresh: None,
             last_geometry: (0, 0),
@@ -344,57 +361,172 @@ impl AndroidSoftwareHost {
         }
     }
 
-    fn apply_safe_area_insets(
-        android_app: &AndroidApp,
-        app: &mut SimpanApp,
+    fn request_show_soft_input(&mut self, now: Instant) {
+        if self
+            .last_ime_show_at
+            .is_some_and(|prev| now.saturating_duration_since(prev) < Duration::from_millis(180))
+        {
+            return;
+        }
+        self.ime_requested = true;
+        self.last_ime_show_at = Some(now);
+        self.insets_dirty = true;
+        self.ime_settle_until = Some(now + Duration::from_millis(700));
+        // Gunakan flag eksplisit (false -> 0) agar Android selalu membuka Gboard di ketukan pertama
+        self.android_app.show_soft_input(false);
+    }
+
+    fn request_hide_soft_input(&mut self, now: Instant) {
+        self.ime_requested = false;
+        self.insets_dirty = true;
+        self.ime_settle_until = Some(now + Duration::from_millis(550));
+        if self
+            .last_ime_hide_at
+            .is_some_and(|prev| now.saturating_duration_since(prev) < Duration::from_millis(140))
+        {
+            return;
+        }
+        self.last_ime_hide_at = Some(now);
+        self.android_app.hide_soft_input(false);
+    }
+
+    fn clear_egui_focus(&self) {
+        if let Some(focused_id) = self.egui_ctx.memory(|m| m.focused()) {
+            self.egui_ctx.memory_mut(|m| m.surrender_focus(focused_id));
+        }
+    }
+
+    fn handle_android_back(&mut self) {
+        let now = Instant::now();
+        let has_focused_input = self.egui_ctx.memory(|m| m.focused().is_some());
+        if self.os_ime_visible || self.ime_requested || has_focused_input {
+            self.clear_egui_focus();
+            self.request_hide_soft_input(now);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            return;
+        }
+        if self
+            .app
+            .as_mut()
+            .is_some_and(SimpanApp::dismiss_active_android_overlay)
+        {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            return;
+        }
+        let _ = android_move_task_to_back();
+    }
+
+    /// Memperbarui inset layar + status keyboard asli OS Android, menyinkronkan penutupan
+    /// keyboard oleh tombol Back sistem (`v`) tanpa jeda 1 detik, serta menghaluskan perpindahan
+    /// tinggi bawah agar tidak melompat patah-patah. Mengembalikan `true` bila transisi inset
+    /// masih bergerak dan perlu menjaga VSync 60 FPS aktif.
+    fn sync_safe_area_and_os_ime(
+        &mut self,
         screen_w: u32,
         screen_h: u32,
         native_scale: f32,
-        cached_jni_insets: &mut Option<(i32, i32, i32, i32)>,
-        insets_dirty: &mut bool,
-        last_insets_refresh: &mut Option<Instant>,
-        ime_settling: bool,
-    ) {
+        now: Instant,
+        dt_secs: f32,
+    ) -> bool {
         let scale = native_scale.max(1.0);
-        let content = android_app.content_rect();
-        let mut top_px = content.top.max(0) as f32;
-        let mut bottom_px = if content.bottom > 0 && (content.bottom as u32) <= screen_h {
+        let content = self.android_app.content_rect();
+        let cur_rect = (content.left, content.top, content.right, content.bottom);
+        if cur_rect != self.last_content_rect {
+            self.last_content_rect = cur_rect;
+            self.insets_dirty = true;
+        }
+
+        let ime_settling = self.ime_settle_until.is_some_and(|until| now < until);
+        let fast_track = self.os_ime_visible || self.ime_requested || ime_settling;
+        let refresh_interval = if fast_track {
+            Duration::from_millis(14)
+        } else {
+            Duration::from_millis(500)
+        };
+        let due = self
+            .last_insets_refresh
+            .is_none_or(|ts| now.saturating_duration_since(ts) >= refresh_interval);
+
+        if self.insets_dirty || due {
+            if let Some(insets) = android_window_insets() {
+                self.cached_jni_insets = Some(insets);
+            }
+            self.insets_dirty = false;
+            self.last_insets_refresh = Some(now);
+        }
+
+        let content_top_px = content.top.max(0) as f32;
+        let content_bottom_px = if content.bottom > 0 && (content.bottom as u32) <= screen_h {
             (screen_h as i32 - content.bottom).max(0) as f32
         } else {
             0.0
         };
-        let mut left_px = content.left.max(0) as f32;
-        let mut right_px = if content.right > 0 && (content.right as u32) <= screen_w {
+        let content_left_px = content.left.max(0) as f32;
+        let content_right_px = if content.right > 0 && (content.right as u32) <= screen_w {
             (screen_w as i32 - content.right).max(0) as f32
         } else {
             0.0
         };
 
-        // Panggil JNI WindowInsets hanya saat dibutuhkan (awal, resize/fokus, IME berubah,
-        // atau 1 Hz) agar tidak ada overhead JNI 60x/detik saat animasi VSync berjalan.
-        let periodic_due =
-            last_insets_refresh.is_none_or(|ts| ts.elapsed() >= Duration::from_millis(1000));
-        if *insets_dirty || ime_settling || periodic_due {
-            if let Some(insets) = android_window_insets_px() {
-                *cached_jni_insets = Some(insets);
-            }
-            *insets_dirty = false;
-            *last_insets_refresh = Some(Instant::now());
+        let (top_px, target_bottom_px, left_px, right_px, now_os_ime_visible) =
+            if let Some(ins) = self.cached_jni_insets {
+                // Utamakan nilai JNI `WindowInsets` yang otoritatif agar `content_rect` lama
+                // tidak menahan tinggi keyboard setelah pengguna menekan tombol Back (`v`).
+                let top = if ins.top > 0 {
+                    ins.top as f32
+                } else {
+                    content_top_px
+                };
+                (
+                    top,
+                    ins.bottom as f32,
+                    ins.left as f32,
+                    ins.right as f32,
+                    ins.ime_visible,
+                )
+            } else {
+                (
+                    content_top_px,
+                    content_bottom_px,
+                    content_left_px,
+                    content_right_px,
+                    content_bottom_px > 240.0,
+                )
+            };
+
+        let was_os_ime_visible = self.os_ime_visible;
+        self.os_ime_visible = now_os_ime_visible;
+
+        // Jika pengguna menutup keyboard langsung lewat tombol Back (`v`) Android,
+        // lepas fokus `TextEdit` secara instan agar kursor tidak nyangkut dan ketukan berikutnya
+        // langsung memunculkan keyboard lagi tanpa perlu mengetuk area luar dulu.
+        let show_grace_done = self
+            .last_ime_show_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(250));
+        if was_os_ime_visible && !now_os_ime_visible && show_grace_done {
+            self.clear_egui_focus();
+            self.ime_requested = false;
+            self.ime_settle_until = Some(now + Duration::from_millis(450));
         }
 
-        if let Some((j_top, j_bottom, j_left, j_right)) = *cached_jni_insets {
-            top_px = top_px.max(j_top as f32);
-            bottom_px = bottom_px.max(j_bottom as f32);
-            left_px = left_px.max(j_left as f32);
-            right_px = right_px.max(j_right as f32);
-        }
-
-        // Pastikan konten tidak pernah tertutup status bar/kamera notch atau bilah navigasi
         let top_dp = (top_px / scale).max(32.0);
-        let bottom_dp = (bottom_px / scale).max(18.0);
+        let target_bottom_dp = (target_bottom_px / scale).max(18.0);
         let left_dp = (left_px / scale).max(0.0);
         let right_dp = (right_px / scale).max(0.0);
-        app.set_safe_area_insets(top_dp, bottom_dp, left_dp, right_dp);
+
+        let (smooth_bottom_dp, inset_animating) =
+            step_smooth_inset(self.displayed_bottom_dp, target_bottom_dp, dt_secs);
+        self.displayed_bottom_dp = Some(smooth_bottom_dp);
+
+        if let Some(app) = self.app.as_mut() {
+            app.set_safe_area_insets(top_dp, smooth_bottom_dp, left_dp, right_dp);
+        }
+
+        inset_animating
     }
 
     fn check_incoming_share_intent(&mut self) {
@@ -407,21 +539,27 @@ impl AndroidSoftwareHost {
 
     fn render_frame(&mut self) {
         let frame_start = Instant::now();
-        let (Some(window), Some(egui_state), Some(app)) = (
-            self.window.as_ref(),
-            self.egui_state.as_mut(),
-            self.app.as_mut(),
-        ) else {
+        let dt_secs = frame_start
+            .saturating_duration_since(self.last_frame_at)
+            .as_secs_f32();
+        self.last_frame_at = frame_start;
+        let touch_ended = std::mem::take(&mut self.touch_ended_this_frame);
+
+        let Some(window) = self.window.clone() else {
             self.vsync.clear_tick_pending();
             return;
         };
+        if self.egui_state.is_none() || self.app.is_none() {
+            self.vsync.clear_tick_pending();
+            return;
+        }
 
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
             self.vsync.clear_tick_pending();
             return;
         }
-        let Some(nw_ptr) = native_window_ptr(window) else {
+        let Some(nw_ptr) = native_window_ptr(&window) else {
             self.vsync.clear_tick_pending();
             return;
         };
@@ -429,7 +567,8 @@ impl AndroidSoftwareHost {
         let native_scale = (window.scale_factor() as f32).max(1.0);
         let logical_w = (size.width as f32 / native_scale).max(1.0);
 
-        // Hitung ukuran buffer optimal (maks. 720 px lebar) agar 2x tajam & ultra-cepat
+        // Hitung ukuran buffer optimal (maks. 720 px lebar) agar 2x tajam & ultra-cepat.
+        // Hanya panggil `ANativeWindow_setBuffersGeometry` ketika dimensi buffer benar-benar berubah.
         let (buf_w, buf_h) = if size.width > MAX_ANDROID_BUFFER_WIDTH {
             let ratio = MAX_ANDROID_BUFFER_WIDTH as f32 / size.width as f32;
             (
@@ -451,47 +590,63 @@ impl AndroidSoftwareHost {
             self.last_scene_hash = None;
         }
 
-        let ime_settling = self
-            .ime_settle_until
-            .is_some_and(|until| Instant::now() < until);
-        Self::apply_safe_area_insets(
-            &self.android_app,
-            app,
+        let inset_animating = self.sync_safe_area_and_os_ime(
             size.width,
             size.height,
             native_scale,
-            &mut self.cached_jni_insets,
-            &mut self.insets_dirty,
-            &mut self.last_insets_refresh,
-            ime_settling,
+            frame_start,
+            dt_secs,
         );
 
-        let raw_input = egui_state.take_egui_input(window);
-        let full_output = self.egui_ctx.run(raw_input, |ctx| {
-            app.render_ui(ctx);
-        });
+        let raw_input = self
+            .egui_state
+            .as_mut()
+            .expect("egui_state terverifikasi ada")
+            .take_egui_input(&window);
+        let full_output = {
+            let app = self.app.as_mut().expect("app terverifikasi ada");
+            self.egui_ctx.run(raw_input, |ctx| {
+                app.render_ui(ctx);
+            })
+        };
 
-        let want_ime = full_output.platform_output.ime.is_some();
-        if want_ime != self.ime_visible {
-            self.ime_visible = want_ime;
-            self.insets_dirty = true;
-            self.ime_settle_until = Some(Instant::now() + Duration::from_millis(550));
-            if want_ime {
-                self.android_app.show_soft_input(true);
+        // Ambil alih penuh kendali IME di AndroidSoftwareHost: kosongkan `platform_output.ime`
+        // sebelum dikirim ke `egui-winit` agar tidak terjadi panggilan ganda `show/hide_soft_input`.
+        let mut platform_output = full_output.platform_output;
+        let want_ime = platform_output.ime.is_some();
+        platform_output.ime = None;
+        let reopen_tapped = take_android_reopen_ime_request(&self.egui_ctx);
+
+        if want_ime {
+            let need_initial_show = !self.ime_requested;
+            let need_retap_show = !self.os_ime_visible && (reopen_tapped || touch_ended);
+            if need_initial_show || need_retap_show {
+                self.request_show_soft_input(frame_start);
+            }
+        } else if self.ime_requested || self.os_ime_visible {
+            if self.os_ime_visible {
+                self.request_hide_soft_input(frame_start);
             } else {
-                self.android_app.hide_soft_input(true);
+                self.ime_requested = false;
             }
         }
+
         let mut need_ime_poll = false;
         if let Some(until) = self.ime_settle_until {
-            if Instant::now() < until {
+            if frame_start < until {
                 need_ime_poll = true;
             } else {
                 self.ime_settle_until = None;
             }
         }
+        if self.os_ime_visible || self.ime_requested {
+            need_ime_poll = true;
+        }
 
-        egui_state.handle_platform_output(window, full_output.platform_output);
+        self.egui_state
+            .as_mut()
+            .expect("egui_state terverifikasi ada")
+            .handle_platform_output(&window, platform_output);
 
         for (id, delta) in &full_output.textures_delta.set {
             self.renderer.apply_texture_delta(*id, delta);
@@ -500,7 +655,11 @@ impl AndroidSoftwareHost {
         // Rasterisasi memakai rasio buffer-terhadap-logika agar koordinat sentuh 100% presisi
         let raster_ppp = (buf_w as f32 / logical_w).max(0.5);
         let clipped_primitives = self.egui_ctx.tessellate(full_output.shapes, raster_ppp);
-        let bg_rgb = app.bg_canvas_rgb();
+        let bg_rgb = self
+            .app
+            .as_ref()
+            .expect("app terverifikasi ada")
+            .bg_canvas_rgb();
 
         let w_usize = buf_w as usize;
         let h_usize = buf_h as usize;
@@ -512,107 +671,114 @@ impl AndroidSoftwareHost {
         }
 
         let scene_hash = hash_clipped_primitives(&clipped_primitives, raster_ppp);
-        let single_updated_tex = if full_output.textures_delta.set.len() == 1
-            && full_output.textures_delta.free.is_empty()
-        {
-            Some(full_output.textures_delta.set[0].0)
-        } else {
-            None
-        };
-
-        let partial_region = if !self.force_full_present
+        let unchanged_scene = !self.force_full_present
             && self.last_scene_hash == Some(scene_hash)
-            && self.last_bg_rgb == bg_rgb
-        {
-            single_updated_tex.and_then(|tex_id| {
-                texture_dirty_bounds_px(&clipped_primitives, tex_id, raster_ppp, buf_w, buf_h)
-                    .filter(|r| {
-                        let rw = (r[2] - r[0]).max(0) as i64;
-                        let rh = (r[3] - r[1]).max(0) as i64;
-                        rw > 0 && rh > 0 && (rw * rh) * 2 < (buf_w as i64 * buf_h as i64)
-                    })
-            })
-        } else {
-            None
-        };
+            && self.last_bg_rgb == bg_rgb;
 
-        let mut dirty_bounds = if let Some(reg) = partial_region {
-            self.renderer
-                .paint_primitives_region(&clipped_primitives, raster_ppp, bg_rgb, reg);
-            ARect {
-                left: reg[0],
-                top: reg[1],
-                right: reg[2],
-                bottom: reg[3],
-            }
-        } else {
-            self.renderer
-                .paint_primitives(&clipped_primitives, raster_ppp, bg_rgb);
-            ARect {
-                left: 0,
-                top: 0,
-                right: buf_w,
-                bottom: buf_h,
-            }
-        };
+        // Jika tidak ada piksel maupun tekstur yang berubah (misal poll ringan status IME saat
+        // orbit diam/tertutup sheet), lewati seluruh rasterisasi dan SurfaceFlinger lock.
+        if !(unchanged_scene && full_output.textures_delta.set.is_empty()) {
+            let single_updated_tex = if full_output.textures_delta.set.len() == 1
+                && full_output.textures_delta.free.is_empty()
+            {
+                Some(full_output.textures_delta.set[0].0)
+            } else {
+                None
+            };
 
-        let mut buffer = ANativeWindowBuffer {
-            width: 0,
-            height: 0,
-            stride: 0,
-            format: 0,
-            bits: std::ptr::null_mut(),
-            reserved: [0; 6],
-        };
+            let partial_region = if unchanged_scene {
+                single_updated_tex.and_then(|tex_id| {
+                    texture_dirty_bounds_px(&clipped_primitives, tex_id, raster_ppp, buf_w, buf_h)
+                        .filter(|r| {
+                            let rw = (r[2] - r[0]).max(0) as i64;
+                            let rh = (r[3] - r[1]).max(0) as i64;
+                            rw > 0 && rh > 0 && (rw * rh) * 2 < (buf_w as i64 * buf_h as i64)
+                        })
+                })
+            } else {
+                None
+            };
 
-        let lock_res = unsafe { ANativeWindow_lock(nw_ptr, &mut buffer, &mut dirty_bounds) };
-        if lock_res == 0
-            && !buffer.bits.is_null()
-            && buffer.width > 0
-            && buffer.height > 0
-            && buffer.stride >= buffer.width
-        {
-            let dst_w = (buffer.width as usize).min(self.renderer.width);
-            let dst_h = (buffer.height as usize).min(self.renderer.height);
-            let dst_stride = buffer.stride as usize;
-            let src_stride = self.renderer.width;
-            let left = (dirty_bounds.left.max(0) as usize).min(dst_w);
-            let top = (dirty_bounds.top.max(0) as usize).min(dst_h);
-            let right = (dirty_bounds.right.max(0) as usize).min(dst_w);
-            let bottom = (dirty_bounds.bottom.max(0) as usize).min(dst_h);
+            let mut dirty_bounds = if let Some(reg) = partial_region {
+                self.renderer
+                    .paint_primitives_region(&clipped_primitives, raster_ppp, bg_rgb, reg);
+                ARect {
+                    left: reg[0],
+                    top: reg[1],
+                    right: reg[2],
+                    bottom: reg[3],
+                }
+            } else {
+                self.renderer
+                    .paint_primitives(&clipped_primitives, raster_ppp, bg_rgb);
+                ARect {
+                    left: 0,
+                    top: 0,
+                    right: buf_w,
+                    bottom: buf_h,
+                }
+            };
 
-            if left < right && top < bottom {
-                let copy_w = right - left;
-                let dst_ptr = buffer.bits.cast::<[u8; 4]>();
-                let src_ptr = self.renderer.framebuffer.as_ptr();
-                // Salin linear hanya baris `dirty_bounds` (dari cache L2 CPU ke buffer DMA-BUF
-                // Gralloc, meniru persis `See` untuk 60+ FPS stabil tanpa pembacaan uncached).
-                for y in top..bottom {
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            src_ptr.add(y * src_stride + left),
-                            dst_ptr.add(y * dst_stride + left),
-                            copy_w,
-                        );
+            let mut buffer = ANativeWindowBuffer {
+                width: 0,
+                height: 0,
+                stride: 0,
+                format: 0,
+                bits: std::ptr::null_mut(),
+                reserved: [0; 6],
+            };
+
+            let lock_res = unsafe { ANativeWindow_lock(nw_ptr, &mut buffer, &mut dirty_bounds) };
+            if lock_res == 0
+                && !buffer.bits.is_null()
+                && buffer.width > 0
+                && buffer.height > 0
+                && buffer.stride >= buffer.width
+            {
+                let dst_w = (buffer.width as usize).min(self.renderer.width);
+                let dst_h = (buffer.height as usize).min(self.renderer.height);
+                let dst_stride = buffer.stride as usize;
+                let src_stride = self.renderer.width;
+                let left = (dirty_bounds.left.max(0) as usize).min(dst_w);
+                let top = (dirty_bounds.top.max(0) as usize).min(dst_h);
+                let right = (dirty_bounds.right.max(0) as usize).min(dst_w);
+                let bottom = (dirty_bounds.bottom.max(0) as usize).min(dst_h);
+
+                if left < right && top < bottom {
+                    let copy_w = right - left;
+                    let dst_ptr = buffer.bits.cast::<[u8; 4]>();
+                    let src_ptr = self.renderer.framebuffer.as_ptr();
+                    // Salin linear hanya baris `dirty_bounds` (dari cache L2 CPU ke buffer DMA-BUF
+                    // Gralloc, meniru persis `See` untuk 60+ FPS stabil tanpa pembacaan uncached).
+                    for y in top..bottom {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                src_ptr.add(y * src_stride + left),
+                                dst_ptr.add(y * dst_stride + left),
+                                copy_w,
+                            );
+                        }
                     }
                 }
+                unsafe {
+                    let _ = ANativeWindow_unlockAndPost(nw_ptr);
+                }
+                self.force_full_present = false;
+                self.last_scene_hash = Some(scene_hash);
+                self.last_bg_rgb = bg_rgb;
+            } else {
+                self.force_full_present = true;
             }
-            unsafe {
-                let _ = ANativeWindow_unlockAndPost(nw_ptr);
-            }
-            self.force_full_present = false;
-            self.last_scene_hash = Some(scene_hash);
-            self.last_bg_rgb = bg_rgb;
-        } else {
-            self.force_full_present = true;
         }
 
         for id in &full_output.textures_delta.free {
             self.renderer.free_texture(*id);
         }
 
-        let active_now = app.has_active_work();
-        let explicit_trim = app.take_memory_trim_request();
+        let (active_now, explicit_trim) = {
+            let app = self.app.as_mut().expect("app terverifikasi ada");
+            (app.has_active_work(), app.take_memory_trim_request())
+        };
 
         let repaint_delay = full_output
             .viewport_output
@@ -622,7 +788,7 @@ impl AndroidSoftwareHost {
 
         self.vsync.clear_tick_pending();
 
-        if repaint_delay.is_zero() {
+        if repaint_delay.is_zero() || inset_animating {
             if self.vsync.is_driving() {
                 self.next_repaint = None;
                 self.vsync.set_animating(true);
@@ -637,8 +803,8 @@ impl AndroidSoftwareHost {
                 self.schedule_repaint_at(frame_start + repaint_delay);
             }
         }
-        if need_ime_poll && !repaint_delay.is_zero() {
-            self.schedule_repaint(Duration::from_millis(50));
+        if need_ime_poll && !repaint_delay.is_zero() && !inset_animating {
+            self.schedule_repaint(Duration::from_millis(60));
         }
 
         if explicit_trim || (self.was_active_work && !active_now) {
@@ -692,6 +858,11 @@ impl ApplicationHandler<UserEvent> for AndroidSoftwareHost {
         self.egui_state = None;
         self.last_geometry = (0, 0);
         self.insets_dirty = true;
+        self.ime_requested = false;
+        self.os_ime_visible = false;
+        self.ime_settle_until = None;
+        self.displayed_bottom_dp = None;
+        self.touch_ended_this_frame = false;
         self.force_full_present = true;
         self.last_scene_hash = None;
         self.renderer.release_framebuffer();
@@ -728,6 +899,21 @@ impl ApplicationHandler<UserEvent> for AndroidSoftwareHost {
             return;
         }
 
+        if let WindowEvent::KeyboardInput { event: key_ev, .. } = &event {
+            if matches!(key_ev.logical_key, WinitKey::Named(NamedKey::BrowserBack)) {
+                if key_ev.state == ElementState::Pressed && !key_ev.repeat {
+                    self.handle_android_back();
+                }
+                return;
+            }
+        }
+
+        if let WindowEvent::Touch(touch) = &event {
+            if touch.phase == TouchPhase::Ended {
+                self.touch_ended_this_frame = true;
+            }
+        }
+
         let mut needs_redraw = false;
 
         if let (Some(window), Some(egui_state)) = (self.window.as_ref(), self.egui_state.as_mut()) {
@@ -736,11 +922,17 @@ impl ApplicationHandler<UserEvent> for AndroidSoftwareHost {
                 needs_redraw = true;
             }
             match &event {
-                WindowEvent::Resized(_)
-                | WindowEvent::ScaleFactorChanged { .. }
-                | WindowEvent::Focused(_) => {
-                    self.last_geometry = (0, 0);
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    // Jangan reset `last_geometry` secara paksa agar tidak memicu realokasi
+                    // buffer SurfaceFlinger saat animasi keyboard sedang berjalan.
                     self.insets_dirty = true;
+                    needs_redraw = true;
+                }
+                WindowEvent::Focused(focused) => {
+                    self.insets_dirty = true;
+                    if *focused {
+                        self.ime_settle_until = Some(Instant::now() + Duration::from_millis(350));
+                    }
                     needs_redraw = true;
                 }
                 WindowEvent::RedrawRequested => {
@@ -801,6 +993,26 @@ impl ApplicationHandler<UserEvent> for AndroidSoftwareHost {
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+    }
+}
+
+/// Menghaluskan perubahan inset bawah (saat keyboard naik/turun) dengan eksponensial cepat
+/// 60 FPS agar kartu input meluncur mulus tanpa melompat mendadak atau terasa macet.
+fn step_smooth_inset(current: Option<f32>, target: f32, dt_secs: f32) -> (f32, bool) {
+    let Some(cur) = current else {
+        return (target, false);
+    };
+    let diff = target - cur;
+    if diff.abs() <= 0.6 {
+        return (target, false);
+    }
+    let dt = dt_secs.clamp(0.001, 0.05);
+    let alpha = 1.0 - (-dt * 28.0).exp();
+    let next = cur + diff * alpha;
+    if (target - next).abs() <= 0.6 {
+        (target, false)
+    } else {
+        (next, true)
     }
 }
 

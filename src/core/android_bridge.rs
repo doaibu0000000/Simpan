@@ -28,6 +28,17 @@ pub fn extract_first_http_url(text: &str) -> Option<String> {
     None
 }
 
+/// Inset layar Android dalam piksel fisik beserta status visibilitas keyboard (IME) asli OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AndroidWindowInsets {
+    pub top: i32,
+    pub bottom: i32,
+    pub left: i32,
+    pub right: i32,
+    pub ime_bottom: i32,
+    pub ime_visible: bool,
+}
+
 /// Menentukan tipe MIME standar untuk pendaftaran MediaStore & Intent Android.
 pub fn mime_type_for_extension(ext: &str) -> &'static str {
     match ext
@@ -60,7 +71,7 @@ mod imp {
     use jni::objects::{GlobalRef, JObject, JString, JValue};
     use jni::{JNIEnv, JavaVM};
 
-    use super::{extract_first_http_url, mime_type_for_extension};
+    use super::{extract_first_http_url, mime_type_for_extension, AndroidWindowInsets};
     use crate::core::filesystem::finalize_unique_temp_file;
 
     struct AndroidRuntime {
@@ -70,6 +81,8 @@ mod imp {
         staging_dir: PathBuf,
         external_downloads_dir: Option<PathBuf>,
         api_level: i32,
+        sys_cutout_mask: i32,
+        ime_mask: i32,
     }
 
     // SAFETY: `JavaVM` dan `GlobalRef` memang dirancang JNI untuk aman diakses lintas thread.
@@ -92,7 +105,7 @@ mod imp {
         let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr.cast()) }) else {
             return;
         };
-        let (activity_global, api_level) = {
+        let (activity_global, api_level, sys_cutout_mask, ime_mask) = {
             let Ok(mut env) = vm.attach_current_thread() else {
                 return;
             };
@@ -106,7 +119,35 @@ mod imp {
                 .and_then(|v| v.i())
                 .unwrap_or(29);
             clear_exc(&mut env);
-            (activity_global, api_level)
+
+            // Cache konstanta bitmask WindowInsets.Type sekali saat start (nol lookup berulang per frame)
+            let (sys_cutout_mask, ime_mask) = if api_level >= 30 {
+                let sys_bars = env
+                    .call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])
+                    .and_then(|v| v.i())
+                    .unwrap_or(7);
+                clear_exc(&mut env);
+                let cutout = env
+                    .call_static_method(
+                        "android/view/WindowInsets$Type",
+                        "displayCutout",
+                        "()I",
+                        &[],
+                    )
+                    .and_then(|v| v.i())
+                    .unwrap_or(128);
+                clear_exc(&mut env);
+                let ime = env
+                    .call_static_method("android/view/WindowInsets$Type", "ime", "()I", &[])
+                    .and_then(|v| v.i())
+                    .unwrap_or(8);
+                clear_exc(&mut env);
+                (sys_bars | cutout, ime)
+            } else {
+                (7 | 128, 8)
+            };
+
+            (activity_global, api_level, sys_cutout_mask, ime_mask)
         };
 
         let base_internal = internal_data_path.unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
@@ -128,6 +169,8 @@ mod imp {
             staging_dir,
             external_downloads_dir,
             api_level,
+            sys_cutout_mask,
+            ime_mask,
         });
     }
 
@@ -774,10 +817,9 @@ mod imp {
         Ok("Download/Simpan".to_string())
     }
 
-    /// Membaca inset layar Android riil dalam piksel fisik `(atas, bawah, kiri, kanan)`,
-    /// mencakup status bar, cutout kamera, bilah navigasi, DAN tinggi keyboard lunak (IME)
-    /// pada Android 11-16 (`WindowInsets.Type.systemBars() | displayCutout() | ime()`).
-    pub fn android_window_insets_px() -> Option<(i32, i32, i32, i32)> {
+    /// Membaca inset layar Android riil dalam piksel fisik (status bar, cutout, bilah navigasi,
+    /// serta tinggi & status visibilitas keyboard IME asli OS) dengan bitmask yang sudah di-cache.
+    pub fn android_window_insets() -> Option<AndroidWindowInsets> {
         let rt = ANDROID_RUNTIME.get()?;
         let mut env = rt.vm.attach_current_thread().ok()?;
 
@@ -819,53 +861,75 @@ mod imp {
         }
 
         let result = if rt.api_level >= 30 {
-            let sys_bars = env
-                .call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])
-                .and_then(|v| v.i())
-                .unwrap_or(7);
-            let cutout = env
-                .call_static_method(
-                    "android/view/WindowInsets$Type",
-                    "displayCutout",
-                    "()I",
-                    &[],
-                )
-                .and_then(|v| v.i())
-                .unwrap_or(128);
-            let ime = env
-                .call_static_method("android/view/WindowInsets$Type", "ime", "()I", &[])
-                .and_then(|v| v.i())
-                .unwrap_or(8);
-            let mask = sys_bars | cutout | ime;
-
-            let insets = env
+            let sys_insets = env
                 .call_method(
                     &root_insets,
                     "getInsets",
                     "(I)Landroid/graphics/Insets;",
-                    &[JValue::Int(mask)],
+                    &[JValue::Int(rt.sys_cutout_mask)],
                 )
                 .and_then(|v| v.l())
                 .ok();
+            clear_exc(&mut env);
 
-            if let Some(ins) = insets.filter(|o| !o.is_null()) {
+            let ime_insets = env
+                .call_method(
+                    &root_insets,
+                    "getInsets",
+                    "(I)Landroid/graphics/Insets;",
+                    &[JValue::Int(rt.ime_mask)],
+                )
+                .and_then(|v| v.l())
+                .ok();
+            clear_exc(&mut env);
+
+            let ime_bottom = ime_insets
+                .filter(|o| !o.is_null())
+                .and_then(|ins| env.get_field(&ins, "bottom", "I").and_then(|v| v.i()).ok())
+                .unwrap_or(0)
+                .max(0);
+            clear_exc(&mut env);
+
+            let ime_visible = env
+                .call_method(
+                    &root_insets,
+                    "isVisible",
+                    "(I)Z",
+                    &[JValue::Int(rt.ime_mask)],
+                )
+                .and_then(|v| v.z())
+                .unwrap_or(ime_bottom > 100);
+            clear_exc(&mut env);
+
+            if let Some(ins) = sys_insets.filter(|o| !o.is_null()) {
                 let top = env
                     .get_field(&ins, "top", "I")
                     .and_then(|v| v.i())
-                    .unwrap_or(0);
-                let bottom = env
+                    .unwrap_or(0)
+                    .max(0);
+                let sys_bottom = env
                     .get_field(&ins, "bottom", "I")
                     .and_then(|v| v.i())
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    .max(0);
                 let left = env
                     .get_field(&ins, "left", "I")
                     .and_then(|v| v.i())
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    .max(0);
                 let right = env
                     .get_field(&ins, "right", "I")
                     .and_then(|v| v.i())
-                    .unwrap_or(0);
-                Some((top.max(0), bottom.max(0), left.max(0), right.max(0)))
+                    .unwrap_or(0)
+                    .max(0);
+                Some(AndroidWindowInsets {
+                    top,
+                    bottom: sys_bottom.max(ime_bottom),
+                    left,
+                    right,
+                    ime_bottom,
+                    ime_visible: ime_visible || ime_bottom > 100,
+                })
             } else {
                 None
             }
@@ -873,24 +937,58 @@ mod imp {
             let top = env
                 .call_method(&root_insets, "getSystemWindowInsetTop", "()I", &[])
                 .and_then(|v| v.i())
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(0);
             let bottom = env
                 .call_method(&root_insets, "getSystemWindowInsetBottom", "()I", &[])
                 .and_then(|v| v.i())
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(0);
             let left = env
                 .call_method(&root_insets, "getSystemWindowInsetLeft", "()I", &[])
                 .and_then(|v| v.i())
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(0);
             let right = env
                 .call_method(&root_insets, "getSystemWindowInsetRight", "()I", &[])
                 .and_then(|v| v.i())
-                .unwrap_or(0);
-            Some((top.max(0), bottom.max(0), left.max(0), right.max(0)))
+                .unwrap_or(0)
+                .max(0);
+            let ime_visible = bottom > 240;
+            Some(AndroidWindowInsets {
+                top,
+                bottom,
+                left,
+                right,
+                ime_bottom: if ime_visible { bottom } else { 0 },
+                ime_visible,
+            })
         };
 
         clear_exc(&mut env);
         result
+    }
+
+    /// Memindahkan aplikasi ke latar belakang secara aman saat tombol Back ditekan di layar depan
+    /// yang sudah bersih (unduhan aktif tetap berjalan tanpa menutup paksa atau crash).
+    pub fn android_move_task_to_back() -> bool {
+        let Some(rt) = ANDROID_RUNTIME.get() else {
+            return false;
+        };
+        let Ok(mut env) = rt.vm.attach_current_thread() else {
+            return false;
+        };
+        let moved = env
+            .call_method(
+                rt.activity.as_obj(),
+                "moveTaskToBack",
+                "(Z)Z",
+                &[JValue::Bool(1)],
+            )
+            .and_then(|v| v.z())
+            .unwrap_or(false);
+        clear_exc(&mut env);
+        moved
     }
 }
 

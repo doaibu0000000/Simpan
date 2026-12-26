@@ -204,6 +204,17 @@ impl Default for AndroidVisualState {
 }
 
 impl AndroidVisualState {
+    /// Menutup menu pojok kanan atas jika sedang terbuka (dipakai tombol Back Android).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn dismiss_top_menu(&mut self) -> bool {
+        if self.top_menu_open {
+            self.top_menu_open = false;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Melepas buffer tekstur sementara orbit saat aplikasi sedang diam di latar belakang.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn trim_idle_buffers(&mut self) {
@@ -520,6 +531,21 @@ pub struct AndroidStageOutput {
     pub toolbar_action: ToolbarAction,
     pub row_action: DownloadRowAction,
     pub save_bar_action: SaveBarAction,
+}
+
+const ANDROID_REOPEN_IME_KEY: &str = "simpan_android_reopen_ime";
+
+/// Mengambil dan mereset permintaan buka-ulang keyboard saat input teks diketuk ulang di Android.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn take_android_reopen_ime_request(ctx: &Context) -> bool {
+    ctx.data_mut(|d| {
+        let id = Id::new(ANDROID_REOPEN_IME_KEY);
+        let requested = d.get_temp::<bool>(id).unwrap_or(false);
+        if requested {
+            d.insert_temp(id, false);
+        }
+        requested
+    })
 }
 
 /// Membaca tinggi inset bawah Android terakhir (navigasi sistem atau keyboard IME)
@@ -1222,6 +1248,11 @@ fn show_persistent_composer(
                         .desired_width(edit_w),
                 );
                 visual.url_input_id = Some(resp.id);
+
+                if resp.clicked() || resp.gained_focus() {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(Id::new(ANDROID_REOPEN_IME_KEY), true));
+                }
 
                 if resp.changed() && has_multiple_url_lines(url_text) {
                     let captured = std::mem::take(url_text);
