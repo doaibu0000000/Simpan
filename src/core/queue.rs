@@ -434,6 +434,9 @@ impl DownloadEventSink for QueueBridgeSink {
                     }
                     if is_terminal_status(event.status) {
                         record.cancel_handle = None;
+                        // Lepas rencana stream URL & watch channel hydration agar RAM segera menyusut
+                        record.options.direct_plan = None;
+                        record.options.pending_hydration = None;
                     }
                     record.task.updated_at_epoch_ms = now_epoch_ms();
                     updated = true;
@@ -635,6 +638,8 @@ impl DownloadQueueManager {
             }
 
             let handle = record.cancel_handle.take();
+            record.options.direct_plan = None;
+            record.options.pending_hydration = None;
             record.task.status = DownloadStatus::Cancelled;
             record.task.error_message = None;
             if let Some(progress) = record.task.progress.as_mut() {

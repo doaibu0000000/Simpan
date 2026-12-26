@@ -5,19 +5,22 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{pos2, ColorImage, Context, Rect, TextureFilter, TextureHandle, TextureOptions};
 
 use crate::core::http::fetch_bytes_blocking;
 use crate::ui::image_decode::decode_rgba_image;
 
-const MAX_CACHED_TEXTURES: usize = 24;
+const MAX_CACHED_TEXTURES: usize = 12;
 const MAX_THUMBNAIL_BYTES: usize = 4 * 1024 * 1024;
-const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(8);
-/// Batas sisi terpanjang thumbnail HD (720 px): menjaga gambar potret 9:16 (TikTok/Reels/Shorts)
-/// tetap super tajam di `405×720` dan lanskap 16:9 di `720×405` tanpa menggelembungkan VRAM.
-const THUMB_MAX_EDGE: u32 = 720;
+const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(12);
+const THUMBNAIL_RETRY_COOLDOWN: Duration = Duration::from_secs(4);
+const THUMBNAIL_MAX_RETRIES: u8 = 2;
+/// Batas sisi terpanjang thumbnail tajam hemat memori (360 px):
+/// potret 9:16 tetap `203×360` (> lebar kotak modal 166 px, super tajam tanpa buram) dan
+/// lanskap 16:9 `360×203` (> 2× lebar kotak kartu 136 px), namun 4× lebih hemat RAM (`~285 KB` vs `1,11 MB`).
+const THUMB_MAX_EDGE: u32 = 360;
 
 /// Menghitung koordinat UV center-crop (`UniformToFill`) agar thumbnail potret (9:16) maupun
 /// lanskap (16:9) mengisi kotak target secara utuh tanpa distorsi gepeng/melar.
@@ -50,7 +53,7 @@ pub struct ThumbnailCache {
     textures: HashMap<String, TextureHandle>,
     order: VecDeque<String>,
     in_flight: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, (Instant, u8)>,
     tx: mpsc::Sender<ThumbnailResult>,
     rx: mpsc::Receiver<ThumbnailResult>,
 }
@@ -68,7 +71,7 @@ impl ThumbnailCache {
             textures: HashMap::new(),
             order: VecDeque::new(),
             in_flight: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
             tx,
             rx,
         }
@@ -80,6 +83,7 @@ impl ThumbnailCache {
             match msg {
                 ThumbnailResult::Loaded { url, image } => {
                     self.in_flight.remove(&url);
+                    self.failed.remove(&url);
                     let tex_opts = TextureOptions {
                         mipmap_mode: Some(TextureFilter::Linear),
                         ..TextureOptions::LINEAR
@@ -93,7 +97,9 @@ impl ThumbnailCache {
                 }
                 ThumbnailResult::Failed { url } => {
                     self.in_flight.remove(&url);
-                    self.failed.insert(url);
+                    let prev_attempts = self.failed.get(&url).map_or(0, |(_, n)| *n);
+                    self.failed
+                        .insert(url, (Instant::now(), prev_attempts.saturating_add(1)));
                 }
             }
         }
@@ -116,8 +122,19 @@ impl ThumbnailCache {
             return self.textures.get(trimmed);
         }
 
-        if self.in_flight.contains(trimmed) || self.failed.contains(trimmed) {
+        if self.in_flight.contains(trimmed) {
             return None;
+        }
+
+        if let Some((failed_at, attempts)) = self.failed.get(trimmed) {
+            if *attempts > THUMBNAIL_MAX_RETRIES {
+                return None;
+            }
+            let elapsed = failed_at.elapsed();
+            if elapsed < THUMBNAIL_RETRY_COOLDOWN {
+                ctx.request_repaint_after(THUMBNAIL_RETRY_COOLDOWN.saturating_sub(elapsed));
+                return None;
+            }
         }
 
         self.in_flight.insert(trimmed.to_string());
@@ -139,6 +156,22 @@ impl ThumbnailCache {
         });
 
         None
+    }
+
+    /// Melepas tekstur thumbnail yang sudah tidak ditampilkan di layar (mis. setelah daftar dibersihkan).
+    /// Mengembalikan `true` apabila ada tekstur yang dibuang agar loop UI memicu 1 frame flush.
+    pub fn retain_urls(&mut self, keep: &HashSet<String>) -> bool {
+        let before = self.textures.len();
+        self.textures.retain(|url, _| keep.contains(url));
+        self.order.retain(|url| keep.contains(url));
+        self.failed.retain(|url, _| keep.contains(url));
+        let evicted = self.textures.len() < before;
+        if evicted {
+            self.textures.shrink_to_fit();
+            self.order.shrink_to_fit();
+            self.failed.shrink_to_fit();
+        }
+        evicted
     }
 
     fn evict_if_needed(&mut self) {
@@ -169,19 +202,19 @@ mod tests {
     #[test]
     fn portrait_thumbnail_preserves_hd_width_instead_of_crushing_to_76px() {
         let (w, h) = compute_thumbnail_dimensions(576, 1024, THUMB_MAX_EDGE);
-        assert_eq!(w, 405);
-        assert_eq!(h, 720);
+        assert_eq!(w, 203);
+        assert_eq!(h, 360);
     }
 
     #[test]
     fn landscape_and_small_thumbnails_never_upscale_or_over_shrink() {
         assert_eq!(
             compute_thumbnail_dimensions(1280, 720, THUMB_MAX_EDGE),
-            (720, 405)
+            (360, 203)
         );
         assert_eq!(
-            compute_thumbnail_dimensions(480, 360, THUMB_MAX_EDGE),
-            (480, 360)
+            compute_thumbnail_dimensions(320, 240, THUMB_MAX_EDGE),
+            (320, 240)
         );
     }
 

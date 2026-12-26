@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -53,12 +53,12 @@ const SESSION_CACHE_TTL: Duration = Duration::from_secs(1500);
 /// Batas ukuran respons HTML halaman sosial (6 MiB) agar konsumsi RAM tetap sangat ringan.
 const MAX_SOCIAL_HTML_BYTES: usize = 6 * 1024 * 1024;
 
-/// Pool koneksi HTTP/1.1 Keep-Alive persisten bersama untuk seluruh 6 platform sosial.
-static SHARED_SOCIAL_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+/// Pool koneksi HTTP/1.1 Keep-Alive untuk 6 platform sosial yang dapat dilepas saat aplikasi diam.
+static SHARED_SOCIAL_AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
 
 /// Agen tanpa auto-redirect untuk membaca header `Location` short-link (`/share/`, `pin.it/`)
 /// dalam 1 paket ringan tanpa mengunduh seluruh HTML tujuan.
-static SHARED_REDIRECT_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static SHARED_REDIRECT_AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
 
 #[derive(Debug, Clone)]
 struct IgAnonSession {
@@ -77,8 +77,23 @@ struct XGuestSession {
 static CACHED_IG_SESSION: OnceLock<RwLock<Option<IgAnonSession>>> = OnceLock::new();
 static CACHED_X_GUEST: OnceLock<RwLock<Option<XGuestSession>>> = OnceLock::new();
 
-fn shared_social_agent() -> &'static ureq::Agent {
-    SHARED_SOCIAL_AGENT.get_or_init(|| build_http_agent(None, FAST_SOCIAL_METADATA_TIMEOUT))
+fn shared_social_agent() -> ureq::Agent {
+    let mut guard = SHARED_SOCIAL_AGENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(|| build_http_agent(None, FAST_SOCIAL_METADATA_TIMEOUT))
+        .clone()
+}
+
+/// Melepas seluruh pool koneksi TLS platform sosial yang sedang menganggur.
+pub fn release_idle_social_pools() {
+    if let Ok(mut guard) = SHARED_SOCIAL_AGENT.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = SHARED_REDIRECT_AGENT.lock() {
+        *guard = None;
+    }
 }
 
 fn build_no_redirect_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::Agent {
@@ -90,9 +105,9 @@ fn build_no_redirect_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::
     let mut builder = ureq::Agent::config_builder()
         .tls_config(tls)
         .no_delay(true)
-        .max_idle_connections(16)
-        .max_idle_connections_per_host(4)
-        .max_idle_age(Duration::from_secs(90))
+        .max_idle_connections(4)
+        .max_idle_connections_per_host(2)
+        .max_idle_age(Duration::from_secs(15))
         .timeout_global(Some(timeout))
         .max_redirects(0)
         .http_status_as_error(false)
@@ -109,9 +124,13 @@ fn build_no_redirect_agent(proxy_url: Option<&str>, timeout: Duration) -> ureq::
     builder.build().into()
 }
 
-fn shared_redirect_agent() -> &'static ureq::Agent {
-    SHARED_REDIRECT_AGENT
-        .get_or_init(|| build_no_redirect_agent(None, FAST_SOCIAL_METADATA_TIMEOUT))
+fn shared_redirect_agent() -> ureq::Agent {
+    let mut guard = SHARED_REDIRECT_AGENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(|| build_no_redirect_agent(None, FAST_SOCIAL_METADATA_TIMEOUT))
+        .clone()
 }
 
 fn ig_session_cache() -> &'static RwLock<Option<IgAnonSession>> {
@@ -126,10 +145,12 @@ fn x_guest_cache() -> &'static RwLock<Option<XGuestSession>> {
 /// saat aplikasi dibuka agar inspeksi tautan sosial pertama langsung secepat YouTube!
 pub fn prewarm_social_connections() {
     let t_ig = std::thread::spawn(|| {
-        let _ = get_or_fetch_ig_session(shared_social_agent(), true, false);
+        let agent = shared_social_agent();
+        let _ = get_or_fetch_ig_session(&agent, true, false);
     });
     let t_x = std::thread::spawn(|| {
-        let _ = get_or_fetch_x_guest_token(shared_social_agent(), true, false);
+        let agent = shared_social_agent();
+        let _ = get_or_fetch_x_guest_token(&agent, true, false);
     });
     let _ = t_ig.join();
     let _ = t_x.join();
@@ -163,11 +184,14 @@ fn fetch_social_metadata_fast_blocking(
     parsed: &ParsedPlatformUrl,
     proxy_url: Option<&str>,
 ) -> Option<RawYtDlpMetadata> {
-    let proxy_agent = proxy_url.map(|p| build_http_agent(Some(p), FAST_SOCIAL_METADATA_TIMEOUT));
-    let (agent, use_global_cache) = match proxy_agent.as_ref() {
-        Some(a) => (a, false),
+    let (agent, use_global_cache) = match proxy_url {
+        Some(p) => (
+            build_http_agent(Some(p), FAST_SOCIAL_METADATA_TIMEOUT),
+            false,
+        ),
         None => (shared_social_agent(), true),
     };
+    let agent = &agent;
 
     match parsed.platform {
         Platform::TikTok => fetch_tiktok_fast_blocking(agent, parsed),
@@ -228,11 +252,10 @@ fn resolve_redirect_url_fast(
     max_hops: usize,
     stop_when: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let proxy_redir =
-        proxy_url.map(|p| build_no_redirect_agent(Some(p), FAST_SOCIAL_METADATA_TIMEOUT));
-    let agent = proxy_redir
-        .as_ref()
-        .unwrap_or_else(|| shared_redirect_agent());
+    let agent = match proxy_url {
+        Some(p) => build_no_redirect_agent(Some(p), FAST_SOCIAL_METADATA_TIMEOUT),
+        None => shared_redirect_agent(),
+    };
 
     let mut current = initial_url.trim().to_string();
     for _ in 0..max_hops {

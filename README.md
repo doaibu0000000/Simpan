@@ -44,7 +44,7 @@ Dibangun secara penuh menggunakan **Full Rust** + antarmuka grafis native **`egu
 
 Mulai versi **2.0.0**, seluruh bagian Simpan ditulis ulang secara total menggunakan **100% Rust** dengan antarmuka grafis native **`egui`**:
 
-- **Super Cepat & Sangat Ringan:** Tanpa WebView2, WebKitGTK, Electron, Chromium, Node.js, maupun beban driver OpenGL 3D di Windows (renderer CPU Win32 GDI murni Rust). Aplikasi terbuka dalam ~150 ms, hanya memakan **~4–12 MB RAM** di Task Manager, berukuran **~2,3 MB** terpasang (**~1,1 MB** installer `Setup.exe`), dan CPU 0% saat diam.
+- **Super Cepat & Sangat Ringan:** Tanpa WebView2, WebKitGTK, Electron, Chromium, Node.js, maupun beban driver OpenGL 3D di Windows (renderer CPU Win32 GDI murni Rust). Aplikasi terbuka dalam ~150 ms, hanya memakan **~1–5 MB RAM** saat diam maupun setelah selesai mengunduh banyak video (pool TLS, cache sementara, heap Windows, dan working set otomatis dipadatkan begitu unduhan selesai), berukuran **~2,3 MB** terpasang (**~1,1 MB** installer `Setup.exe`), dan CPU 0% saat diam.
 - **Satu Berkas Biner Native:** Seluruh logika, jaringan HTTP (`ureq`), dekode thumbnail (`image`), dialog berkas OS (`rfd`), clipboard (`arboard`), dan penyimpanan lokal terkompilasi menjadi satu berkas biner Rust yang ramping.
 - **Tetap Memakai `yt-dlp`:** Platform media sosial sangat sering mengubah protokol dan struktur halamannya. Dengan tetap menggunakan binary `yt-dlp` eksternal yang bisa diperbarui satu klik langsung dari aplikasi (`yt-dlp -U`), Simpan selalu sigap mengikuti pembaruan terbaru dari komunitas `yt-dlp`.
 

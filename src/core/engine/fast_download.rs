@@ -15,7 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::process::Command;
@@ -36,8 +36,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Ukuran buffer baca awal (32 KiB) agar byte pertama langsung memicu progress UI dalam < 20 ms.
 const INITIAL_READ_BUF_BYTES: usize = 32 * 1024;
 
-/// Ukuran buffer baca sustained (256 KiB) untuk throughput maksimal & minim syscall di unduhan besar/playlist.
-const READ_BUF_BYTES: usize = 256 * 1024;
+/// Ukuran buffer baca sustained (64 KiB) untuk throughput tinggi sekaligus hemat RAM pada 16 worker.
+const READ_BUF_BYTES: usize = 64 * 1024;
 
 /// Batas maksimum worker koneksi paralel per stream HTTP.
 const MAX_WORKERS_PER_STREAM: usize = 16;
@@ -56,7 +56,7 @@ const LARGE_FILE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CHUNK_RETRIES: usize = 5;
 
 /// Jumlah soket Keep-Alive yang dipanaskan lebih dulu ke host CDN saat modal kualitas terbuka.
-const CDN_PREWARM_SOCKETS: usize = 6;
+const CDN_PREWARM_SOCKETS: usize = 4;
 
 /// Penghitung global jumlah unduhan paralel Rust yang sedang aktif bersamaan agar total soket
 /// lintas antrean selalu terkendali (~16–28 soket total) dan tidak memicu kongesti TCP/bufferbloat
@@ -89,16 +89,31 @@ pub(crate) fn adaptive_worker_caps(active_downloads: usize) -> (usize, usize) {
     }
 }
 
-/// Pool koneksi HTTP/1.1 Keep-Alive persisten lintas unduhan (160 soket total / 48 per host CDN)
-/// sehingga tidak perlu memuat ulang Root CA OS maupun melakukan handshake TLS berulang.
-static SHARED_DOWNLOAD_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+/// Pool koneksi HTTP/1.1 Keep-Alive yang dapat dilepas seketika saat semua unduhan selesai
+/// agar puluhan sesi TLS Schannel tidak mengendap memakan RAM ketika aplikasi diam.
+static SHARED_DOWNLOAD_AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
 
 fn shared_download_agent(proxy_url: Option<&str>) -> ureq::Agent {
     match proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         Some(proxy) => build_high_throughput_agent(Some(proxy)),
-        None => SHARED_DOWNLOAD_AGENT
-            .get_or_init(|| build_high_throughput_agent(None))
-            .clone(),
+        None => {
+            let mut guard = SHARED_DOWNLOAD_AGENT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard
+                .get_or_insert_with(|| build_high_throughput_agent(None))
+                .clone()
+        }
+    }
+}
+
+/// Menutup dan melepas seluruh pool koneksi TLS unduhan yang sedang menganggur ketika tidak ada
+/// unduhan aktif, sehingga RAM langsung kembali ke level minimal (~4–6 MB).
+pub fn release_idle_download_pools() {
+    if ACTIVE_FAST_DOWNLOADS.load(Ordering::Acquire) == 0 {
+        if let Ok(mut guard) = SHARED_DOWNLOAD_AGENT.lock() {
+            *guard = None;
+        }
     }
 }
 

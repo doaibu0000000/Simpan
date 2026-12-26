@@ -83,6 +83,8 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcess() -> isize;
+    fn GetProcessHeap() -> isize;
+    fn HeapCompact(h_heap: isize, dw_flags: u32) -> usize;
     fn SetProcessWorkingSetSize(
         h_process: isize,
         dw_minimum_working_set_size: usize,
@@ -155,9 +157,14 @@ fn present_bgra_to_hwnd(window: &Window, width: usize, height: usize, pixels: &[
     }
 }
 
-/// Mengembalikan halaman RAM sementara hasil startup/idle kembali ke standby OS.
+/// Memadatkan segmen heap Windows yang sudah dibebaskan lalu mengembalikan halaman RAM
+/// sementara hasil startup/unduhan kembali ke OS agar Task Manager selalu seramping mungkin.
 fn trim_process_working_set() {
     unsafe {
+        let heap = GetProcessHeap();
+        if heap != 0 {
+            let _ = HeapCompact(heap, 0);
+        }
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
@@ -232,11 +239,10 @@ impl CpuTexture {
         if self.options.mipmap_mode.is_none() {
             return;
         }
-        // Bangun piramida mipmap 2×2 (maks 4 tingkat) agar thumbnail 720p tetap super tajam
-        // saat ditampilkan di kotak 136×78 atau 72×42 tanpa gerigi aliasing.
-        for _ in 0..4 {
+        // Cukup 1 tingkat mipmap (½ ukuran) bila sisi terpanjang > 180 px: hemat RAM & tetap tajam.
+        for _ in 0..2 {
             let prev = self.mips.last().expect("mip 0 selalu ada");
-            if prev.width <= 32 || prev.height <= 32 {
+            if prev.width.max(prev.height) <= 180 {
                 break;
             }
             let nw = (prev.width / 2).max(1);
@@ -444,6 +450,12 @@ impl SoftwareRenderer {
                 self.framebuffer.shrink_to_fit();
             }
         }
+    }
+
+    fn release_framebuffer(&mut self) {
+        self.width = 0;
+        self.height = 0;
+        self.framebuffer = Vec::new();
     }
 
     fn apply_texture_delta(&mut self, id: TextureId, delta: &ImageDelta) {
@@ -982,7 +994,8 @@ struct WindowsSoftwareHost {
     renderer: SoftwareRenderer,
     next_repaint: Option<Instant>,
     last_dark_titlebar: Option<bool>,
-    startup_trim_at: Option<Instant>,
+    memory_trim_at: Option<Instant>,
+    was_active_work: bool,
 }
 
 impl WindowsSoftwareHost {
@@ -1003,8 +1016,17 @@ impl WindowsSoftwareHost {
             renderer: SoftwareRenderer::new(),
             next_repaint: None,
             last_dark_titlebar: None,
-            startup_trim_at: Some(Instant::now() + Duration::from_secs(2)),
+            memory_trim_at: Some(Instant::now() + Duration::from_secs(2)),
+            was_active_work: false,
         }
+    }
+
+    fn schedule_memory_trim(&mut self, delay: Duration) {
+        let target = Instant::now() + delay;
+        self.memory_trim_at = Some(match self.memory_trim_at {
+            Some(prev) => prev.min(target),
+            None => target,
+        });
     }
 
     fn schedule_repaint(&mut self, delay: Duration) {
@@ -1070,6 +1092,9 @@ impl WindowsSoftwareHost {
             self.renderer.free_texture(*id);
         }
 
+        let active_now = app.has_active_work();
+        let explicit_trim = app.take_memory_trim_request();
+
         if let Some(vp) = full_output.viewport_output.get(&ViewportId::ROOT) {
             if vp.repaint_delay.is_zero() {
                 window.request_redraw();
@@ -1077,6 +1102,16 @@ impl WindowsSoftwareHost {
                 self.schedule_repaint(vp.repaint_delay);
             }
         }
+
+        // Jadwalkan pembersihan pool TLS + pemadatan heap + trim RAM otomatis begitu seluruh
+        // unduhan selesai (2,5 detik kemudian agar thread blocking Tokio juga sudah tuntas berhenti)
+        // atau ketika pengguna berhenti berinteraksi (idle 3,5 detik).
+        if explicit_trim || (self.was_active_work && !active_now) {
+            self.schedule_memory_trim(Duration::from_millis(2500));
+        } else if !active_now && self.memory_trim_at.is_none() {
+            self.memory_trim_at = Some(Instant::now() + Duration::from_millis(3500));
+        }
+        self.was_active_work = active_now;
     }
 }
 
@@ -1172,6 +1207,10 @@ impl ApplicationHandler<UserEvent> for WindowsSoftwareHost {
         }
 
         if trimmed_on_minimize {
+            self.renderer.release_framebuffer();
+            if let Some(app) = self.app.as_mut() {
+                app.compact_idle_caches();
+            }
             trim_process_working_set();
         }
         if needs_redraw {
@@ -1184,10 +1223,29 @@ impl ApplicationHandler<UserEvent> for WindowsSoftwareHost {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
 
-        if let Some(trim_at) = self.startup_trim_at {
+        if let Some(trim_at) = self.memory_trim_at {
             if now >= trim_at {
-                self.startup_trim_at = None;
-                trim_process_working_set();
+                self.memory_trim_at = None;
+                let still_active = self.app.as_ref().is_some_and(SimpanApp::has_active_work);
+                if !still_active {
+                    let evicted_textures = self
+                        .app
+                        .as_mut()
+                        .is_some_and(SimpanApp::compact_idle_caches);
+                    if evicted_textures {
+                        // Minta 1 redraw agar `egui` mengirim `textures_delta.free` ke `SoftwareRenderer`,
+                        // lalu jadwalkan trim lanjutan 400 ms kemudian setelah memori piksel dilepas.
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                        self.schedule_memory_trim(Duration::from_millis(400));
+                    } else {
+                        if self.next_repaint.is_none() {
+                            self.renderer.release_framebuffer();
+                        }
+                        trim_process_working_set();
+                    }
+                }
             }
         }
 
@@ -1200,7 +1258,7 @@ impl ApplicationHandler<UserEvent> for WindowsSoftwareHost {
             }
         }
 
-        let wake = match (self.next_repaint, self.startup_trim_at) {
+        let wake = match (self.next_repaint, self.memory_trim_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
@@ -1311,9 +1369,8 @@ mod tests {
             ..TextureOptions::LINEAR
         };
         let tex = CpuTexture::from_image_data(&ImageData::Color(Arc::new(img)), opts);
-        assert!(tex.mips.len() >= 3);
+        assert_eq!(tex.mips.len(), 2);
         assert_eq!((tex.mips[0].width, tex.mips[0].height), (256, 128));
         assert_eq!((tex.mips[1].width, tex.mips[1].height), (128, 64));
-        assert_eq!((tex.mips[2].width, tex.mips[2].height), (64, 32));
     }
 }

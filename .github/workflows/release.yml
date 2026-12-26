@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag rilis opsional (mis. v2.4.0)"
+        description: "Tag rilis opsional (mis. v2.5.0)"
         required: false
-        default: "v2.4.0"
+        default: "v2.5.0"
 
 concurrency:
   group: release-${{ github.ref }}

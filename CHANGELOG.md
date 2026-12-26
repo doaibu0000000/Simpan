@@ -5,6 +5,21 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan pe
 
 ---
 
+## [2.5.0] - 2026-12-26
+
+**Anti-Pembengkakan RAM Pasca-Unduhan Ekstrem (`36,4 MB` → `~1–5 MB` Otomatis Setelah Unduhan Selesai)!**
+
+### Dioptimalkan
+- **Pelepasan Pool Koneksi TLS & Buffer Unduhan Otomatis (`fast_download.rs`, `youtube_fast.rs`, `social_fast.rs`, `http.rs`):** Pool soket Schannel TLS (`SHARED_DOWNLOAD_AGENT`, `SHARED_YOUTUBE_AGENT`, `SHARED_SOCIAL_AGENT`, `SHARED_REDIRECT_AGENT`) kini otomatis dilepas saat seluruh unduhan selesai/diam, ukuran buffer baca per worker dipangkas (`256 KiB` → `64 KiB`), batas soket idle & waktu tunggu idle diperketat (`15–20 detik`), serta thread blocking Tokio otomatis ditutup setelah `2 detik` menganggur.
+- **Pemadatan Heap Windows & Trim Working Set Otomatis (`win_software.rs`, `app.rs`):** Menjalankan `HeapCompact(GetProcessHeap(), 0)` + `SetProcessWorkingSetSize(-1, -1)` beserta pelepasan framebuffer CPU saat aplikasi diam pasca-unduhan, selesai menghapus daftar, menutup modal, atau diminimalkan — sehingga RAM Task Manager langsung turun kembali ke **~1–5 MB** setelah mengunduh banyak video sekaligus (bukan mengendap di 36+ MB).
+- **Diet Tekstur Thumbnail 4× Lebih Hemat RAM (`thumbnails.rs`, `win_software.rs`):** Batas sisi terpanjang thumbnail disesuaikan ke **360 px** (tetap 2× lebih tajam dari ukuran kotak kartu/modal, bebas buram, 4× lebih kecil di RAM: `~285 KB` vs `1,11 MB`), batas cache tekstur dipangkas ke 12 entri dengan pembersihan otomatis tekstur tak terpakai + piramida mipmap ringkas (maks. 2 tingkat).
+- **Pembersihan State Tugas Selesai (`queue.rs`, `app.rs`):** Rencana URL stream (`direct_plan`), channel hydration format, dan entri `prefetch_cache` langsung dilepas dari memori begitu tugas mencapai status selesai/dibatalkan.
+
+### Diperbaiki
+- **Retry Otomatis Thumbnail Saat Bandwidth Penuh (`thumbnails.rs`):** Thumbnail yang sempat timeout ketika beberapa video paralel menyedot 100% koneksi internet kini otomatis dicoba ulang (hingga 2× setelah jeda 4 detik, batas waktu 12 detik) agar tidak lagi tertahan pada ikon placeholder.
+
+---
+
 ## [2.4.0] - 2026-12-26
 
 **Pemasangan Otomatis Penuh (`yt-dlp`, `FFmpeg`, `ffprobe`) & Nol Ketergantungan Runtime Windows (`+crt-static`)!**

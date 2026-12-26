@@ -13,17 +13,18 @@ use crate::core::engine::auto_install::{
 };
 use crate::core::engine::carousel::CarouselMediaItem;
 use crate::core::engine::fast_download::{
-    prewarm_cdn_connections, FastDownloadMode, HydrationState, PendingHydration,
+    prewarm_cdn_connections, release_idle_download_pools, FastDownloadMode, HydrationState,
+    PendingHydration,
 };
 use crate::core::engine::formats::resolve_fast_plan_from_formats;
 use crate::core::engine::playlist::PlaylistEntry;
 use crate::core::engine::runner::{DownloadEventSink, DownloadStatusEvent};
-use crate::core::engine::social_fast::prewarm_social_connections;
+use crate::core::engine::social_fast::{prewarm_social_connections, release_idle_social_pools};
 use crate::core::engine::updater::{
     check_current_ytdlp_status, run_current_ytdlp_update, YtDlpUpdateActionResult,
     YtDlpUpdateStatus,
 };
-use crate::core::engine::youtube_fast::prewarm_youtube_connection;
+use crate::core::engine::youtube_fast::{prewarm_youtube_connection, release_idle_youtube_pools};
 use crate::core::filesystem::default_os_download_dir;
 use crate::core::models::{
     DownloadProgress, DownloadQualityPreset, DownloadStatus, DownloadTask, FormatOption, MediaKind,
@@ -65,10 +66,10 @@ use crate::ui::components::toolbar::{
 use crate::ui::theme::{apply_simpan_theme, install_system_fonts, SimpanPalette, ThemeMode};
 use crate::ui::thumbnails::ThumbnailCache;
 
-/// Masa berlaku cache metadata & URL stream langsung hasil speculative prefetch (4 menit).
-const PREFETCH_CACHE_TTL: Duration = Duration::from_secs(240);
-/// Jumlah maksimum tautan yang disimpan di cache RAM.
-const PREFETCH_CACHE_MAX_ENTRIES: usize = 24;
+/// Masa berlaku cache metadata & URL stream langsung hasil speculative prefetch (90 detik).
+const PREFETCH_CACHE_TTL: Duration = Duration::from_secs(90);
+/// Jumlah maksimum tautan yang disimpan di cache RAM (ramping agar memori tidak membengkak).
+const PREFETCH_CACHE_MAX_ENTRIES: usize = 6;
 /// Debounce sangat singkat sebelum memulai speculative prefetch setelah input URL berubah.
 const PREFETCH_DEBOUNCE: Duration = Duration::from_millis(60);
 
@@ -231,6 +232,8 @@ pub struct SimpanApp {
     pending_playlist_url: Option<String>,
     // Saluran hidrasi latar belakang URL stream (cadangan otomatis bila jalur cepat tanpa URL)
     hydration_channels: HashMap<String, tokio::sync::watch::Receiver<HydrationState>>,
+    // Penanda permintaan pemangkasan RAM OS setelah unduhan selesai / daftar dibersihkan
+    memory_trim_requested: bool,
 
     // State modal & toast
     download_options: DownloadOptionsState,
@@ -254,7 +257,8 @@ impl SimpanApp {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
-            .max_blocking_threads(192)
+            .max_blocking_threads(64)
+            .thread_keep_alive(Duration::from_secs(2))
             .thread_name("simpan-worker")
             .build()
             .expect("gagal membuat runtime Tokio untuk Simpan");
@@ -314,6 +318,7 @@ impl SimpanApp {
             playlist_prefetch_in_flight: HashSet::new(),
             pending_playlist_url: None,
             hydration_channels: HashMap::new(),
+            memory_trim_requested: false,
             download_options: DownloadOptionsState::default(),
             history_modal: HistoryModalState::default(),
             toolbar_rect: None,
@@ -1513,6 +1518,8 @@ impl SimpanApp {
                                     self.url_error = None;
                                     self.prefetch_debounce_candidate = None;
                                 }
+                                self.prefetch_cache.remove(&completed_norm);
+                                self.hydration_channels.remove(&completed_norm);
                                 self.clipboard_dismissed_url = Some(completed_norm);
                                 self.clipboard_suggestion = None;
                             }
@@ -1521,6 +1528,10 @@ impl SimpanApp {
                             }
                             _ => {}
                         }
+                    }
+
+                    if is_terminal_status(ev.status) && !self.has_active_work() {
+                        self.memory_trim_requested = true;
                     }
 
                     if matches!(
@@ -1668,6 +1679,60 @@ impl Drop for SimpanApp {
 }
 
 impl SimpanApp {
+    /// Menunjukkan apakah masih ada unduhan/inspeksi/pemasangan aktif yang sedang berjalan.
+    pub fn has_active_work(&self) -> bool {
+        self.is_inspecting
+            || self.is_updating_ytdlp
+            || self.is_auto_installing_deps
+            || self.tasks.iter().any(|t| !is_terminal_status(t.status))
+    }
+
+    /// Mengambil & mereset penanda permintaan pemangkasan memori pasca-unduhan/bersih-daftar.
+    pub fn take_memory_trim_request(&mut self) -> bool {
+        std::mem::take(&mut self.memory_trim_requested)
+    }
+
+    /// Melepas seluruh cache sementara & pool koneksi TLS menganggur saat tidak ada unduhan aktif.
+    /// Mengembalikan `true` jika ada tekstur thumbnail yang dibuang sehingga renderer perlu 1 frame flush.
+    pub fn compact_idle_caches(&mut self) -> bool {
+        if self.has_active_work() {
+            return false;
+        }
+        release_idle_download_pools();
+        release_idle_youtube_pools();
+        release_idle_social_pools();
+        self.hydration_channels.clear();
+        self.hydration_channels.shrink_to_fit();
+        self.postprocessors.clear();
+        self.postprocessors.shrink_to_fit();
+        self.prefetch_cache
+            .retain(|_, (ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL);
+        if self.prefetch_cache.is_empty() {
+            self.prefetch_cache.shrink_to_fit();
+        }
+        self.playlist_prefetch_cache
+            .retain(|_, (ts, _)| ts.elapsed() < PREFETCH_CACHE_TTL);
+        if self.playlist_prefetch_cache.is_empty() {
+            self.playlist_prefetch_cache.shrink_to_fit();
+        }
+        if self.tasks.is_empty() && !self.download_options.open && !self.history_modal.open {
+            self.thumbnails.retain_urls(&HashSet::new())
+        } else {
+            let mut keep = HashSet::new();
+            for task in &self.tasks {
+                if let Some(url) = task.thumbnail_url.as_deref() {
+                    keep.insert(url.trim().to_string());
+                }
+            }
+            if let Some(m) = self.download_options.media.as_ref() {
+                if let Some(url) = m.thumbnail_url.as_deref() {
+                    keep.insert(url.trim().to_string());
+                }
+            }
+            self.thumbnails.retain_urls(&keep)
+        }
+    }
+
     pub fn is_dark_theme(&self) -> bool {
         self.theme_mode == ThemeMode::Dark
     }
@@ -1914,6 +1979,7 @@ impl SimpanApp {
             ToolbarAction::ClearFinished => {
                 let (removed, _) = self.queue.clear_finished_tasks(self.make_queue_sink());
                 if removed > 0 {
+                    self.memory_trim_requested = true;
                     self.toasts.push(
                         ToastTone::Info,
                         "Daftar dibersihkan",
@@ -1994,13 +2060,18 @@ impl SimpanApp {
                 self.inspect_url_and_open_options(url);
             }
             DownloadRowAction::Remove(task_id) => {
-                if let Err(err) = self.queue.remove_task(&task_id, self.make_queue_sink()) {
-                    self.toasts.push(
-                        ToastTone::Error,
-                        "Gagal menghapus",
-                        Some(err.user_message()),
-                        None,
-                    );
+                match self.queue.remove_task(&task_id, self.make_queue_sink()) {
+                    Ok(_) => {
+                        self.memory_trim_requested = true;
+                    }
+                    Err(err) => {
+                        self.toasts.push(
+                            ToastTone::Error,
+                            "Gagal menghapus",
+                            Some(err.user_message()),
+                            None,
+                        );
+                    }
                 }
             }
             DownloadRowAction::OpenFile(path) => {
@@ -2044,7 +2115,10 @@ impl SimpanApp {
             self.runtime.handle(),
         ) {
             DownloadOptionsAction::None => {}
-            DownloadOptionsAction::Close => self.download_options.close(),
+            DownloadOptionsAction::Close => {
+                self.download_options.close();
+                self.memory_trim_requested = true;
+            }
             DownloadOptionsAction::WatchInBrowser(url) => {
                 if let Err(err) = opener::open_browser(&url) {
                     self.toasts.push(
@@ -2083,7 +2157,10 @@ impl SimpanApp {
                 self.runtime.handle(),
             ) {
                 HistoryAction::None => {}
-                HistoryAction::Close => self.history_modal.close(),
+                HistoryAction::Close => {
+                    self.history_modal.close();
+                    self.memory_trim_requested = true;
+                }
                 HistoryAction::SelectUrl(url) => {
                     self.history_modal.close();
                     self.inspect_url_and_open_options(url);
@@ -2197,6 +2274,9 @@ impl SimpanApp {
 impl eframe::App for SimpanApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);
+        if self.take_memory_trim_request() && !self.has_active_work() {
+            let _ = self.compact_idle_caches();
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

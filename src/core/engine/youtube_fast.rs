@@ -8,7 +8,7 @@
 //! berupa livestream, dilindungi pembatasan khusus, atau jika respons API tidak lengkap.
 
 use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -31,15 +31,27 @@ const VISITOR_DATA_TTL: Duration = Duration::from_secs(1800);
 /// Batas waktu cepat untuk jalur murni Rust agar segera fallback ke `yt-dlp` bila jaringan tersendat.
 pub const FAST_YOUTUBE_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Pool koneksi HTTP/1.1 Keep-Alive persisten bersama menuju `www.youtube.com`
-/// sehingga permintaan ke-2 dst. (dan permintaan pertama setelah pre-warm) bebas handshake TLS (~100 ms).
-static SHARED_YOUTUBE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+/// Pool koneksi HTTP/1.1 Keep-Alive menuju `www.youtube.com` yang dapat dilepas saat diam
+/// agar soket TLS Schannel tidak mengendap memakan RAM.
+static SHARED_YOUTUBE_AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
 
 /// Cache `visitorData` anonim publik (tanpa login/cookie) yang dipanaskan sekali saat startup.
 static CACHED_VISITOR_DATA: OnceLock<RwLock<Option<(Instant, String)>>> = OnceLock::new();
 
-fn shared_youtube_agent() -> &'static ureq::Agent {
-    SHARED_YOUTUBE_AGENT.get_or_init(|| build_http_agent(None, FAST_YOUTUBE_METADATA_TIMEOUT))
+fn shared_youtube_agent() -> ureq::Agent {
+    let mut guard = SHARED_YOUTUBE_AGENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(|| build_http_agent(None, FAST_YOUTUBE_METADATA_TIMEOUT))
+        .clone()
+}
+
+/// Melepas pool koneksi TLS YouTube yang menganggur saat aplikasi diam.
+pub fn release_idle_youtube_pools() {
+    if let Ok(mut guard) = SHARED_YOUTUBE_AGENT.lock() {
+        *guard = None;
+    }
 }
 
 fn visitor_data_cache() -> &'static RwLock<Option<(Instant, String)>> {
@@ -112,7 +124,7 @@ fn get_or_fetch_visitor_data(
 /// langsung melesat instan (~90–160 ms, bebas 403, tanpa boot `yt-dlp`).
 pub fn prewarm_youtube_connection() {
     let agent = shared_youtube_agent();
-    let _ = get_or_fetch_visitor_data(agent, true, false);
+    let _ = get_or_fetch_visitor_data(&agent, true, false);
 }
 
 /// Mengambil metadata publik YouTube secara langsung dalam murni Rust.
@@ -249,11 +261,14 @@ fn fetch_youtube_metadata_fast_blocking(
     normalized_url: &str,
     proxy_url: Option<&str>,
 ) -> Option<RawYtDlpMetadata> {
-    let proxy_agent = proxy_url.map(|p| build_http_agent(Some(p), FAST_YOUTUBE_METADATA_TIMEOUT));
-    let (agent, use_global_cache) = match proxy_agent.as_ref() {
-        Some(a) => (a, false),
+    let (agent, use_global_cache) = match proxy_url {
+        Some(p) => (
+            build_http_agent(Some(p), FAST_YOUTUBE_METADATA_TIMEOUT),
+            false,
+        ),
         None => (shared_youtube_agent(), true),
     };
+    let agent = &agent;
 
     // Jalur utama: klien `VISIONOS 1.02` + `visitorData` anonim (~90–160 ms, mengembalikan
     // metadata lengkap + URL HTTPS DASH bebas 403 sampai byte terakhir untuk unduhan paralel 16-worker!)

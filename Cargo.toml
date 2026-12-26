@@ -1,6 +1,6 @@
 [package]
 name = "simpan"
-version = "2.4.0"
+version = "2.5.0"
 description = "Pengunduh video dan audio publik multi-platform yang super cepat, ringan, dan 100% lokal berbasis Full Rust, egui, dan yt-dlp"
 authors = ["Doa Ibu", "Dev Vis"]
 license = "MIT"
